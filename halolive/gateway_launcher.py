@@ -169,9 +169,9 @@ class MoshiDuplexWorker:
 
 
 _VISUAL_QUERY_RE = re.compile(
-    r"\b(?:can you see(?: me)?|do you see|what do you see|look at (?:me|this|that|behind)|"
-    r"look behind|what am i (?:holding|wearing)|what'?s in my hand|what is in my hand|"
-    r"what is this|what'?s this|what color is|read this|recognize this|"
+    r"\b(?:can you see(?: me)?|do you see|what do you see|see what|look at (?:me|this|that|behind)|"
+    r"look behind|what am i (?:holding(?:\s+up)?|wearing)|hold(?:ing)?\s+up|what'?s in my hand|what is in my hand|"
+    r"what is this|what'?s this|what color|what shape|read this|recognize this|"
     r"my shirt|my face|my glasses|my desk|my room|my background|behind me|"
     r"in my hand|on (?:the )?camera|webcam)\b",
     re.IGNORECASE,
@@ -396,6 +396,9 @@ def _install_cascade_hooks(
             dt_ms = (time.monotonic() - state["turn_t0"]) * 1000.0 if state["turn_t0"] > 0.0 else -1.0
             if dt_ms >= 0.0:
                 lat["first_audio_ms"] = round(dt_ms, 1)
+                from halolive.mind.tools import record_turn_latency
+
+                record_turn_latency(dt_ms)
             print(
                 f"[halolive-call] speak_seg0 dt_ms={dt_ms:.1f} text={str(payload.get('text') or '')!r}",
                 flush=True,

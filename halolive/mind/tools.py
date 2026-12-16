@@ -14,8 +14,10 @@ import subprocess
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+import threading
 from typing import Any
 
 from halolive.mind.memory import forget_fact, recall_memory, remember_fact
@@ -710,6 +712,19 @@ def search_projects(
     else:
         hits = _python_search_projects(base, target, clean_q, cap)
 
+    def _doc_priority(hit: dict[str, Any]) -> tuple[int, str]:
+        p = str(hit.get("path") or "").lower()
+        name = Path(p).name
+        if name in ("readme.md", "projects.md"):
+            return (0, p)
+        if name == "port_plan.md":
+            return (1, p)
+        if name == "research.md":
+            return (3, p)
+        return (2, p)
+
+    hits.sort(key=_doc_priority)
+
     total_chars = 0
     trimmed: list[dict[str, Any]] = []
     for h in hits:
@@ -904,6 +919,25 @@ def fetch_url(url: str, max_chars: int = 3500) -> dict[str, Any]:
     }
 
 
+_LATENCY_LOCK = threading.Lock()
+_RECENT_LATENCIES_MS: deque[float] = deque(maxlen=10)
+
+
+def record_turn_latency(ms: float) -> None:
+    """Append one observed turn latency in milliseconds to the in-process ring buffer."""
+    val = round(float(ms), 1)
+    with _LATENCY_LOCK:
+        _RECENT_LATENCIES_MS.append(val)
+
+
+def get_latency_history(limit: int = 5) -> dict[str, Any]:
+    """Return up to ``limit`` most recent turn latency measurements in milliseconds."""
+    cap = max(1, min(10, int(limit or 5)))
+    with _LATENCY_LOCK:
+        recent = list(_RECENT_LATENCIES_MS)[-cap:]
+    return {"ok": True, "measurements_ms": recent, "count": len(recent)}
+
+
 TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
         "type": "function",
@@ -955,7 +989,10 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "remember_fact",
-            "description": "Save an important personal preference or fact about Ian into persistent memory across future sessions.",
+            "description": (
+                "MUST be called whenever the user says 'Remember that...', 'Save that...', or asks you to store "
+                "a personal preference or fact across sessions. Never claim you remembered something without calling this tool."
+            ),
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -970,7 +1007,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "forget_fact",
-            "description": "Remove a saved fact from persistent memory.",
+            "description": "MUST be called whenever the user asks you to forget or remove a saved fact from memory.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -1012,7 +1049,8 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "function": {
             "name": "search_projects",
             "description": (
-                "Search code or docs across Ian's read-only projects folder ONLY when asked about local projects, repos, or files."
+                "Search code or docs across Ian's read-only projects folder ONLY when asked about local projects, repos, or files. "
+                "When inspecting a repository's current active stack or architecture, read README.md before historical research notes."
             ),
             "parameters": {
                 "type": "object",
@@ -1056,6 +1094,22 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_latency_history",
+            "description": (
+                "Retrieve recent session turn latency measurements in milliseconds. "
+                "Call this tool whenever the user asks for recent latencies, turn latency, or the last few latency measurements."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "limit": {"type": "integer", "description": "Number of recent turn latencies to return (default 5)."}
+                },
+            },
+        },
+    },
 ]
 
 
@@ -1093,6 +1147,7 @@ def execute_tool(name: str, raw_args: str | dict[str, Any]) -> str:
         "fetch_url": lambda a: fetch_url(
             str(a.get("url") or ""), int(a.get("max_chars") or 3500)
         ),
+        "get_latency_history": lambda a: get_latency_history(int(a.get("limit") or 5)),
     }
 
     fn = dispatch.get(name)

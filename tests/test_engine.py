@@ -459,12 +459,20 @@ def test_tts_router_selects_and_falls_back_cleanly(monkeypatch, tmp_path):
 
 
 def test_clean_for_tts_preserves_chatterbox_cues_only_for_chatterbox():
+    from halolive.engine.server import _inject_runtime_context
     from halolive.engine.tts import clean_for_tts
 
     src = "[warm] Well, [chuckle] I checked **Gonzales** (smiles) and it is 52 degrees. [sigh]"
     assert clean_for_tts(src, backend="chatterbox") == "Well, [chuckle] I checked Gonzales and it is 52 degrees. [sigh]"
     assert clean_for_tts(src, backend="qwen3") == "Well, I checked Gonzales and it is 52 degrees."
     assert clean_for_tts(src, backend="kokoro") == "Well, I checked Gonzales and it is 52 degrees."
+    assert clean_for_tts("[excited]! We hit 25 fps!", backend="kokoro") == "We hit 25 fps!"
+    assert clean_for_tts("We hit 25 fps [excited]!", backend="kokoro") == "We hit 25 fps!"
+    assert clean_for_tts("(excited) We hit 25 fps!", backend="kokoro") == "We hit 25 fps!"
+
+    payload = {"messages": [{"role": "system", "content": "Base."}]}
+    _inject_runtime_context(payload)
+    assert "remember_fact" in payload["messages"][0]["content"]
 
 
 def test_runtime_tts_switch_and_entities_discovery(tmp_path, monkeypatch):

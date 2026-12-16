@@ -402,9 +402,17 @@ def _inject_current_time(payload: dict[str, Any]) -> None:
 
 
 def _inject_runtime_context(payload: dict[str, Any]) -> None:
-    """Append persisted persona.md + memory.json context to the system message."""
+    """Append persisted persona.md + memory.json + tool-discipline rules to the system message."""
     ctx = load_context_block()
-    if not ctx:
+    tool_rule = ""
+    if os.environ.get("HALOLIVE_TOOLS", "1").strip() != "0":
+        tool_rule = (
+            "Tool rule: When the user explicitly asks you to remember or forget a personal preference or fact, "
+            "you MUST call remember_fact or forget_fact before confirming. "
+            "Never speak bracketed stage tags or meta-instructions aloud."
+        )
+    combined = "\n\n".join(p for p in (ctx, tool_rule) if p)
+    if not combined:
         return
     msgs = payload.get("messages")
     if not isinstance(msgs, list):
@@ -412,11 +420,11 @@ def _inject_runtime_context(payload: dict[str, Any]) -> None:
     new_msgs = [dict(m) if isinstance(m, dict) else m for m in msgs]
     for msg in new_msgs:
         if isinstance(msg, dict) and msg.get("role") == "system" and isinstance(msg.get("content"), str):
-            if "User profile:" not in msg["content"] and "Saved facts:" not in msg["content"]:
-                msg["content"] = msg["content"].rstrip() + "\n\n" + ctx
+            if "User profile:" not in msg["content"] and "Saved facts:" not in msg["content"] and "Tool rule:" not in msg["content"]:
+                msg["content"] = msg["content"].rstrip() + "\n\n" + combined
             payload["messages"] = new_msgs
             return
-    payload["messages"] = [{"role": "system", "content": ctx}] + new_msgs
+    payload["messages"] = [{"role": "system", "content": combined}] + new_msgs
 
 
 def _proxy_chat_completions(handler: EngineHandler, body: dict[str, Any]) -> None:

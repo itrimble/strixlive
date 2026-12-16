@@ -269,18 +269,25 @@ def search_fts(
             if not has_rows:
                 return None
             rows: list[Any] = []
+            order_expr = (
+                "bm25(docs) + CASE "
+                "WHEN lower(path) LIKE '%/readme.md' OR lower(path) = 'readme.md' OR lower(path) = 'projects.md' THEN -6.0 "
+                "WHEN lower(path) LIKE '%/port_plan.md' THEN -2.0 "
+                "WHEN lower(path) LIKE '%/research.md' THEN 3.0 "
+                "ELSE 0.0 END"
+            )
             for fts_q in variants:
                 if clean_proj:
                     sql = (
                         "SELECT path, snippet(docs, 2, '', '', ' ... ', 20) "
                         "FROM docs WHERE docs MATCH ? AND (project = ? OR path LIKE ?) "
-                        "ORDER BY bm25(docs) LIMIT ?"
+                        f"ORDER BY {order_expr} LIMIT ?"
                     )
                     rows = conn.execute(sql, (fts_q, clean_proj, f"{clean_proj}/%", cap)).fetchall()
                 else:
                     sql = (
                         "SELECT path, snippet(docs, 2, '', '', ' ... ', 20) "
-                        "FROM docs WHERE docs MATCH ? ORDER BY bm25(docs) LIMIT ?"
+                        f"FROM docs WHERE docs MATCH ? ORDER BY {order_expr} LIMIT ?"
                     )
                     rows = conn.execute(sql, (fts_q, cap)).fetchall()
                 if rows:

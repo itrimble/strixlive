@@ -53,7 +53,7 @@ _GESTURE_CUES: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 
 _PAREN_STAGE_RE = re.compile(
-    r"\((?:warmly|softly|gently|playfully|laughing|chuckles?|sighs?|smiles?|whispering|pauses?)\)",
+    r"\((?:warmly|softly|gently|playfully|excited|excitedly|happily|calmly|curiously|thoughtfully|enthusiastically|laughing|chuckles?|sighs?|smiles?|whispering|pauses?)\)",
     re.IGNORECASE,
 )
 _PAUSE_TAG_RE = re.compile(
@@ -265,6 +265,8 @@ def clean_for_tts(text: str, backend: str | None = None) -> str:
 
     cleaned = _BRACKET_TAG_RE.sub(_replace_bracket, raw)
     cleaned = cleaned.replace("**", "").replace("*", "").replace("`", "")
+    cleaned = re.sub(r"^\s*[,;:!?.—-]+\s*", "", cleaned)
+    cleaned = re.sub(r"\s+([,.;:!?])", r"\1", cleaned)
     cleaned = " ".join(cleaned.split()).strip()
     return cleaned
 

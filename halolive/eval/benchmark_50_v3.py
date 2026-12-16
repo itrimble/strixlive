@@ -494,7 +494,10 @@ def _section_tool_schemas_and_handlers(pid: int) -> tuple[list[dict[str, Any]], 
         "type": "function",
         "function": {
             "name": "get_latency_history",
-            "description": "Fetch recorded session turn latency measurements.",
+            "description": (
+                "Retrieve recent session turn latency measurements in milliseconds. "
+                "Always call this tool whenever the user asks for recent turn latencies or the last three latency measurements."
+            ),
             "parameters": {"type": "object", "properties": {}},
         },
     }

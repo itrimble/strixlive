@@ -192,7 +192,7 @@ _AUTO_MEM_EXCLUDE_RE = re.compile(
 _NAME_RE = re.compile(r"\bmy name is ([A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,2})\b")
 _LIVE_RE = re.compile(r"\bi live in ([A-Za-z0-9 ,.-]{2,50}?)(?:[.!;\n]|$)", re.IGNORECASE)
 _FAV_RE = re.compile(
-    r"\bmy favorite ([a-z]{2,20}) is ([^.!?\n]{2,60}?)(?:[.!;\n]|$)", re.IGNORECASE
+    r"\bmy favorite ([a-z][a-z0-9 -]{1,28}) is ([^.!?\n]{2,60}?)(?:[.!;\n]|$)", re.IGNORECASE
 )
 _REL_RE = re.compile(
     r"\b(?:my|My)\s+(?i:dog|cat|pet|wife|husband|partner)(?:'s name)?\s+is\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,2})\b"
@@ -222,10 +222,10 @@ def extract_durable_facts_from_turn(user_text: str) -> list[tuple[str, str]]:
             found.append(("home_location", m_live.group(1).strip(" ,.")))
         m_fav = _FAV_RE.search(seg)
         if m_fav:
-            topic = m_fav.group(1).strip().lower()
+            raw_topic = re.sub(r"[^a-z0-9]+", "_", m_fav.group(1).strip().lower()).strip("_")
             val = m_fav.group(2).strip(" ,.")
-            if val:
-                found.append((f"favorite_{topic}", val))
+            if raw_topic and val:
+                found.append((f"favorite_{raw_topic}", val))
         m_rel = _REL_RE.search(seg)
         if m_rel:
             rel_word = re.search(r"\b(dog|cat|pet|wife|husband|partner)\b", m_rel.group(0), re.IGNORECASE)

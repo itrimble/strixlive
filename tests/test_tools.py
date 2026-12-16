@@ -234,8 +234,11 @@ def test_stream_chat_with_tools_direct_passthrough_and_tool_roundtrip():
 
 def test_smart_vision_query_detection():
     assert _should_attach_camera("What am I holding right now?", "smart") is True
+    assert _should_attach_camera("What color and shape am I holding up?", "smart") is True
+    assert _should_attach_camera("Hold up a second—can you see what I have?", "smart") is True
     assert _should_attach_camera("Can you see behind me?", "smart") is True
     assert _should_attach_camera("What color is my shirt?", "smart") is True
+    assert _should_attach_camera("What is 2 plus 2?", "smart") is False
     assert _should_attach_camera("Look at these gestures. Take a look.", "smart") is False
     assert _should_attach_camera("What is two plus two?", "smart") is False
     assert _should_attach_camera("What is two plus two?", "always") is True
@@ -452,6 +455,21 @@ def test_projects_fts5_index_and_search_integration(tmp_path, monkeypatch):
     assert res2["ok"] is True
     assert search_fts("lantern")[0]["path"] == "zzz-target/README.md"
 
+    # README.md should outrank RESEARCH.md for equal keyword hits inside a repo
+    (proj_root / "alpha" / "RESEARCH.md").write_text("Historical video model exploration: SoulX-FlashHead.\n", encoding="utf-8")
+    (proj_root / "alpha" / "README.md").write_text("Active video model: AvatarForcing video model.\n", encoding="utf-8")
+    build_or_refresh_index(max_files=20, max_files_per_project=10)
+    ranked = search_fts("video model", project="alpha")
+    assert ranked and ranked[0]["path"] == "alpha/README.md"
+
+    from halolive.mind.tools import execute_tool, record_turn_latency
+
+    record_turn_latency(112.0)
+    record_turn_latency(140.0)
+    lat_res = json.loads(execute_tool("get_latency_history", {"limit": 2}))
+    assert lat_res["ok"] is True
+    assert lat_res["measurements_ms"][-2:] == [112.0, 140.0]
+
 
 def test_conservative_auto_memory_extraction_and_guards(tmp_path):
     from halolive.mind.memory import extract_durable_facts_from_turn, load_memory, maybe_auto_remember_turn
@@ -464,6 +482,9 @@ def test_conservative_auto_memory_extraction_and_guards(tmp_path):
     facts = extract_durable_facts_from_turn("My dog is named Max? Wait, my dog is Max. I live in Gonzales, LA.")
     assert ("dog_name", "Max") in facts
     assert ("home_location", "Gonzales, LA") in facts
+
+    multi_fav = extract_durable_facts_from_turn("Remember that my favorite post-ride snack is beef jerky.")
+    assert ("favorite_post_ride_snack", "beef jerky") in multi_fav
 
     mem_file = tmp_path / "mem.json"
     saved = maybe_auto_remember_turn("My favorite coffee is dark roast.", path=mem_file)
