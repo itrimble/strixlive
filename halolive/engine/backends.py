@@ -1,0 +1,1213 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Mock, CPU, and ROCm backends.
+
+`mock` and `cpu` emit synthetic frames and a tone so the turn loop, barge-in,
+and SAL1 wire format can be tested on a machine with no GPU. They do not run
+Drama 3, FlashHead, Parakeet, or any other neural model.
+
+`rocm` loads Parakeet and Kokoro on first use when HIP is visible. Without
+that GPU the same methods raise BackendNotReady. A successful import is not a
+measurement, and lip_sync stays false.
+"""
+
+from __future__ import annotations
+
+import atexit
+import io
+import math
+import os
+import socket
+import struct
+import threading
+import wave
+from pathlib import Path
+from typing import Any
+
+from halolive.engine.interface import (
+    FPS,
+    FRAME_BYTES,
+    FRAME_H,
+    FRAME_W,
+    SAMPLE_RATE,
+    SAMPLES_PER_FRAME,
+    BackendNotReady,
+    EngineBackend,
+    EngineError,
+    MediaChunk,
+    pack_sal1,
+)
+
+MOODS = ("warm", "curious", "playful", "excited", "soft", "thoughtful")
+
+_MOOD_ALIASES = {
+    "smile": "warm",
+    "happy": "warm",
+    "calm": "soft",
+    "neutral": "warm",
+    "think": "thoughtful",
+    "thinking": "thoughtful",
+    "smug": "playful",
+    "amped": "excited",
+    "laugh": "playful",
+}
+
+
+def normalize_mood(raw: Any) -> str:
+    """Map SparkLive mood dicts or alias strings onto Halo Live's MOODS."""
+    if isinstance(raw, dict):
+        raw = raw.get("name")
+    key = str(raw or "").strip().lower()
+    if not key:
+        return "warm"
+    mapped = _MOOD_ALIASES.get(key, key)
+    return mapped if mapped in MOODS else "warm"
+
+
+_MOOD_TO_IDLE_CLIP: dict[str, str] = {
+    "warm": "idle-warm",
+    "curious": "idle-curious",
+    "thoughtful": "idle-think",
+    "playful": "idle-smug",
+    "excited": "idle-amped",
+    "soft": "idle-breath",
+}
+
+_MODEL_STATUS = {
+    "drama3": {
+        "role": "voice",
+        "state": "not_loaded",
+        "planned_backend": "undecided; Fish documents Drama 3 as NVIDIA-only",
+        "amd_verified": False,
+    },
+    "flashhead": {
+        "role": "video",
+        "state": "not_loaded",
+        "planned_backend": "PyTorch bf16/fp16 SDPA, skeleton only",
+        "amd_verified": False,
+    },
+    "parakeet": {
+        "role": "asr",
+        "state": "not_loaded",
+        "planned_backend": "NeMo PyTorch on ROCm, skeleton only",
+        "amd_verified": False,
+    },
+    "ltx25": {"role": "avatar_motion", "state": "not_loaded", "amd_verified": False},
+    "qwen_image": {"role": "portrait", "state": "not_loaded", "amd_verified": False},
+    "sparkscore": {"role": "scorer", "state": "skipped", "amd_verified": False},
+    "mind": {
+        "role": "language",
+        "state": "external",
+        "planned_backend": "OpenAI-compatible HTTP endpoint",
+        "amd_verified": False,
+    },
+}
+
+
+def solid_frame(color: tuple[int, int, int]) -> bytes:
+    return bytes(color) * (FRAME_W * FRAME_H)
+
+
+def tone_pcm(n_frames: int, hz: float = 440.0, amplitude: int = 6000) -> bytes:
+    n = SAMPLES_PER_FRAME * n_frames
+    out = bytearray(n * 2)
+    for i in range(n):
+        sample = int(amplitude * math.sin(2.0 * math.pi * hz * i / SAMPLE_RATE))
+        struct.pack_into("<h", out, i * 2, sample)
+    return bytes(out)
+
+
+def silence_pcm(n_frames: int) -> bytes:
+    return b"\x00\x00" * (SAMPLES_PER_FRAME * n_frames)
+
+
+def probe_torch() -> dict[str, Any]:
+    """Import torch if it is installed. Does not run a kernel."""
+    try:
+        import torch
+    except Exception as exc:  # ImportError on the CPU VM; other failures stay visible
+        return {
+            "torch_installed": False,
+            "error": f"{type(exc).__name__}: {exc}",
+            "hip": None,
+            "cuda_is_available": False,
+            "amd_verified": False,
+        }
+    hip = getattr(getattr(torch, "version", None), "hip", None)
+    available = False
+    device_name = None
+    error = None
+    try:
+        available = bool(torch.cuda.is_available())
+        if available:
+            device_name = torch.cuda.get_device_name(0)
+    except Exception as exc:
+        error = f"{type(exc).__name__}: {exc}"
+    return {
+        "torch_installed": True,
+        "torch_version": getattr(torch, "__version__", ""),
+        "hip": hip,
+        "cuda_is_available": available,
+        "device_name": device_name,
+        "error": error,
+        "amd_verified": False,
+        "note": "torch.cuda.is_available() is how ROCm PyTorch exposes the GPU. It does not mean NVIDIA, and it does not mean a model has run.",
+    }
+
+
+class _SyntheticBackend:
+    """Shared queue for mock and cpu. Media is generated in-process. No weights."""
+
+    def __init__(self, name: str, note: str) -> None:
+        self.name = name
+        self.note = note
+        self._lock = threading.Lock()
+        self._generation = 0
+        self._queue: list[tuple[int, MediaChunk]] = []
+        self._entity = "default"
+        self._mood = "warm"
+        self._mood_pinned = False
+
+    def list_entities(self) -> list[str]:
+        return ["default"]
+
+    def set_mood(self, mood: Any, *, trigger_clip: bool = False) -> dict[str, Any]:
+        clean = normalize_mood(mood)
+        self._mood = clean
+        self._mood_pinned = clean != "warm"
+        return {
+            "ok": True,
+            "entity": self._entity,
+            "mood": self._mood,
+            "directed": True,
+            "amd_verified": False,
+        }
+
+    def switch_entity(self, entity: str) -> dict[str, Any] | None:
+        clean = (entity or "default").strip().lower() or "default"
+        if clean != "default":
+            return None
+        self._entity = "default"
+        return {"ok": True, "entity": "default", "amd_verified": False}
+
+    def health(self) -> dict[str, Any]:
+        with self._lock:
+            queued = len(self._queue)
+        return {
+            "ok": True,
+            "engine": "halolive",
+            "hostname": socket.gethostname(),
+            "backend": self.name,
+            "amd_verified": False,
+            "lip_sync": False,
+            "tested_on": "cpu",
+            "entity": self._entity,
+            "available_entities": self.list_entities(),
+            "mood": self._mood,
+            "presence_ready": True,
+            "queued_speech_chunks": queued,
+            "latency": {"chunk_ms": None, "tts_ms": None, "tts_rtf": None},
+            "sample_rate": SAMPLE_RATE,
+            "fps": FPS,
+            "frame": {"width": FRAME_W, "height": FRAME_H, "bytes": FRAME_BYTES},
+            "capabilities": {
+                "tts": False,
+                "video": False,
+                "stt": False,
+                "lip_sync": False,
+                "mock_media": True,
+                "motion_forge": False,
+                "ltx_video": False,
+                "image_gen": False,
+                "llm": False,
+                "scorer": False,
+                "voice_encode": False,
+            },
+            "models": _MODEL_STATUS,
+            "stack": {
+                "host": f"{socket.gethostname()} ({self.name})",
+                "face": "Synthetic (video disabled)",
+                "voice": "Synthetic tone",
+                "ears": "Mock ASR",
+                "mind": "Not configured",
+                "motion": "Not loaded",
+                "camera": "Browser WebRTC",
+                "mic": "Browser WebRTC",
+                "tools": "Weather · Web Search · Places · Memory · Projects · URL/YouTube",
+            },
+            "torch": probe_torch(),
+            "note": self.note,
+        }
+
+    def speak(self, text: str, *, mood: str = "warm") -> dict[str, Any]:
+        spoken = (text or "").strip()
+        if not spoken:
+            raise EngineError("text is empty")
+        mood = normalize_mood(mood)
+        # Two frames keep the test payload small (about 1.5 MB of RGB).
+        frames = [solid_frame((32, 64, 128)), solid_frame((48, 80, 144))]
+        chunk = MediaChunk(
+            sal1=pack_sal1(frames, tone_pcm(2), speech=True),
+            speech=True,
+            lip_sync=False,
+            backend=self.name,
+            amd_verified=False,
+            note=self.note,
+            n_frames=2,
+        )
+        with self._lock:
+            generation = self._generation
+            self._queue.append((generation, chunk))
+        return {
+            "ok": True,
+            "queued": True,
+            "mood": mood,
+            "chars": len(spoken),
+            "backend": self.name,
+            "lip_sync": False,
+            "amd_verified": False,
+            "note": self.note,
+        }
+
+    def play_pcm(
+        self,
+        pcm_bytes: bytes,
+        *,
+        sample_rate: int = 24000,
+        fmt: str = "s16le",
+        mood: str = "warm",
+    ) -> dict[str, Any]:
+        mood = normalize_mood(mood)
+        _pcm44, _pcm16 = _convert_pcm_rates(pcm_bytes, sample_rate=sample_rate, fmt=fmt)
+        frames = [solid_frame((32, 64, 128)), solid_frame((48, 80, 144))]
+        chunk = MediaChunk(
+            sal1=pack_sal1(frames, tone_pcm(2), speech=True),
+            speech=True,
+            lip_sync=False,
+            backend=self.name,
+            amd_verified=False,
+            note=self.note,
+            n_frames=2,
+        )
+        with self._lock:
+            generation = self._generation
+            self._queue.append((generation, chunk))
+        return {
+            "ok": True,
+            "queued": True,
+            "chunks": 1,
+            "mood": mood,
+            "backend": self.name,
+            "lip_sync": False,
+            "amd_verified": False,
+            "note": self.note,
+        }
+
+    def barge_in(self) -> dict[str, Any]:
+        with self._lock:
+            dropped = len(self._queue)
+            self._generation += 1
+            self._queue.clear()
+        return {
+            "ok": True,
+            "dropped_chunks": dropped,
+            "backend": self.name,
+            "lip_sync": False,
+            "amd_verified": False,
+        }
+
+    def next_chunk(self) -> MediaChunk:
+        with self._lock:
+            generation = self._generation
+            while self._queue and self._queue[0][0] != generation:
+                self._queue.pop(0)
+            if self._queue:
+                _gen, chunk = self._queue.pop(0)
+                return chunk
+        return MediaChunk(
+            sal1=pack_sal1([solid_frame((16, 18, 22))], silence_pcm(1), speech=False),
+            speech=False,
+            lip_sync=False,
+            backend=self.name,
+            amd_verified=False,
+            note="synthetic idle frame",
+            n_frames=1,
+        )
+
+    def transcribe(self, wav: bytes) -> dict[str, Any]:
+        if len(wav) < 44:
+            raise EngineError("wav is shorter than a header")
+        return {
+            "text": "mock transcript",
+            "backend": self.name,
+            "model": None,
+            "lip_sync": False,
+            "amd_verified": False,
+            "note": "No ASR model is loaded. The bytes were accepted and not decoded.",
+        }
+
+
+class MockBackend(_SyntheticBackend):
+    def __init__(self) -> None:
+        super().__init__(
+            "mock",
+            "Synthetic audio and a solid-color face. No neural model is loaded.",
+        )
+
+
+class CpuBackend(_SyntheticBackend):
+    def __init__(self) -> None:
+        super().__init__(
+            "cpu",
+            "CPU stand-in with the same synthetic media as mock. No neural model is loaded. PyTorch is probed and not used for inference.",
+        )
+
+
+def video_choice() -> str:
+    raw = os.environ.get("HALOLIVE_VIDEO", "none").strip().lower() or "none"
+    if raw in ("flashhead-lite", "flashhead_lite", "flashhead"):
+        return "flashhead_lite"
+    return raw
+
+
+class RocmBackend:
+    """Parakeet ears, Kokoro voice, and optional lip-synced video (AvatarForcing or FlashHead-Lite).
+
+    Without a HIP GPU, or without the packages, speak and transcribe raise
+    BackendNotReady (HTTP 501). When ``HALOLIVE_VIDEO=avatarforcing`` or
+    ``flashhead_lite`` and ``HALOLIVE_AVATAR_IMAGE`` are set, speech audio drives
+    the selected worker producing 25 fps SAL1 chunks.
+    """
+
+    name = "rocm"
+
+    def __init__(self) -> None:
+        self._probe = probe_torch()
+        self._lock = threading.Lock()
+        self._generation = 0
+        self._queue: list[tuple[int, MediaChunk]] = []
+        self._loaded = {
+            "parakeet": False,
+            "kokoro": False,
+            "tts": False,
+            "avatarforcing": False,
+            "flashhead_lite": False,
+        }
+        self._video_backend = video_choice()
+        self._entity = "default"
+        self._mood = "warm"
+        self._mood_pinned = False
+        self._speak_gen = 0
+        self._af_worker: Any = None
+        self._fh_worker: Any = None
+        self._motion_forge: Any = None
+        self._idle_clip_cache: dict[tuple[str, str], list[bytes]] = {}
+        self._idle_clip_rr: int = 0
+
+    def _get_motion_forge(self) -> Any:
+        if self._motion_forge is None:
+            from halolive.video.motion_forge import MotionForgeEngine
+
+            self._motion_forge = MotionForgeEngine()
+        return self._motion_forge
+
+    def list_entities(self) -> list[str]:
+        from halolive.engine.entities import list_entities as _list_entities
+
+        return _list_entities()
+
+    def set_mood(self, mood: Any, *, trigger_clip: bool = True) -> dict[str, Any]:
+        from halolive.mind.memory import set_active_mood
+
+        clean_mood = normalize_mood(mood)
+        self._mood = clean_mood
+        self._mood_pinned = clean_mood != "warm"
+        set_active_mood(clean_mood)
+        played_clip: str | None = None
+        worker = self._af_worker if self._video_backend == "avatarforcing" else None
+        if worker is not None and hasattr(worker, "set_idle_clip_interval"):
+            default_iv = float(os.environ.get("HALOLIVE_IDLE_CLIP_INTERVAL_S", "12.0"))
+            worker.set_idle_clip_interval(4.0 if self._mood_pinned else default_iv)
+        if trigger_clip:
+            if (
+                worker is not None
+                and hasattr(worker, "enqueue_motion_clip")
+                and worker.queued_speech_chunks() == 0
+            ):
+                clip_id = _MOOD_TO_IDLE_CLIP.get(clean_mood, "idle-warm")
+                try:
+                    frames = self._load_cached_clip_frames(self._entity, clip_id)
+                    if frames:
+                        worker.enqueue_motion_clip(frames, clip_id)
+                        played_clip = clip_id
+                except Exception:
+                    played_clip = None
+        return {
+            "ok": True,
+            "entity": self._entity,
+            "mood": self._mood,
+            "clip": played_clip,
+            "directed": True,
+            "amd_verified": False,
+        }
+
+    def _load_cached_clip_frames(self, entity: str, clip_id: str) -> list[bytes] | None:
+        from halolive.video.motion_forge import read_mp4_rgb24
+
+        key = (entity, clip_id)
+        with self._lock:
+            cached = self._idle_clip_cache.get(key)
+        if cached is not None:
+            return cached
+        mp4 = self._get_motion_forge().find_clip_mp4(entity, clip_id)
+        if mp4 is None:
+            return None
+        frames = read_mp4_rgb24(mp4, size=FRAME_W)
+        if not frames:
+            return None
+        with self._lock:
+            if len(self._idle_clip_cache) >= 8:
+                oldest = next(iter(self._idle_clip_cache))
+                self._idle_clip_cache.pop(oldest, None)
+            self._idle_clip_cache[key] = frames
+        return frames
+
+    def _provide_idle_clip(self) -> tuple[str, list[bytes]] | None:
+        entity = self._entity
+        mood = self._mood
+        primary = _MOOD_TO_IDLE_CLIP.get(mood, "idle-warm")
+        candidates = (
+            [primary, "idle-warm-b", "idle-breath", "idle-warm-c"]
+            if mood == "warm"
+            else [primary, "idle-breath", "idle-warm"]
+        )
+        forge = self._get_motion_forge()
+        available = [cid for cid in candidates if forge.find_clip_mp4(entity, cid) is not None]
+        if not available:
+            return None
+        with self._lock:
+            pick = available[self._idle_clip_rr % len(available)]
+            self._idle_clip_rr += 1
+        frames = self._load_cached_clip_frames(entity, pick)
+        if not frames:
+            return None
+        return pick, frames
+
+    def switch_entity(self, entity: str) -> dict[str, Any] | None:
+        from halolive.engine.entities import resolve_entity, sync_entity_portraits_for_gateway
+        from halolive.engine.tts import set_kokoro_voice_override, set_voice_ref_override
+        from halolive.mind.memory import set_active_persona_path
+
+        info = resolve_entity(entity)
+        if info is None:
+            return None
+        try:
+            sync_entity_portraits_for_gateway()
+        except Exception:
+            pass
+        self._entity = str(info["entity"] or "default")
+        with self._lock:
+            self._idle_clip_cache.clear()
+        set_voice_ref_override(info.get("voice_ref"))
+        set_kokoro_voice_override(info.get("kokoro_voice"))
+        set_active_persona_path(info.get("persona"))
+        if self._af_worker is not None and info.get("portrait"):
+            self._af_worker.reload_reference(str(info["portrait"]))
+        return {
+            "ok": True,
+            "entity": self._entity,
+            "portrait": info.get("portrait"),
+            "voice_ref": info.get("voice_ref"),
+            "kokoro_voice": info.get("kokoro_voice"),
+            "persona": info.get("persona"),
+            "amd_verified": False,
+        }
+
+    def set_tts(self, tts_name: str | None) -> dict[str, Any]:
+        from halolive.engine.tts import set_active_tts_backend
+
+        info = set_active_tts_backend(tts_name)
+        return {
+            "ok": True,
+            "backend": self.name,
+            "tts_backend": info["backend"],
+            "tts": info,
+            "amd_verified": False,
+        }
+
+    def _ensure_af_worker(self) -> Any:
+        if self._af_worker is not None:
+            self._af_worker.wait_ready()
+            return self._af_worker
+
+        image_path = os.environ.get("HALOLIVE_AVATAR_IMAGE", "").strip()
+        if not image_path:
+            raise BackendNotReady(
+                "HALOLIVE_VIDEO=avatarforcing requires HALOLIVE_AVATAR_IMAGE to point to a portrait image."
+            )
+        if not self._probe.get("hip") or not self._probe.get("cuda_is_available"):
+            raise BackendNotReady(
+                "AvatarForcing on the rocm backend needs a HIP build of PyTorch and a visible GPU."
+            )
+
+        from halolive.video.avatarforcing import AvatarForcingRunner
+        from halolive.video.avatarforcing_worker import AvatarForcingWorker
+
+        nfe = int(os.environ.get("HALOLIVE_AF_NFE", "6"))
+        flow_dtype = os.environ.get("HALOLIVE_AF_FLOW_DTYPE", "fp32").strip().lower() or "fp32"
+        decoder_dtype = os.environ.get("HALOLIVE_AF_DEC_DTYPE", "fp16").strip().lower() or "fp16"
+
+        def _compile_arg(env_name: str, default: str) -> str | None:
+            val = os.environ.get(env_name, default).strip()
+            if val.lower() in ("", "0", "none", "off", "false"):
+                return None
+            return val
+
+        compile_flow = _compile_arg("HALOLIVE_AF_COMPILE_FLOW", "default")
+        compile_decoder = _compile_arg("HALOLIVE_AF_COMPILE_DECODER", "0")
+        fast_decoder = os.environ.get("HALOLIVE_AF_FAST_DECODER", "1").strip() != "0"
+
+        def _make_runner() -> AvatarForcingRunner:
+            runner = AvatarForcingRunner(
+                nfe=nfe,
+                flow_dtype=flow_dtype,
+                decoder_dtype=decoder_dtype,
+                fast_decoder=fast_decoder,
+                compile_flow=compile_flow,
+                compile_decoder=compile_decoder,
+            )
+            runner.set_reference(image_path)
+            runner.prime(decode=False)
+            if compile_flow or compile_decoder:
+                wa_warm, _ = runner.silence_slice(0, runner.block_frames)
+                for _ in range(2):
+                    runner.step_block(wa_warm, block_idx=0)
+                runner.prime(decode=False)
+            return runner
+
+        idle_mode = os.environ.get("HALOLIVE_AF_IDLE_MODE", "loop").strip().lower() or "loop"
+        idle_blocks = int(os.environ.get("HALOLIVE_AF_IDLE_BLOCKS", "6"))
+        idle_clip_interval_s = float(os.environ.get("HALOLIVE_IDLE_CLIP_INTERVAL_S", "12.0"))
+        with self._lock:
+            if self._af_worker is None:
+                self._af_worker = AvatarForcingWorker(
+                    _make_runner,
+                    idle_mode=idle_mode,
+                    idle_blocks=idle_blocks,
+                    idle_clip_provider=self._provide_idle_clip,
+                    idle_clip_interval_s=idle_clip_interval_s,
+                )
+                atexit.register(self._af_worker.shutdown)
+            worker = self._af_worker
+        worker.wait_ready()
+        self._loaded["avatarforcing"] = True
+        return worker
+
+    def _ensure_fh_worker(self) -> Any:
+        if self._fh_worker is not None:
+            self._fh_worker.wait_ready()
+            return self._fh_worker
+
+        image_path = os.environ.get("HALOLIVE_AVATAR_IMAGE", "").strip()
+        if not image_path:
+            raise BackendNotReady(
+                "HALOLIVE_VIDEO=flashhead_lite requires HALOLIVE_AVATAR_IMAGE to point to a portrait image."
+            )
+        if not self._probe.get("hip") or not self._probe.get("cuda_is_available"):
+            raise BackendNotReady(
+                "FlashHead-Lite on the rocm backend needs a HIP build of PyTorch and a visible GPU."
+            )
+
+        from halolive.video.flashhead_worker import FlashHeadLiteRunner, FlashHeadLiteWorker
+
+        steps = int(os.environ.get("HALOLIVE_FH_STEPS", "2"))
+        compile_env = os.environ.get("HALOLIVE_FH_COMPILE", "1").strip().lower()
+        compile_model = compile_env not in ("0", "false", "off", "no")
+        idle_mode = os.environ.get("HALOLIVE_FH_IDLE_MODE", "loop").strip().lower() or "loop"
+        idle_blocks = int(os.environ.get("HALOLIVE_FH_IDLE_BLOCKS", "2"))
+
+        def _make_runner() -> FlashHeadLiteRunner:
+            runner = FlashHeadLiteRunner(
+                image_path=image_path,
+                sampling_steps=steps,
+                compile_model=compile_model,
+            )
+            runner.warmup(rounds=2)
+            return runner
+
+        with self._lock:
+            if self._fh_worker is None:
+                self._fh_worker = FlashHeadLiteWorker(
+                    _make_runner,
+                    idle_mode=idle_mode,
+                    idle_blocks=idle_blocks,
+                )
+                atexit.register(self._fh_worker.shutdown)
+            worker = self._fh_worker
+        worker.wait_ready()
+        self._loaded["flashhead_lite"] = True
+        return worker
+
+    def _active_video_worker(self) -> Any | None:
+        if self._video_backend == "avatarforcing":
+            return self._ensure_af_worker()
+        if self._video_backend == "flashhead_lite":
+            return self._ensure_fh_worker()
+        return None
+
+    def warmup(self) -> None:
+        try:
+            from halolive.engine.entities import sync_entity_portraits_for_gateway
+
+            sync_entity_portraits_for_gateway()
+        except Exception:
+            pass
+        if self._video_backend in ("avatarforcing", "flashhead_lite"):
+            self._active_video_worker()
+            try:
+                from halolive.engine.tts import active_tts_backend, warmup_tts
+
+                info = warmup_tts()
+                self._loaded["tts"] = True
+                if info.get("backend") == "kokoro" or active_tts_backend() == "kokoro":
+                    self._loaded["kokoro"] = True
+            except BackendNotReady:
+                pass
+            try:
+                buf = io.BytesIO()
+                with wave.open(buf, "wb") as handle:
+                    handle.setnchannels(1)
+                    handle.setsampwidth(2)
+                    handle.setframerate(16000)
+                    handle.writeframes(b"\x00\x00" * 8000)
+                self.transcribe(buf.getvalue())
+            except BackendNotReady:
+                pass
+
+    def health(self) -> dict[str, Any]:
+        from halolive.engine.tts import tts_health_info
+        from halolive.video.avatarforcing import AVATARFORCING_SPEC
+        from halolive.video.flashhead import checkpoint_spec
+        from halolive.video.motion_forge import motion_forge_available
+
+        mf_ready = motion_forge_available()
+
+        hip = self._probe.get("hip")
+        video_active = (
+            self._video_backend == "avatarforcing" and self._loaded["avatarforcing"]
+        ) or (
+            self._video_backend == "flashhead_lite" and self._loaded["flashhead_lite"]
+        )
+        active_worker = (
+            self._af_worker
+            if self._video_backend == "avatarforcing"
+            else (self._fh_worker if self._video_backend == "flashhead_lite" else None)
+        )
+        with self._lock:
+            queued = (
+                active_worker.queued_speech_chunks()
+                if active_worker is not None
+                else len(self._queue)
+            )
+        tts_info = tts_health_info()
+        tts_ready = bool(self._loaded["tts"] or self._loaded["kokoro"])
+        voice_ms_per_frame = None
+        if tts_info.get("last_tts_ms") and tts_info.get("last_audio_s"):
+            n_audio_frames = float(tts_info["last_audio_s"]) * FPS
+            if n_audio_frames > 0:
+                voice_ms_per_frame = round(float(tts_info["last_tts_ms"]) / n_audio_frames, 2)
+        worker_stats = active_worker.last_stats if active_worker is not None else {}
+        chunk_ms = None
+        if isinstance(worker_stats, dict) and worker_stats.get("total_s") is not None:
+            try:
+                chunk_ms = round(float(worker_stats["total_s"]) * 1000.0, 1)
+            except (TypeError, ValueError):
+                chunk_ms = None
+        hostname = socket.gethostname()
+        nfe = os.environ.get("HALOLIVE_AF_NFE", "12").strip() or "12"
+        if self._video_backend == "avatarforcing" and self._loaded["avatarforcing"]:
+            face_label = f"AvatarForcing (NFE={nfe}, {FPS} fps)"
+        elif self._video_backend == "avatarforcing":
+            face_label = f"AvatarForcing (NFE={nfe}, initializing)"
+        elif self._video_backend == "flashhead_lite" and self._loaded["flashhead_lite"]:
+            face_label = f"SoulX-FlashHead-Lite (2-step, {FPS} fps)"
+        elif self._video_backend == "flashhead_lite":
+            face_label = "SoulX-FlashHead-Lite (initializing)"
+        else:
+            face_label = "Synthetic (video disabled)"
+        t_backend = str(tts_info.get("backend") or "kokoro")
+        if t_backend == "kokoro":
+            k_voice = str(tts_info.get("kokoro_voice") or tts_info.get("voice") or "default")
+            voice_label = f"Kokoro-82M ({k_voice})"
+        elif t_backend == "chatterbox":
+            voice_label = f"Chatterbox Turbo 350M ({self._entity})"
+        elif t_backend == "qwen3":
+            voice_label = f"Qwen3-TTS-0.6B-Base ({self._entity})"
+        else:
+            voice_label = f"{t_backend} ({tts_info.get('voice') or 'default'})"
+        mind_url = os.environ.get("HALOLIVE_MIND_URL", "").strip()
+        mind_model = os.environ.get("HALOLIVE_MIND_MODEL", "").strip() or "local LLM"
+        if mind_url:
+            mind_loc = "local" if ("127.0.0.1" in mind_url or "localhost" in mind_url) else "remote"
+            mind_label = f"{mind_model} ({mind_loc})"
+        else:
+            mind_label = "Not configured"
+        from halolive.mind.projects_index import index_ready
+
+        stack_tools = (
+            "Weather · Web Search · Places · Memory · Projects FTS5 · URL/YouTube"
+            if index_ready()
+            else "Weather · Web Search · Places · Memory · Projects · URL/YouTube"
+        )
+        stack_info = {
+            "host": f"{hostname} (Ryzen AI Max+ 395 · gfx1151)" if hip else f"{hostname} (cpu)",
+            "face": face_label,
+            "voice": voice_label,
+            "ears": "Parakeet-TDT-0.6B-v3 + Silero VAD",
+            "mind": mind_label,
+            "motion": "LTX-Video-0.9.8-distilled (forward-only)" if mf_ready else "Not loaded",
+            "camera": "Browser WebRTC",
+            "mic": "Browser WebRTC",
+            "tools": stack_tools,
+        }
+        return {
+            "ok": True,
+            "state": "ready" if video_active else "idle",
+            "hostname": hostname,
+            "device": "AMD Radeon 8060S (gfx1151)" if hip else "cpu",
+            "engine": "halolive",
+            "backend": self.name,
+            "video_backend": self._video_backend,
+            "tts_backend": tts_info["backend"],
+            "tts": tts_info,
+            "amd_verified": False,
+            "lip_sync": video_active,
+            "tested_on": "not_this_process",
+            "presence_ready": video_active,
+            "entity": self._entity,
+            "available_entities": self.list_entities(),
+            "active_clip": (
+                active_worker.active_clip
+                if active_worker is not None and hasattr(active_worker, "active_clip")
+                else None
+            ),
+            "mood": self._mood,
+            "queued_speech_chunks": queued,
+            "chunk_ms": chunk_ms,
+            "voice_ms_per_frame": voice_ms_per_frame,
+            "latency": {
+                "chunk_ms": chunk_ms,
+                "tts_ms": tts_info.get("last_tts_ms"),
+                "tts_rtf": tts_info.get("last_rtf"),
+            },
+            "sample_rate": SAMPLE_RATE,
+            "fps": FPS,
+            "stack": stack_info,
+            "capabilities": {
+                "tts": tts_ready,
+                "video": video_active,
+                "stt": self._loaded["parakeet"],
+                "lip_sync": video_active,
+                "mock_media": False,
+                "motion_forge": mf_ready,
+                "ltx_video": mf_ready,
+                "image_gen": False,
+                "llm": bool(os.environ.get("HALOLIVE_MIND_URL", "").strip()),
+                "scorer": False,
+                "voice_encode": False,
+            },
+            "models": {
+                "parakeet": {
+                    "role": "asr",
+                    "repo": "nvidia/parakeet-tdt-0.6b-v3",
+                    "nemo": "3.0.0",
+                    "state": "loaded" if self._loaded["parakeet"] else "not_loaded",
+                    "cuda_graphs": False,
+                    "amd_verified": False,
+                    "measured_outside_this_repo": "strix1 2026-12-13, see STRIX_TEST.md",
+                },
+                "tts": {
+                    "role": "voice",
+                    "backend": tts_info["backend"],
+                    "repo": tts_info["repo"],
+                    "voice": tts_info["voice"],
+                    "license": tts_info["license"],
+                    "last_tts_ms": tts_info.get("last_tts_ms"),
+                    "last_rtf": tts_info.get("last_rtf"),
+                    "state": "loaded" if tts_ready else "not_loaded",
+                    "amd_verified": False,
+                },
+                "kokoro": {
+                    "role": "voice",
+                    "repo": "hexgrad/Kokoro-82M",
+                    "voice": tts_info["kokoro_voice"],
+                    "speed": tts_info["kokoro_speed"],
+                    "license": "Apache-2.0",
+                    "state": "loaded" if self._loaded["kokoro"] else "not_loaded",
+                    "amd_verified": False,
+                    "measured_outside_this_repo": "strix1 2026-12-13, see STRIX_TEST.md",
+                },
+                "avatarforcing": {
+                    "role": "video",
+                    "state": "loaded" if self._loaded["avatarforcing"] else "not_loaded",
+                    "enabled": self._video_backend == "avatarforcing",
+                    "spec": AVATARFORCING_SPEC,
+                    "last_stats": self._af_worker.last_stats if self._af_worker is not None else None,
+                    "amd_verified": False,
+                },
+                "fish": {
+                    "role": "voice",
+                    "state": "optional_not_loaded",
+                    "note": "S2-Pro and Drama 3 are not called. Set HALOLIVE_VOICE=kokoro.",
+                    "amd_verified": False,
+                },
+                "flashhead": {
+                    "role": "video",
+                    "state": "loaded" if self._loaded["flashhead_lite"] else "not_loaded",
+                    "enabled": self._video_backend == "flashhead_lite",
+                    "spec": checkpoint_spec(),
+                    "last_stats": self._fh_worker.last_stats if self._fh_worker is not None else None,
+                    "amd_verified": False,
+                },
+                "motion_forge": {
+                    "role": "motion",
+                    "repo": "Lightricks/LTX-Video",
+                    "state": "ready" if mf_ready else "not_loaded",
+                    "amd_verified": False,
+                },
+            },
+            "torch": self._probe,
+            "target_arch": "gfx1151",
+            "hip_build_detected": bool(hip),
+            "note": (
+                "ROCm backend loads Parakeet and Kokoro on first use when HIP is visible. "
+                + (
+                    f"{self._video_backend} 25 fps lip-sync enabled."
+                    if self._video_backend in ("avatarforcing", "flashhead_lite")
+                    else "Picture frames are flat color (set HALOLIVE_VIDEO=avatarforcing for live face)."
+                )
+            ),
+        }
+
+    def speak(self, text: str, *, mood: str = "warm") -> dict[str, Any]:
+        from halolive.engine.kokoro_voice import synthesize
+        from halolive.engine.tts import (
+            active_tts_backend,
+            clean_for_tts,
+            extract_gesture_cue,
+            split_first_clause,
+            synthesize_pcm as tts_synthesize_pcm,
+            tts_health_info,
+        )
+
+        spoken = (text or "").strip()
+        if not spoken:
+            raise EngineError("text is empty")
+        req_mood = normalize_mood(mood)
+        if self._mood_pinned and req_mood == "warm":
+            mood = self._mood
+        else:
+            mood = req_mood
+            self._mood = mood
+        cue = extract_gesture_cue(spoken)
+        tts_name = active_tts_backend()
+        cleaned = clean_for_tts(spoken, backend=tts_name)
+        if not cleaned:
+            if cue and self._get_motion_forge().find_clip_mp4(self._entity, cue) is not None:
+                try:
+                    self.play_gesture(cue)
+                except Exception:
+                    pass
+            return {
+                "ok": True,
+                "backend": self.name,
+                "mood": mood,
+                "queued_chunks": 0,
+                "skipped": "stage_tag_only",
+                "gesture": cue,
+                "lip_sync": self._video_backend in ("avatarforcing", "flashhead_lite"),
+                "amd_verified": False,
+            }
+
+        with self._lock:
+            self._speak_gen += 1
+            speak_gen = self._speak_gen
+
+        worker = self._active_video_worker()
+        if worker is not None:
+            clauses = (
+                split_first_clause(cleaned)
+                if tts_name != "kokoro" and os.environ.get("HALOLIVE_TTS_CLAUSE_SPLIT", "1").strip() != "0"
+                else [cleaned]
+            )
+            with worker.prioritize_tts():
+                pcm44, pcm16 = tts_synthesize_pcm(clauses[0], mood=mood, backend=tts_name)
+            total_frames = worker.enqueue_speech(pcm44, pcm16) if pcm44 else 0
+            if len(clauses) > 1:
+                rest_text = " ".join(clauses[1:])
+
+                def _bg_tail() -> None:
+                    try:
+                        with worker.prioritize_tts():
+                            tail44, tail16 = tts_synthesize_pcm(rest_text, mood=mood, backend=tts_name)
+                        with self._lock:
+                            still_valid = self._speak_gen == speak_gen
+                        if still_valid and tail44:
+                            worker.enqueue_speech(tail44, tail16)
+                    except Exception:
+                        pass
+
+                threading.Thread(target=_bg_tail, daemon=True, name="halolive-tts-tail").start()
+            self._loaded["tts"] = True
+            if tts_name == "kokoro":
+                self._loaded["kokoro"] = True
+            info = tts_health_info()
+            return {
+                "ok": True,
+                "queued": True,
+                "frames": total_frames,
+                "clauses": len(clauses),
+                "mood": mood,
+                "chars": len(cleaned),
+                "backend": self.name,
+                "video_backend": self._video_backend,
+                "tts_backend": tts_name,
+                "voice": info["repo"],
+                "lip_sync": True,
+                "amd_verified": False,
+                "note": f"{info['repo']} + {self._video_backend} 25 fps lip-sync",
+            }
+
+        chunks = synthesize(cleaned, mood=mood)
+        with self._lock:
+            generation = self._generation
+            for chunk in chunks:
+                self._queue.append((generation, chunk))
+            self._loaded["kokoro"] = True
+        return {
+            "ok": True,
+            "queued": True,
+            "chunks": len(chunks),
+            "mood": mood,
+            "chars": len(cleaned),
+            "backend": self.name,
+            "voice": "hexgrad/Kokoro-82M",
+            "lip_sync": False,
+            "amd_verified": False,
+            "note": chunks[0].note,
+        }
+
+    def play_pcm(
+        self,
+        pcm_bytes: bytes,
+        *,
+        sample_rate: int = 24000,
+        fmt: str = "s16le",
+        mood: str = "warm",
+    ) -> dict[str, Any]:
+        from halolive.engine.audio import chunks_from_pcm
+
+        mood = normalize_mood(mood)
+        pcm44, pcm16 = _convert_pcm_rates(pcm_bytes, sample_rate=sample_rate, fmt=fmt)
+        worker = self._active_video_worker()
+        if worker is not None:
+            note = f"Direct PCM + {self._video_backend} 25 fps lip-sync"
+            frames = worker.enqueue_speech(pcm44, pcm16, note=note)
+            return {
+                "ok": True,
+                "queued": True,
+                "frames": frames,
+                "mood": mood,
+                "backend": self.name,
+                "video_backend": self._video_backend,
+                "lip_sync": True,
+                "amd_verified": False,
+                "note": note,
+            }
+        chunks = chunks_from_pcm(pcm44, backend=self.name, note="Direct PCM audio")
+        with self._lock:
+            generation = self._generation
+            for chunk in chunks:
+                self._queue.append((generation, chunk))
+        return {
+            "ok": True,
+            "queued": True,
+            "chunks": len(chunks),
+            "mood": mood,
+            "backend": self.name,
+            "lip_sync": False,
+            "amd_verified": False,
+            "note": chunks[0].note,
+        }
+
+    def barge_in(self) -> dict[str, Any]:
+        dropped_af = self._af_worker.barge_in() if self._af_worker is not None else 0
+        dropped_fh = self._fh_worker.barge_in() if self._fh_worker is not None else 0
+        with self._lock:
+            dropped = len(self._queue) + dropped_af + dropped_fh
+            self._generation += 1
+            self._speak_gen += 1
+            self._queue.clear()
+        return {
+            "ok": True,
+            "dropped_chunks": dropped,
+            "backend": self.name,
+            "lip_sync": bool(self._loaded["avatarforcing"] or self._loaded["flashhead_lite"]),
+            "amd_verified": False,
+        }
+
+    def next_chunk(self) -> MediaChunk:
+        worker = self._active_video_worker()
+        if worker is not None:
+            return worker.next_chunk()
+        with self._lock:
+            generation = self._generation
+            while self._queue and self._queue[0][0] != generation:
+                self._queue.pop(0)
+            if self._queue:
+                _generation, chunk = self._queue.pop(0)
+                return chunk
+        raise BackendNotReady(
+            "No speech chunk is queued. No video backend is active. lip_sync is false."
+        )
+
+    def transcribe(self, wav: bytes) -> dict[str, Any]:
+        from halolive.engine.hip_nemo import transcribe_wav
+
+        result = transcribe_wav(wav)
+        self._loaded["parakeet"] = True
+        return result
+
+    def ltx_prompts(self) -> dict[str, Any]:
+        return self._get_motion_forge().list_prompts()
+
+    def encode_prompt(self, prompt: str) -> dict[str, Any]:
+        return self._get_motion_forge().encode_prompt(prompt)
+
+    def motion_clips(self, entity: str | None = None) -> dict[str, Any]:
+        return self._get_motion_forge().list_clips(entity or self._entity)
+
+    def forge_gesture(self, body: dict[str, Any]) -> dict[str, Any]:
+        from contextlib import nullcontext
+
+        from halolive.engine.entities import resolve_entity
+        from halolive.video.motion_forge import motion_forge_available
+
+        if not motion_forge_available():
+            raise BackendNotReady("LTX-Video weights are not downloaded on this host.")
+
+        cid = str(body.get("id") or body.get("gesture") or "custom_motion").strip()
+        entity = str(body.get("entity") or self._entity or "default").strip().lower() or "default"
+        prompt = str(body.get("prompt") or "").strip()
+        image_path = str(body.get("image_path") or "").strip()
+        if not image_path:
+            info = resolve_entity(entity)
+            if info and info.get("portrait"):
+                image_path = str(info["portrait"])
+        if not image_path:
+            image_path = os.environ.get("HALOLIVE_AVATAR_IMAGE", "").strip()
+        if not image_path or not Path(image_path).is_file():
+            raise EngineError(f"portrait image not found for entity {entity!r}")
+
+        seed = int(body.get("seed") or 42)
+        num_frames = int(body.get("frames") or 49)
+        one_shot = bool(body.get("one_shot", True))
+        export_mp4_path = body.get("export_mp4_path")
+        return_b64_mp4 = bool(body.get("return_b64_mp4"))
+        steps = int(body["steps"]) if body.get("steps") is not None else None
+
+        worker = self._active_video_worker() if self._video_backend == "avatarforcing" else None
+        gpu_guard = worker.prioritize_tts() if worker is not None and hasattr(worker, "prioritize_tts") else nullcontext()
+        with gpu_guard:
+            return self._get_motion_forge().forge_clip(
+                clip_id=cid,
+                entity=entity,
+                image_path=image_path,
+                prompt=prompt,
+                seed=seed,
+                num_frames=num_frames,
+                one_shot=one_shot,
+                export_mp4_path=str(export_mp4_path) if export_mp4_path else None,
+                return_b64_mp4=return_b64_mp4,
+                steps=steps,
+            )
+
+    def play_gesture(self, gesture: str) -> dict[str, Any]:
+        from halolive.video.motion_forge import read_mp4_rgb24
+
+        clean = (gesture or "").strip()
+        if not clean:
+            raise EngineError("gesture is empty")
+        mp4 = self._get_motion_forge().find_clip_mp4(self._entity, clean)
+        if mp4 is None:
+            raise EngineError(f"motion clip {clean!r} not found for entity {self._entity!r}")
+        worker = self._active_video_worker()
+        if worker is None or not hasattr(worker, "enqueue_motion_clip"):
+            raise BackendNotReady("No active video worker for gesture playback")
+        frames = read_mp4_rgb24(mp4, size=FRAME_W)
+        n = worker.enqueue_motion_clip(frames, clean)
+        return {
+            "ok": True,
+            "entity": self._entity,
+            "gesture": clean,
+            "playing": True,
+            "frames": n,
+            "amd_verified": False,
+        }
+
+
+def _convert_pcm_rates(pcm_bytes: bytes, *, sample_rate: int, fmt: str) -> tuple[bytes, Any]:
+    """Decode mono PCM bytes and resample to (44.1 kHz s16le bytes, 16 kHz f32 array)."""
+    if sample_rate <= 0:
+        raise EngineError("sample_rate must be positive")
+    clean_fmt = (fmt or "s16le").strip().lower()
+    if clean_fmt not in ("s16le", "f32le"):
+        raise EngineError(f"unsupported PCM format {fmt!r}; expected s16le or f32le")
+    width = 2 if clean_fmt == "s16le" else 4
+    if not pcm_bytes or len(pcm_bytes) % width != 0:
+        raise EngineError("pcm payload is empty or misaligned")
+
+    from halolive.engine.audio import floats_to_s16, resample_linear
+
+    try:
+        import numpy as np
+        from scipy.signal import resample_poly
+
+        if clean_fmt == "s16le":
+            arr = np.frombuffer(pcm_bytes, dtype="<i2").astype(np.float32) / 32768.0
+        else:
+            arr = np.frombuffer(pcm_bytes, dtype="<f4").astype(np.float32)
+        if sample_rate == SAMPLE_RATE:
+            arr44 = arr
+        else:
+            g44 = math.gcd(sample_rate, SAMPLE_RATE)
+            arr44 = resample_poly(arr, SAMPLE_RATE // g44, sample_rate // g44)
+        if sample_rate == 16000:
+            arr16 = arr
+        else:
+            g16 = math.gcd(sample_rate, 16000)
+            arr16 = resample_poly(arr, 16000 // g16, sample_rate // g16)
+        pcm44 = (np.clip(arr44, -1.0, 1.0) * 32767.0).round().astype("<i2").tobytes()
+        pcm16 = np.ascontiguousarray(arr16, dtype=np.float32)
+        return pcm44, pcm16
+    except ImportError:
+        if clean_fmt == "s16le":
+            samples = [
+                int.from_bytes(pcm_bytes[i : i + 2], "little", signed=True) / 32768.0
+                for i in range(0, len(pcm_bytes), 2)
+            ]
+        else:
+            samples = list(struct.unpack(f"<{len(pcm_bytes) // 4}f", pcm_bytes))
+        pcm44 = floats_to_s16(resample_linear(samples, sample_rate, SAMPLE_RATE))
+        pcm16 = resample_linear(samples, sample_rate, 16000)
+        return pcm44, pcm16
+
+
+def open_backend(name: str) -> EngineBackend:
+    key = (name or "mock").strip().lower()
+    if key == "mock":
+        return MockBackend()
+    if key == "cpu":
+        return CpuBackend()
+    if key == "rocm":
+        return RocmBackend()
+    raise EngineError(f"unknown backend {name!r}; expected mock, cpu, or rocm")

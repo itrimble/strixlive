@@ -1,0 +1,34 @@
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+.eggs/
+.DS_Store
+._*
+**/._*
+
+# Model weights, local caches, SQLite indexes, and personal portraits
+weights/
+tf457/
+media/
+avatar-ian.png
+avatar-face.png
+*.sqlite*
+*.db
+
+# Scratch logs, ad-hoc bench scripts, and secrets
+*.log
+*.done
+*.pem
+*.key
+.env
+.env.*
+bench50*/
+install-retry.sh
+run-bench.sh
+run-fh*.sh
+engine_roundtrip.py
+flashhead_stream_bench.py

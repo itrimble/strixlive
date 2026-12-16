@@ -1,0 +1,450 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""sparklive — CLI for SparkLive (Glitter Engine, WebRTC Gateway, Avatar Studio & Bot Bridge)."""
+
+from __future__ import annotations
+
+import argparse
+import http.client
+import json
+import os
+from pathlib import Path
+import shutil
+import socket
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT))
+
+from studio.builder import DEFAULT_VOICE_SEED_TEXT, build_avatar_pack, mint_expressive_voice_registers, slugify_avatar
+
+# What each profile loads. `on_demand` packs build avatars: they load when asked for and unload afterwards.
+PROFILES = {
+    "presence": {
+        "fits": "a 128 GB Spark (43 GiB at rest, 61 GiB building an avatar)",
+        "sparkles": ["drama3", "flashhead", "parakeet", "sparkscore"],
+        "on_demand": ["ltx25", "qwen-image"],
+        "description": "Voice, 25 fps video, ears and the scorer, with avatar building. The mind is a model elsewhere.",
+    },
+    "compact": {
+        "fits": "a 64 GB box (26 GiB at rest, 43 GiB building an avatar)",
+        "sparkles": ["drama3", "flashhead", "parakeet"],
+        "on_demand": ["ltx25", "qwen-image"],
+        "description": "Voice, 25 fps video and ears, with avatar building. No scorer. The mind is a model elsewhere.",
+    },
+    "single-box": {
+        "fits": "a 128 GB Spark (72 GiB at rest, 97 GiB building an avatar)",
+        "sparkles": ["drama3", "flashhead", "parakeet", "sparkscore", "qwen4", "qwen3-embedding"],
+        "on_demand": ["ltx25", "qwen-image"],
+        "description": "Everything in presence, plus Qwen4-35B-A3B as the mind on the box and an embedding model.",
+    },
+    "avatar-only": {
+        "fits": "a 64 GB box (25 GiB)",
+        "sparkles": ["drama3", "flashhead"],
+        "on_demand": [],
+        "description": "Voice and 25 fps video only, for avatars you bring yourself.",
+    },
+}
+
+# The avatar a new install starts with, so there is someone to call before you build your own.
+STARTER_AVATAR = "hf:Enntity/SparkLive-Starter-Mira@8e21265a37ef631a344d983774acd2bbf27a6dbc"
+
+
+def _req(url: str, payload: dict | None = None, timeout: float = 60.0) -> dict:
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    headers = {"Accept": "application/json"}
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, headers=headers, method="POST" if data is not None else "GET")
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+def _bundle(profile: str) -> str:
+    """The bundle `glitter install` writes for a profile, and the file `up` serves."""
+    return f"sparklive-{profile}"
+
+
+def _compose(*args: str) -> list[str]:
+    return ["docker", "compose", "-f", str(REPO_ROOT / "deploy" / "docker-compose.yml"), *args]
+
+
+def _setting(name: str, default: str) -> str:
+    """A stack setting as Docker Compose will read it: the environment first, then deploy/.env; empty is unset."""
+    if name in os.environ:
+        return os.environ[name] or default
+    env_file = REPO_ROOT / "deploy" / ".env"
+    for line in env_file.read_text().splitlines() if env_file.is_file() else []:
+        key, sep, value = line.partition("=")
+        if sep and key.strip() == name:
+            return value.strip().strip("\"'") or default
+    return default
+
+
+def _stack_dir(name: str, default: str) -> Path:
+    """One of the stack's three folders. Compose reads a relative path against deploy/."""
+    return (REPO_ROOT / "deploy" / Path(_setting(name, default)).expanduser()).resolve()
+
+
+def _needs_docker() -> None:
+    if not shutil.which("docker"):
+        sys.exit("Docker was not found. `sparklive install` and `sparklive up` run the stack with Docker Compose.")
+
+
+def cmd_profiles(_args: argparse.Namespace) -> int:
+    for name, info in PROFILES.items():
+        print(f"{name:12s}  bundle={_bundle(name)}.json  fits {info['fits']}")
+        print(f"              sparkles={', '.join(info['sparkles'])}")
+        if info["on_demand"]:
+            print(f"              on demand={', '.join(info['on_demand'])}")
+        print(f"              {info['description']}")
+    return 0
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    print(json.dumps(_req(f"{args.url.rstrip('/')}/health", timeout=10.0), indent=2))
+    return 0
+
+
+def cmd_create(args: argparse.Namespace) -> int:
+    portrait_bytes = args.image.read_bytes() if args.image else None
+    voice_bytes = args.voice.read_bytes() if args.voice else None
+    res = build_avatar_pack(
+        name=args.name,
+        packs_root=args.packs_dir,
+        banks_dir=args.banks_dir,
+        glitter_url=args.url,
+        portrait_bytes=portrait_bytes,
+        portrait_prompt=args.prompt,
+        voice_wav_bytes=voice_bytes,
+        voice_ref_text=args.ref_text,
+        flux2_pack_path=args.flux2_pack,
+        wan_pack_path=args.wan_pack,
+        mint_registers=not args.no_mint_registers,
+        generate_motion=args.local_motion,
+        compile_bank=not args.no_compile,
+        register_live=not args.no_register,
+        activate=args.activate,
+    )
+    print(json.dumps(res.__dict__, indent=2))
+    return 0
+
+
+def cmd_mint_voices(args: argparse.Namespace) -> int:
+    res = mint_expressive_voice_registers(
+        args.url,
+        slugify_avatar(args.entity),
+        args.seed_wav,
+        args.seed_text,
+        args.out_dir,
+    )
+    print(json.dumps(res, indent=2))
+    return 0
+
+
+def cmd_bridge(args: argparse.Namespace) -> int:
+    base = args.url.rstrip("/")
+    if not args.kind and not args.base_url and not args.model:
+        print(json.dumps(_req(f"{base}/v1/bridge/config", timeout=10.0), indent=2))
+        return 0
+    patch = {}
+    if args.kind:
+        patch["kind"] = args.kind
+    if args.base_url:
+        patch["base_url"] = args.base_url
+    if args.model:
+        patch["model"] = args.model
+    if args.api_key:
+        patch["api_key"] = args.api_key
+    if args.system_prompt:
+        patch["system_prompt"] = args.system_prompt
+    if args.clear_history:
+        patch["clear_history"] = True
+    print(json.dumps(_req(f"{base}/v1/bridge/config", patch, timeout=15.0), indent=2))
+    return 0
+
+
+def cmd_register(args: argparse.Namespace) -> int:
+    res = _req(
+        f"{args.url.rstrip('/')}/v1/live/register_entity",
+        {
+            "entity": args.entity,
+            "voice_ref_path": str(args.voice_ref),
+            "bank_path": str(args.bank),
+            "manifest_path": str(args.manifest or ""),
+            "switch_to": bool(args.activate),
+        },
+        timeout=30.0,
+    )
+    print(json.dumps(res, indent=2))
+    return 0
+
+
+def cmd_install(args: argparse.Namespace) -> int:
+    """Fetch the profile's model packs, then the starter avatar, with the engine image's own installer."""
+    run = ("run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}")
+    cmds = [_compose(*run, "install", _bundle(args.profile))]
+    if not args.no_starter:
+        cmds.append(_compose(*run, "install-avatar", STARTER_AVATAR))
+    if args.dry_run:
+        print("\n".join(" ".join(cmd) for cmd in cmds))
+        return 0
+    _needs_docker()
+    # Docker would make a missing folder as root, and the installer runs as you.
+    for setting, default, inside in (
+        ("SPARKLIVE_PACKS_DIR", "./packs", ""),
+        ("SPARKLIVE_STATE_DIR", "./state", "avatars"),
+        ("SPARKLIVE_ASSETS_DIR", "./assets", ""),
+    ):
+        folder = _stack_dir(setting, default) / inside
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+        except OSError as err:
+            sys.exit(f"Cannot make {folder}: {err.strerror}. Set {setting} in deploy/.env to a folder you can write to.")
+    for cmd in cmds:
+        code = subprocess.call(cmd)
+        if code:
+            return code
+    flag = "" if args.profile == "presence" else f" --profile {args.profile}"
+    print(f"\nInstalled. Start it with: ./bin/sparklive up{flag}")
+    return 0
+
+
+def _address() -> str:
+    """What another computer can reach this box by: its address on the network. Its bare name often
+    resolves nowhere but on the box itself, so that is only the fallback."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.connect(("192.0.2.1", 9))  # sends nothing: asks only which of the box's addresses would be used
+            return probe.getsockname()[0]
+    except OSError:
+        return socket.gethostname()
+
+
+def _https_port_open(port: str, wait_s: float = 6.0) -> int | None:
+    """The HTTPS port the gateway really opened (0: none), or None when it has not answered yet.
+    The port in the settings is only what was asked for: another program may already hold it."""
+    deadline = time.monotonic() + wait_s
+    while True:
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=2.0) as r:
+                body = r.read()
+        except urllib.error.HTTPError as err:  # 503 while the engine loads its models: the gateway itself is up
+            body = err.read()
+        except (OSError, http.client.HTTPException):  # nothing there yet, or something that is not the gateway
+            body = b""
+        try:
+            return int(json.loads(body)["https_port"])
+        except (ValueError, KeyError, TypeError):
+            if time.monotonic() > deadline:
+                return None
+            time.sleep(0.5)
+
+
+def _after_up(profile: str, bot_kind: str) -> str:
+    """What to open, and what a first call still needs."""
+    port, asked = _setting("SPARKLIVE_PORT", "8790"), _setting("SPARKLIVE_HTTPS_PORT", "")
+    asked = asked if asked.isdigit() and int(asked) else ""
+    opened = _https_port_open(port) if asked else 0
+    host, pad = _address(), " " * 25
+    lines = [
+        "",
+        "SparkLive is starting. The engine takes a moment to load its models: ./bin/sparklive status",
+        "",
+        f"  On this box            http://localhost:{port}",
+    ]
+    if opened or (asked and opened is None):
+        lines += [
+            f"  From another computer  https://{host}:{opened or asked}",
+            f"{pad}(or https://{socket.gethostname()}:{opened or asked} where that name is known)",
+            f"{pad}Its certificate is self-signed, so the browser asks once before it opens the",
+            f"{pad}page. Browsers allow the microphone only over https or on localhost.",
+        ]
+        if opened is None:
+            lines += [f"{pad}The gateway has not answered yet, so that port is not confirmed: ./bin/sparklive status"]
+    else:
+        lines += [f"  From another computer  http://{host}:{port}  (typing only: browsers allow the microphone only over"]
+        if asked:
+            lines += [
+                f"{pad}https or on localhost.)",
+                f"{pad}HTTPS could not start on port {asked}; most likely another program uses it. Set another",
+                f"{pad}SPARKLIVE_HTTPS_PORT in deploy/.env and run this again. The reason: docker logs sparklive-gateway",
+            ]
+        else:
+            lines += [f"{pad}https or on localhost. Set SPARKLIVE_HTTPS_PORT=8443 in deploy/.env for https.)"]
+    if bot_kind not in ("local", "local-glitter", "local_glitter", "glitter"):
+        lines += ["", f"Avatars are answered by the {bot_kind} bot set for this stack until you give them a mind of their own."]
+    elif "qwen4" in PROFILES[profile]["sparkles"]:  # a language model on the box
+        lines += ["", "Avatars think with the language model on this box until you give them another mind."]
+    else:
+        lines += [
+            "",
+            "This profile runs no language model, so an avatar needs a mind before it can answer: a provider,",
+            "your key and a model. The page asks for them the first time you call.",
+        ]
+    return "\n".join(lines)
+
+
+def cmd_up(args: argparse.Namespace) -> int:
+    bundle = f"{_bundle(args.profile)}.json"
+    env = os.environ.copy()
+    env["SPARKLIVE_BUNDLE"] = bundle
+    env["SPARKLIVE_ENTITY"] = args.entity
+    if args.bot_kind:
+        env["SPARKLIVE_BOT_KIND"] = args.bot_kind
+    if args.bot_url:
+        env["SPARKLIVE_BOT_URL"] = args.bot_url
+    if args.bot_model:
+        env["SPARKLIVE_BOT_MODEL"] = args.bot_model
+    cmd = _compose("up", "-d")
+    if args.dry_run:
+        print(f"SPARKLIVE_BUNDLE={bundle} SPARKLIVE_ENTITY={args.entity} " + " ".join(cmd))
+        return 0
+    _needs_docker()
+    code = subprocess.call(cmd, env=env)
+    if not code:
+        print(_after_up(args.profile, args.bot_kind or _setting("SPARKLIVE_BOT_KIND", "local-glitter")))
+    return code
+
+
+def cmd_mcp(_args: argparse.Namespace) -> int:
+    from bridge.mcp_server import main as mcp_main
+
+    mcp_main()
+    return 0
+
+
+def cmd_attach(args: argparse.Namespace) -> int:
+    import asyncio
+    from bridge.attach import run_attach_loop
+
+    try:
+        asyncio.run(
+            run_attach_loop(
+                sparklive_url=args.url,
+                bot_kind=args.bot,
+                name=args.name,
+                entity=args.entity,
+                token=args.token,
+                bot_url=args.bot_url,
+                model=args.model,
+                api_key=args.api_key,
+                binary=args.binary,
+                cwd=args.cwd,
+                extra_args=args.extra_args,
+                system_prompt=args.system_prompt,
+                auto_config=not args.no_auto_config,
+                insecure=args.insecure,
+            )
+        )
+    except KeyboardInterrupt:
+        print("\n[sparklive-attach] stopped.", flush=True)
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(prog="sparklive", description="SparkLive CLI — Avatar Studio, Bot Bridge & Engine")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    sub.add_parser("profiles", help="List modular GPU profiles").set_defaults(func=cmd_profiles)
+
+    p_st = sub.add_parser("status", help="Inspect live gateway/engine health")
+    p_st.add_argument("--url", default="http://127.0.0.1:8790")
+    p_st.set_defaults(func=cmd_status)
+
+    p_cr = sub.add_parser("create", help="Cold-start create, compile, and register a new avatar via Avatar Studio")
+    p_cr.add_argument("--name", required=True, help="Display name for the new avatar (e.g. Nova)")
+    p_cr.add_argument("--image", type=Path, default=None, help="Portrait photo (PNG/JPG); omit to generate via FLUX.2")
+    p_cr.add_argument("--prompt", default="", help="Portrait generation prompt (used when --image is omitted)")
+    p_cr.add_argument("--voice", type=Path, default=None, help="5-15 s seed WAV; omit to roll a synthetic voice via Drama 3")
+    p_cr.add_argument("--ref-text", default=DEFAULT_VOICE_SEED_TEXT, help="Transcript of seed WAV")
+    p_cr.add_argument("--packs-dir", type=Path, default=REPO_ROOT / "avatars")
+    p_cr.add_argument("--banks-dir", type=Path, default=REPO_ROOT / "banks")
+    p_cr.add_argument("--url", default="http://127.0.0.1:8791")
+    p_cr.add_argument("--flux2-pack", default="")
+    p_cr.add_argument("--wan-pack", default="")
+    p_cr.add_argument("--no-mint-registers", action="store_true", help="Skip 6-register expressive voice bank minting")
+    p_cr.add_argument("--local-motion", action="store_true", help="Generate Tier-1 local motion clips via wan_motion")
+    p_cr.add_argument("--no-compile", action="store_true")
+    p_cr.add_argument("--no-register", action="store_true")
+    p_cr.add_argument("--activate", action="store_true")
+    p_cr.set_defaults(func=cmd_create)
+
+    p_mv = sub.add_parser("mint-voices", help="Mint 6 expressive Drama 3 voice registers from one seed WAV")
+    p_mv.add_argument("--entity", required=True)
+    p_mv.add_argument("--seed-wav", type=Path, required=True)
+    p_mv.add_argument("--seed-text", default=DEFAULT_VOICE_SEED_TEXT)
+    p_mv.add_argument("--out-dir", type=Path, required=True)
+    p_mv.add_argument("--url", default="http://127.0.0.1:8791")
+    p_mv.set_defaults(func=cmd_mint_voices)
+
+    p_br = sub.add_parser("bridge", help="Inspect or switch the live Voice-Call Bridge bot backend")
+    p_br.add_argument("--url", default="http://127.0.0.1:8790")
+    p_br.add_argument("--kind", choices=["local-glitter", "openai", "anthropic", "claude-code", "codex", "agent-ws", "echo"])
+    p_br.add_argument("--base-url", default="")
+    p_br.add_argument("--model", default="")
+    p_br.add_argument("--api-key", default="")
+    p_br.add_argument("--system-prompt", default="")
+    p_br.add_argument("--clear-history", action="store_true")
+    p_br.set_defaults(func=cmd_bridge)
+
+    p_reg = sub.add_parser("register", help="Hot-register a compiled avatar bank + voice ref with live Glitter")
+    p_reg.add_argument("--entity", required=True)
+    p_reg.add_argument("--voice-ref", type=Path, required=True)
+    p_reg.add_argument("--bank", type=Path, required=True)
+    p_reg.add_argument("--manifest", type=Path, default=None)
+    p_reg.add_argument("--activate", action="store_true")
+    p_reg.add_argument("--url", default="http://127.0.0.1:8790")
+    p_reg.set_defaults(func=cmd_register)
+
+    p_in = sub.add_parser("install", help="Fetch a profile's model packs (checked against their checksums)")
+    p_in.add_argument("--profile", choices=list(PROFILES.keys()), default="presence")
+    p_in.add_argument("--no-starter", action="store_true", help="Leave out the starter avatar")
+    p_in.add_argument("--dry-run", action="store_true")
+    p_in.set_defaults(func=cmd_install)
+
+    p_up = sub.add_parser("up", help="Launch SparkLive docker compose profile")
+    p_up.add_argument("--profile", choices=list(PROFILES.keys()), default="presence")
+    p_up.add_argument("--entity", default="default")
+    p_up.add_argument("--bot-kind", default="")
+    p_up.add_argument("--bot-url", default="")
+    p_up.add_argument("--bot-model", default="")
+    p_up.add_argument("--dry-run", action="store_true")
+    p_up.set_defaults(func=cmd_up)
+
+    sub.add_parser("mcp", help="Run optional ambient desk-presence stdio MCP server").set_defaults(func=cmd_mcp)
+
+    p_at = sub.add_parser(
+        "attach",
+        help="Bridge a local laptop bot (claude, codex, openai/hermes/ollama/neon) into a remote SparkLive server (zero pip deps)",
+    )
+    p_at.add_argument(
+        "bot",
+        choices=["claude", "codex", "openai", "hermes", "openclaw", "ollama", "vllm", "neon", "anthropic", "echo"],
+        help="Local or HTTP bot backend to attach",
+    )
+    p_at.add_argument("--url", default=os.environ.get("SPARKLIVE_URL", "http://127.0.0.1:8790"), help="Remote SparkLive gateway URL (http/https/ws/wss)")
+    p_at.add_argument("--name", default="", help="Display name reported to /ws/agent")
+    p_at.add_argument("--entity", default="", help="Optional avatar slug to bind")
+    p_at.add_argument("--token", default=os.environ.get("SPARKLIVE_AGENT_TOKEN", ""), help="Optional bearer token if SPARKLIVE_AGENT_TOKEN is set")
+    p_at.add_argument("--bot-url", default="", help="Base URL for OpenAI/Anthropic-compatible HTTP bots (e.g. http://127.0.0.1:11434/v1)")
+    p_at.add_argument("--model", default="", help="Model name for OpenAI/Anthropic-compatible HTTP bots")
+    p_at.add_argument("--api-key", default="", help="Optional API key override")
+    p_at.add_argument("--binary", default="", help="Optional path override for claude or codex binary")
+    p_at.add_argument("--cwd", default="", help="Working directory for claude or codex")
+    p_at.add_argument("--extra-args", default="", help="Extra CLI arguments passed to claude or codex")
+    p_at.add_argument("--system-prompt", default="", help="Optional voice system prompt override")
+    p_at.add_argument("--no-auto-config", action="store_true", help="Do not POST /v1/bridge/config {kind: agent-ws}")
+    p_at.add_argument("--insecure", action="store_true", help="Skip TLS certificate verification for self-signed LAN certs")
+    p_at.set_defaults(func=cmd_attach)
+
+    args = ap.parse_args()
+    return int(args.func(args))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

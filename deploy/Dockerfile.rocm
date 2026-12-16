@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: Apache-2.0
+# ROCm image for gfx1151. The tag is the one AMD's PyTorch install page offered
+# for gfx1151 on 2026-12-13. This image has not been pulled or run in this
+# repository. A successful container start still has no model loaded: the
+# rocm backend returns 501 for inference.
+#
+# Native gfx1151 wheels should see the real ISA. Do not set
+# HSA_OVERRIDE_GFX_VERSION in this image.
+
+ARG ROCM_IMAGE=rocm/pytorch:rocm10.2.0_ubuntu24.04_py3.12_pytorch_release_2.15.0
+FROM ${ROCM_IMAGE}
+
+WORKDIR /app
+COPY pyproject.toml README.md NOTICE /app/
+COPY halolive /app/halolive
+RUN python3 -m pip install --no-cache-dir .
+
+ENV HALOLIVE_BACKEND=rocm \
+    PYTHONUNBUFFERED=1
+
+EXPOSE 8791
+CMD ["python3", "-m", "halolive.engine.server", "--backend", "rocm", "--host", "0.0.0.0", "--port", "8791"]

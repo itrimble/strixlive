@@ -1,0 +1,33 @@
+[project]
+name = "halolive"
+version = "0.2.0"
+description = "SparkLive-shaped live avatar engine for AMD Strix Halo. FlashHead has not been timed on AMD."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+rocm = [
+  "numpy>=2",
+  "kokoro==0.9.4",
+  "soundfile>=0.12",
+  "safetensors>=0.4",
+  "huggingface_hub>=0.26",
+  "nemo_toolkit[asr]==3.0.0",
+]
+
+[project.scripts]
+halolive-engine = "halolive.engine.server:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["halolive*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

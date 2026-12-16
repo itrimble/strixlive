@@ -1,0 +1,393 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Pluggable local TTS router for Halo Live (Chatterbox Turbo, Qwen3-TTS, Kokoro-82M)."""
+
+from __future__ import annotations
+
+import os
+import re
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from halolive.engine.interface import BackendNotReady
+
+CHATTERBOX_PARALINGUISTIC_TAGS = (
+    "chuckle",
+    "laugh",
+    "sigh",
+    "gasp",
+    "cough",
+    "groan",
+    "sniff",
+    "shush",
+    "clear throat",
+)
+_CHATTERBOX_TAG_ALIASES: dict[str, str] = {
+    "chuckles": "chuckle",
+    "chuckling": "chuckle",
+    "laughs": "laugh",
+    "laughing": "laugh",
+    "sighs": "sigh",
+    "sighing": "sigh",
+    "gasps": "gasp",
+    "gasping": "gasp",
+    "coughs": "cough",
+    "groans": "groan",
+    "sniffs": "sniff",
+}
+_CHATTERBOX_TAG_SET = set(CHATTERBOX_PARALINGUISTIC_TAGS)
+_BRACKET_TAG_RE = re.compile(r"\[([^\]\n]{1,32})\]")
+_ANGLE_TAG_RE = re.compile(r"<[^>\n]{1,32}>")
+_GESTURE_CUES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"(?:\[|\()\s*(?:warm\s+smile|smiles?|smiling|happy)\s*(?:\]|\))", re.IGNORECASE), "smile"),
+    (re.compile(r"(?:\[|\()\s*(?:laughs?|laughing|chuckles?|chuckling|giggles?)\s*(?:\]|\))", re.IGNORECASE), "laugh"),
+    (re.compile(r"(?:\[|\()\s*(?:nods?|nodding|agrees?)\s*(?:\]|\))", re.IGNORECASE), "nod"),
+    (re.compile(r"(?:\[|\()\s*(?:head[- ]?shake|shakes?\s+head)\s*(?:\]|\))", re.IGNORECASE), "head-shake"),
+    (re.compile(r"(?:\[|\()\s*(?:waves?|waving)\s*(?:\]|\))", re.IGNORECASE), "wave"),
+    (re.compile(r"(?:\[|\()\s*(?:winks?|winking)\s*(?:\]|\))", re.IGNORECASE), "wink"),
+    (re.compile(r"(?:\[|\()\s*(?:shrugs?|shrugging)\s*(?:\]|\))", re.IGNORECASE), "shrug"),
+    (re.compile(r"(?:\[|\()\s*(?:thumbs[- ]?up)\s*(?:\]|\))", re.IGNORECASE), "thumbs-up"),
+)
+
+_PAREN_STAGE_RE = re.compile(
+    r"\((?:warmly|softly|gently|playfully|laughing|chuckles?|sighs?|smiles?|whispering|pauses?)\)",
+    re.IGNORECASE,
+)
+_PAUSE_TAG_RE = re.compile(
+    r"(?:"
+    r"\[\s*(?:pause(?:\s+for)?(?:\s+about)?\s*(\d+(?:\.\d+)?)\s*(?:s|sec|secs|second|seconds)?|(\d+(?:\.\d+)?)\s*-?\s*(?:s|sec|secs|second|seconds)\s+pause|pause)\s*\]"
+    r"|\(\s*(?:pause(?:\s+for)?(?:\s+about)?\s*(\d+(?:\.\d+)?)\s*(?:s|sec|secs|second|seconds)?|pauses?(?:\s+for)?(?:\s+about)?\s*(\d+(?:\.\d+)?)\s*(?:s|sec|secs|second|seconds)?|pause)\s*\)"
+    r"|<break\b[^>]*time=[\"']?(\d+(?:\.\d+)?)\s*(?:s|ms)?[\"']?[^>]*/?>"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def split_pause_segments(text: str) -> list[tuple[str, float]]:
+    """Split text on explicit pause tags into [(segment_text, trailing_pause_seconds)]."""
+    src = text or ""
+    matches = list(_PAUSE_TAG_RE.finditer(src))
+    if not matches:
+        return [(src, 0.0)]
+    out: list[tuple[str, float]] = []
+    pos = 0
+    for m in matches:
+        chunk = src[pos : m.start()].strip()
+        raw_num = next((g for g in m.groups() if g is not None), None)
+        if raw_num is not None:
+            try:
+                dur = float(raw_num)
+                if "ms" in m.group(0).lower() and "<break" in m.group(0).lower():
+                    dur /= 1000.0
+            except ValueError:
+                dur = 2.0
+        else:
+            dur = 2.0
+        dur = max(0.2, min(4.0, dur))
+        out.append((chunk, dur))
+        pos = m.end()
+    tail = src[pos:].strip()
+    if tail:
+        out.append((tail, 0.0))
+    return out
+
+_STATS_LOCK = threading.Lock()
+_LAST_STATS: dict[str, Any] = {
+    "backend": None,
+    "last_tts_ms": None,
+    "last_audio_s": None,
+    "last_rtf": None,
+}
+_RUNTIME_TTS_OVERRIDE: str | None = None
+_RUNTIME_VOICE_REF_OVERRIDE: str | None = None
+_RUNTIME_KOKORO_VOICE_OVERRIDE: str | None = None
+
+
+def set_voice_ref_override(path: str | None) -> None:
+    global _RUNTIME_VOICE_REF_OVERRIDE
+    with _STATS_LOCK:
+        clean = (path or "").strip()
+        _RUNTIME_VOICE_REF_OVERRIDE = clean or None
+
+
+def set_kokoro_voice_override(voice: str | None) -> None:
+    global _RUNTIME_KOKORO_VOICE_OVERRIDE
+    with _STATS_LOCK:
+        clean = (voice or "").strip()
+        _RUNTIME_KOKORO_VOICE_OVERRIDE = clean or None
+
+
+def default_kokoro_voice() -> str:
+    with _STATS_LOCK:
+        override = _RUNTIME_KOKORO_VOICE_OVERRIDE
+    if override:
+        return override
+    return os.environ.get("HALOLIVE_KOKORO_VOICE", "af_heart").strip() or "af_heart"
+
+
+def default_voice_ref_path() -> Path:
+    with _STATS_LOCK:
+        override = _RUNTIME_VOICE_REF_OVERRIDE
+    if override:
+        return Path(os.path.expanduser(override))
+    raw = os.environ.get("HALOLIVE_VOICE_REF", "").strip()
+    if raw:
+        return Path(os.path.expanduser(raw))
+    return Path.home() / ".config" / "halolive" / "voice_ref.wav"
+
+
+def default_chatterbox_dir() -> Path:
+    raw = os.environ.get("HALOLIVE_CHATTERBOX_DIR", "").strip()
+    if raw:
+        return Path(os.path.expanduser(raw))
+    return Path(__file__).resolve().parents[2] / "weights" / "chatterbox-turbo"
+
+
+def default_qwen3_dir() -> Path:
+    raw = os.environ.get("HALOLIVE_QWEN3_TTS_MODEL", "").strip()
+    if raw:
+        return Path(os.path.expanduser(raw))
+    return Path(__file__).resolve().parents[2] / "weights" / "qwen3-tts" / "Qwen3-TTS-12Hz-0.6B-Base"
+
+
+def _chatterbox_available() -> bool:
+    ckpt = default_chatterbox_dir()
+    ref = default_voice_ref_path()
+    return (ckpt / "t3_turbo_v1.safetensors").is_file() and ref.is_file()
+
+
+def _qwen3_available() -> bool:
+    model_dir = default_qwen3_dir()
+    ref = default_voice_ref_path()
+    tf457 = Path(__file__).resolve().parents[2] / "tf457"
+    return (model_dir / "config.json").is_file() and tf457.is_dir() and ref.is_file()
+
+
+def normalize_tts_name(name: str | None) -> str:
+    val = (name or "").strip().lower()
+    if val in ("", "auto"):
+        return "auto"
+    if val in ("chatterbox", "chatterbox-turbo", "chatterbox_turbo", "turbo"):
+        return "chatterbox"
+    if val in ("qwen3", "qwen3-tts", "qwen3_tts", "qwen"):
+        return "qwen3"
+    if val in ("kokoro", "kokoro-82m", "kokoro_82m"):
+        return "kokoro"
+    return val
+
+
+def active_tts_backend(requested: str | None = None) -> str:
+    if requested is not None:
+        raw: str | None = requested
+    else:
+        with _STATS_LOCK:
+            raw = _RUNTIME_TTS_OVERRIDE
+        if raw is None:
+            raw = os.environ.get("HALOLIVE_TTS", "auto")
+    choice = normalize_tts_name(raw)
+    if choice == "auto":
+        if _chatterbox_available():
+            return "chatterbox"
+        if _qwen3_available():
+            return "qwen3"
+        return "kokoro"
+    if choice in ("chatterbox", "qwen3", "kokoro"):
+        return choice
+    raise BackendNotReady(
+        f"Unknown HALOLIVE_TTS={choice!r}; expected auto, chatterbox, qwen3, or kokoro."
+    )
+
+
+def set_active_tts_backend(requested: str | None) -> dict[str, Any]:
+    """Set or clear the in-process runtime TTS backend override and return current info."""
+    global _RUNTIME_TTS_OVERRIDE
+    choice = normalize_tts_name(requested)
+    if choice not in ("auto", "chatterbox", "qwen3", "kokoro"):
+        raise BackendNotReady(
+            f"Unknown TTS backend {choice!r}; expected auto, chatterbox, qwen3, or kokoro."
+        )
+    with _STATS_LOCK:
+        _RUNTIME_TTS_OVERRIDE = None if choice == "auto" else choice
+    return tts_health_info()
+
+
+def extract_gesture_cue(text: str) -> str | None:
+    """Return canonical motion clip id matching the first stage cue in text, if any."""
+    raw = str(text or "")
+    for pat, clip_id in _GESTURE_CUES:
+        if pat.search(raw):
+            return clip_id
+    return None
+
+
+def split_first_clause(
+    text: str,
+    *,
+    min_clause_chars: int = 28,
+    min_total_chars: int = 95,
+) -> list[str]:
+    """Split a long single utterance at its first natural clause break for lower first-audio latency."""
+    clean = " ".join(str(text or "").split()).strip()
+    if len(clean) < min_total_chars:
+        return [clean] if clean else []
+    best_end = -1
+    for sep in (", ", "; ", ": ", " — ", " - "):
+        pos = clean.find(sep, min_clause_chars)
+        if pos != -1 and (len(clean) - (pos + len(sep))) >= 24:
+            cand = pos + (1 if sep[0] in (",", ";", ":") else 0)
+            if best_end == -1 or cand < best_end:
+                best_end = cand
+    if best_end == -1:
+        return [clean]
+    head = clean[:best_end].strip()
+    tail = clean[best_end:].lstrip(" ,;:-—").strip()
+    if len(head) < min_clause_chars or len(tail) < 20:
+        return [clean]
+    return [head, tail]
+
+
+def clean_for_tts(text: str, backend: str | None = None) -> str:
+    """Clean LLM text for the selected TTS backend, keeping Chatterbox native cues only for Chatterbox."""
+    resolved = active_tts_backend(backend)
+    raw = str(text or "")
+    raw = _ANGLE_TAG_RE.sub(" ", raw)
+    raw = _PAREN_STAGE_RE.sub(" ", raw)
+
+    def _replace_bracket(match: re.Match[str]) -> str:
+        inner = match.group(1).strip().lower()
+        canonical = _CHATTERBOX_TAG_ALIASES.get(inner, inner)
+        if resolved == "chatterbox" and canonical in _CHATTERBOX_TAG_SET:
+            return f" [{canonical}] "
+        return " "
+
+    cleaned = _BRACKET_TAG_RE.sub(_replace_bracket, raw)
+    cleaned = cleaned.replace("**", "").replace("*", "").replace("`", "")
+    cleaned = " ".join(cleaned.split()).strip()
+    return cleaned
+
+
+def resample_24k_to_44k_16k(wav_24k: np.ndarray) -> tuple[bytes, np.ndarray]:
+    """Convert 24 kHz mono float32 waveform to (44.1 kHz s16le bytes, 16 kHz float32 array)."""
+    from scipy.signal import resample_poly
+
+    mono = np.asarray(wav_24k, dtype=np.float32).reshape(-1)
+    if mono.size == 0:
+        return b"", np.zeros(0, dtype=np.float32)
+    mono = np.nan_to_num(mono, nan=0.0, posinf=1.0, neginf=-1.0)
+    mono = np.clip(mono, -1.0, 1.0)
+
+    pcm_44k = resample_poly(mono, 147, 80).astype(np.float32, copy=False)
+    pcm_44k_s16 = (np.clip(pcm_44k, -1.0, 1.0) * 32767.0).round().astype("<i2").tobytes()
+    pcm_16k = resample_poly(mono, 2, 3).astype(np.float32, copy=False)
+    return pcm_44k_s16, pcm_16k
+
+
+def _synth_single_segment(resolved: str, cleaned: str, *, mood: str) -> tuple[bytes, np.ndarray]:
+    if resolved == "chatterbox":
+        from halolive.engine.chatterbox_voice import synthesize_pcm as cb_synth
+
+        return cb_synth(cleaned, mood=mood)
+    if resolved == "qwen3":
+        from halolive.engine.qwen3_voice import synthesize_pcm as q3_synth
+
+        return q3_synth(cleaned, mood=mood)
+    from halolive.engine.kokoro_voice import synthesize_pcm as ko_synth
+
+    return ko_synth(cleaned)
+
+
+def synthesize_pcm(
+    text: str,
+    *,
+    mood: str = "warm",
+    backend: str | None = None,
+) -> tuple[bytes, np.ndarray]:
+    resolved = active_tts_backend(backend)
+    segments = split_pause_segments(text)
+
+    t0 = time.perf_counter()
+    if len(segments) == 1 and segments[0][1] == 0.0:
+        cleaned = clean_for_tts(segments[0][0], backend=resolved)
+        if not cleaned:
+            return b"", np.zeros(0, dtype=np.float32)
+        pcm44, pcm16 = _synth_single_segment(resolved, cleaned, mood=mood)
+    else:
+        pcm44_parts: list[bytes] = []
+        pcm16_parts: list[np.ndarray] = []
+        for seg_text, pause_s in segments:
+            cleaned = clean_for_tts(seg_text, backend=resolved)
+            if cleaned:
+                s44, s16 = _synth_single_segment(resolved, cleaned, mood=mood)
+                if s44:
+                    pcm44_parts.append(s44)
+                if getattr(s16, "size", 0) > 0:
+                    pcm16_parts.append(s16)
+            if pause_s > 0.0:
+                n44 = int(round(pause_s * 44100.0))
+                n16 = int(round(pause_s * 16000.0))
+                if n44 > 0:
+                    pcm44_parts.append(b"\x00" * (n44 * 2))
+                if n16 > 0:
+                    pcm16_parts.append(np.zeros(n16, dtype=np.float32))
+        if not pcm44_parts:
+            return b"", np.zeros(0, dtype=np.float32)
+        pcm44 = b"".join(pcm44_parts)
+        pcm16 = np.concatenate(pcm16_parts) if pcm16_parts else np.zeros(0, dtype=np.float32)
+
+    dt_ms = (time.perf_counter() - t0) * 1000.0
+    audio_s = (len(pcm44) / 2.0) / 44100.0 if pcm44 else 0.0
+    rtf = (dt_ms / 1000.0) / max(audio_s, 1e-6) if audio_s > 0.0 else None
+
+    with _STATS_LOCK:
+        _LAST_STATS["backend"] = resolved
+        _LAST_STATS["last_tts_ms"] = round(dt_ms, 1)
+        _LAST_STATS["last_audio_s"] = round(audio_s, 3)
+        _LAST_STATS["last_rtf"] = round(rtf, 3) if rtf is not None else None
+    return pcm44, pcm16
+
+
+def warmup_tts() -> dict[str, Any]:
+    resolved = active_tts_backend()
+    synthesize_pcm("Hello.", mood="warm", backend=resolved)
+    return tts_health_info()
+
+
+def tts_health_info() -> dict[str, Any]:
+    resolved = active_tts_backend()
+    with _STATS_LOCK:
+        stats = dict(_LAST_STATS)
+    kokoro_voice = default_kokoro_voice()
+    try:
+        kokoro_speed = float(os.environ.get("HALOLIVE_KOKORO_SPEED", "1.0").strip() or "1.0")
+    except ValueError:
+        kokoro_speed = 1.0
+
+    ref_path = default_voice_ref_path()
+    if resolved == "chatterbox":
+        repo = "ResembleAI/chatterbox-turbo"
+        voice = ref_path.name if ref_path.is_file() else "builtin"
+        lic = "MIT"
+    elif resolved == "qwen3":
+        repo = "Qwen/Qwen3-TTS-12Hz-0.6B-Base"
+        voice = ref_path.name if ref_path.is_file() else "unset"
+        lic = "Apache-2.0"
+    else:
+        repo = "hexgrad/Kokoro-82M"
+        voice = f"{kokoro_voice}@{kokoro_speed:.2f}"
+        lic = "Apache-2.0"
+
+    return {
+        "backend": resolved,
+        "repo": repo,
+        "voice": voice,
+        "voice_ref": str(ref_path) if ref_path.is_file() else None,
+        "kokoro_voice": kokoro_voice,
+        "kokoro_speed": kokoro_speed,
+        "license": lic,
+        "last_tts_ms": stats.get("last_tts_ms"),
+        "last_audio_s": stats.get("last_audio_s"),
+        "last_rtf": stats.get("last_rtf"),
+    }

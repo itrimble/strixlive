@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+# CPU/mock engine. No GPU, no model weights. Used to exercise SAL1 and the mind client.
+FROM python:3.12-slim
+
+WORKDIR /app
+COPY pyproject.toml README.md NOTICE /app/
+COPY halolive /app/halolive
+RUN pip install --no-cache-dir .
+
+EXPOSE 8791
+CMD ["python", "-m", "halolive.engine.server", "--backend", "mock", "--host", "0.0.0.0", "--port", "8791"]

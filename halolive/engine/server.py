@@ -1,0 +1,609 @@
+# SPDX-License-Identifier: Apache-2.0
+"""HTTP engine on port 8791, the port SparkLive's gateway calls.
+
+Implemented routes are a subset of Glitter `serve-avatar`:
+
+    GET  /health
+    GET  /v1/live/state
+    GET  /v1/live/entities
+    GET  /v1/models
+    POST /v1/live/speak
+    POST /v1/live/play_pcm
+    POST /v1/live/direct
+    POST /v1/live/switch
+    POST /v1/live/barge_in
+    GET  /v1/live/next_chunk          SAL1 bytes
+    POST /v1/audio/transcriptions
+    POST /v1/chat/completions         OpenAI-compatible SSE proxy when HALOLIVE_MIND_URL is set
+    POST /v1/mind/turn                text in, OpenAI-compatible mind, synthetic speech queued
+
+`/v1/live/next_chunk` uses the SAL1 layout the vendored gateway already unpacks.
+Studio, portrait, and LTX routes are absent; those models are not loaded.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import os
+import sys
+import threading
+import urllib.error
+import urllib.request
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
+from urllib.parse import parse_qs, urlparse
+
+from halolive.engine.audio import floats_to_s16, wav_to_mono_float
+from halolive.engine.backends import normalize_mood, open_backend
+from halolive.engine.interface import BackendNotReady, EngineBackend, EngineError, require_unverified
+from halolive.mind.agent import stream_chat_with_tools
+from halolive.mind.memory import load_context_block
+from halolive.mind.openai_compatible import MindError, iter_content_deltas, iter_sentences
+
+
+class EngineHandler(BaseHTTPRequestHandler):
+    backend: EngineBackend
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt: str, *args: Any) -> None:
+        return
+
+    def do_GET(self) -> None:  # noqa: N802
+        path = urlparse(self.path).path
+        try:
+            if path in ("/health", "/v1/live/state"):
+                health = self.backend.health()
+                require_unverified(health)
+                self._json(200, health)
+                return
+            if path == "/v1/live/entities":
+                entities = (
+                    self.backend.list_entities()
+                    if hasattr(self.backend, "list_entities")
+                    else ["default"]
+                )
+                current = str(getattr(self.backend, "_entity", "default"))
+                self._json(
+                    200,
+                    {
+                        "ok": True,
+                        "entity": current,
+                        "entities": entities,
+                        "moods": ["warm", "curious", "playful", "excited", "soft", "thoughtful"],
+                        "amd_verified": False,
+                    },
+                )
+                return
+            if path == "/v1/models":
+                health = self.backend.health()
+                data = []
+                if os.environ.get("HALOLIVE_MIND_URL", "").strip():
+                    model_id = os.environ.get("HALOLIVE_MIND_MODEL", "").strip() or "default"
+                    data.append({"id": model_id, "object": "model"})
+                self._json(200, {"object": "list", "data": data, "models": health.get("models"), "amd_verified": False})
+                return
+            if path == "/v1/live/next_chunk":
+                chunk = self.backend.next_chunk()
+                if chunk.amd_verified:
+                    self._json(500, {"ok": False, "error": "chunk claimed amd_verified"})
+                    return
+                if chunk.lip_sync and getattr(self.backend, "_video_backend", "none") not in (
+                    "avatarforcing",
+                    "flashhead_lite",
+                ):
+                    self._json(500, {"ok": False, "error": "chunk claimed lip-sync without active video backend"})
+                    return
+                tstate = getattr(self.server, "_transition_state", None)
+                scene_gen, trans_ms = tstate.headers_for(chunk.speech) if tstate is not None else ("1", "0")
+                clip_name = str(getattr(self.backend, "_video_backend", "avatarforcing"))
+                if chunk.note.startswith("motion:"):
+                    clip_name = chunk.note.split(":", 1)[1] or clip_name
+                mood_now = str(getattr(self.backend, "_mood", "warm") or "warm")
+                self._bytes(
+                    200,
+                    chunk.sal1,
+                    {
+                        "x-sparklive-clip": clip_name if chunk.lip_sync else "synthetic",
+                        "x-sparklive-mood": mood_now,
+                        "x-sparklive-chunk-frames": str(chunk.n_frames),
+                        "x-sparklive-scene-gen": scene_gen,
+                        "x-sparklive-transition-ms": trans_ms,
+                        "x-halolive-backend": chunk.backend,
+                        "x-halolive-lip-sync": "1" if chunk.lip_sync else "0",
+                        "x-halolive-amd-verified": "0",
+                    },
+                )
+                return
+            if path == "/v1/live/motion_clips":
+                qs = parse_qs(urlparse(self.path).query)
+                ent = str((qs.get("entity") or [""])[0] or getattr(self.backend, "_entity", "default"))
+                if hasattr(self.backend, "motion_clips"):
+                    self._json(200, self.backend.motion_clips(ent))
+                    return
+                self._json(200, {"ok": True, "entity": ent, "standard": [], "dynamic": {"clips": []}, "amd_verified": False})
+                return
+            if path == "/v1/live/ltx_prompts":
+                if hasattr(self.backend, "ltx_prompts"):
+                    self._json(200, self.backend.ltx_prompts())
+                    return
+                self._json(200, {"ok": True, "prompts": [], "active_prompt": None, "amd_verified": False})
+                return
+            self._json(404, {"ok": False, "error": f"no route {path}"})
+        except BackendNotReady as exc:
+            self._json(exc.status, {"ok": False, "error": str(exc), "amd_verified": False})
+        except EngineError as exc:
+            self._json(exc.status, {"ok": False, "error": str(exc)})
+        except Exception as exc:
+            self._json(500, {"ok": False, "error": f"{type(exc).__name__}: {exc}", "amd_verified": False})
+
+    def do_POST(self) -> None:  # noqa: N802
+        path = urlparse(self.path).path
+        raw = self._read_body()
+        try:
+            if path == "/v1/live/speak":
+                body = _json_body(raw)
+                mood = normalize_mood(body.get("mood"))
+                self._json(200, self.backend.speak(str(body.get("text") or ""), mood=mood))
+                return
+            if path == "/v1/live/play_pcm":
+                ctype = (self.headers.get("Content-Type") or "").lower()
+                if "audio/wav" in ctype:
+                    samples, rate = wav_to_mono_float(raw)
+                    pcm = floats_to_s16(samples)
+                    self._json(200, self.backend.play_pcm(pcm, sample_rate=rate, fmt="s16le"))
+                    return
+                if "audio/pcm" in ctype or "application/octet-stream" in ctype:
+                    qs = parse_qs(urlparse(self.path).query)
+                    rate = int((qs.get("sample_rate") or ["24000"])[0])
+                    fmt = str((qs.get("format") or ["s16le"])[0])
+                    mood = str((qs.get("mood") or ["warm"])[0])
+                    self._json(200, self.backend.play_pcm(raw, sample_rate=rate, fmt=fmt, mood=mood))
+                    return
+                body = _json_body(raw)
+                b64 = str(body.get("pcm_b64") or "").strip()
+                if not b64:
+                    raise EngineError("play_pcm needs pcm_b64 or audio body")
+                try:
+                    pcm = base64.b64decode(b64)
+                except Exception as exc:
+                    raise EngineError(f"invalid pcm_b64: {exc}") from exc
+                rate = int(body.get("sample_rate") or 24000)
+                fmt = str(body.get("format") or "s16le")
+                mood = normalize_mood(body.get("mood"))
+                self._json(200, self.backend.play_pcm(pcm, sample_rate=rate, fmt=fmt, mood=mood))
+                return
+            if path == "/v1/live/direct":
+                body = _json_body(raw)
+                text = str(body.get("text") or "").strip()
+                gesture = str(body.get("gesture") or "").strip()
+                has_mood = "mood" in body and body.get("mood") not in (None, "")
+                mood = normalize_mood(body.get("mood"))
+                if has_mood and hasattr(self.backend, "set_mood") and not text:
+                    mood_res = self.backend.set_mood(mood, trigger_clip=not bool(gesture))
+                else:
+                    mood_res = None
+                if text:
+                    self._json(200, self.backend.speak(text, mood=mood))
+                elif gesture:
+                    if hasattr(self.backend, "play_gesture"):
+                        self._json(200, self.backend.play_gesture(gesture))
+                        return
+                    self._json(
+                        200,
+                        {
+                            "ok": True,
+                            "entity": str(getattr(self.backend, "_entity", "default")),
+                            "mood": mood,
+                            "gesture": gesture,
+                            "playing": False,
+                            "amd_verified": False,
+                        },
+                    )
+                else:
+                    if mood_res is not None:
+                        self._json(200, mood_res)
+                        return
+                    self._json(
+                        200,
+                        {
+                            "ok": True,
+                            "entity": str(getattr(self.backend, "_entity", "default")),
+                            "mood": mood,
+                            "directed": True,
+                            "amd_verified": False,
+                        },
+                    )
+                return
+            if path == "/v1/live/encode_prompt":
+                body = _json_body(raw)
+                if hasattr(self.backend, "encode_prompt"):
+                    self._json(200, self.backend.encode_prompt(str(body.get("prompt") or "")))
+                    return
+                self._json(501, {"ok": False, "error": "motion forge is only available on rocm backend", "amd_verified": False})
+                return
+            if path == "/v1/live/forge_gesture":
+                body = _json_body(raw)
+                if hasattr(self.backend, "forge_gesture"):
+                    self._json(200, self.backend.forge_gesture(body))
+                    return
+                self._json(501, {"ok": False, "error": "motion forge is only available on rocm backend", "amd_verified": False})
+                return
+            if path == "/v1/live/switch":
+                body = _json_body(raw)
+                entity = str(body.get("entity") or "default").strip().lower() or "default"
+                if hasattr(self.backend, "switch_entity"):
+                    switched = self.backend.switch_entity(entity)
+                    if switched is None:
+                        self._json(404, {"ok": False, "error": f"unknown entity {entity!r}", "amd_verified": False})
+                        return
+                    self._json(200, switched)
+                    return
+                if entity != "default":
+                    self._json(404, {"ok": False, "error": f"unknown entity {entity!r}", "amd_verified": False})
+                    return
+                self._json(200, {"ok": True, "entity": "default", "amd_verified": False})
+                return
+            if path == "/v1/live/tts":
+                body = _json_body(raw)
+                choice = body.get("tts") if "tts" in body else body.get("backend")
+                if hasattr(self.backend, "set_tts"):
+                    self._json(200, self.backend.set_tts(str(choice or "auto")))
+                    return
+                from halolive.engine.tts import set_active_tts_backend
+
+                info = set_active_tts_backend(str(choice or "auto"))
+                self._json(200, {"ok": True, "tts_backend": info["backend"], "tts": info, "amd_verified": False})
+                return
+            if path == "/v1/live/barge_in":
+                self._json(200, self.backend.barge_in())
+                return
+            if path == "/v1/audio/transcriptions":
+                self._json(200, self.backend.transcribe(raw))
+                return
+            if path == "/v1/chat/completions":
+                _proxy_chat_completions(self, _json_body(raw))
+                return
+            if path == "/v1/mind/turn":
+                self._json(200, _mind_turn(self.backend, _json_body(raw)))
+                return
+            if path == "/v1/live/motion_clips":
+                qs = parse_qs(urlparse(self.path).query)
+                ent = str((qs.get("entity") or [""])[0] or getattr(self.backend, "_entity", "default"))
+                if hasattr(self.backend, "motion_clips"):
+                    self._json(200, self.backend.motion_clips(ent))
+                    return
+                self._json(200, {"ok": True, "entity": ent, "standard": [], "dynamic": {"clips": []}, "amd_verified": False})
+                return
+            if path == "/v1/live/ltx_prompts":
+                if hasattr(self.backend, "ltx_prompts"):
+                    self._json(200, self.backend.ltx_prompts())
+                    return
+                self._json(200, {"ok": True, "prompts": [], "active_prompt": None, "amd_verified": False})
+                return
+            self._json(404, {"ok": False, "error": f"no route {path}"})
+        except BackendNotReady as exc:
+            self._json(exc.status, {"ok": False, "error": str(exc), "amd_verified": False})
+        except (EngineError, MindError) as exc:
+            status = getattr(exc, "status", 400)
+            self._json(status, {"ok": False, "error": str(exc), "amd_verified": False})
+        except Exception as exc:
+            self._json(500, {"ok": False, "error": f"{type(exc).__name__}: {exc}", "amd_verified": False})
+
+    def _read_body(self) -> bytes:
+        length = int(self.headers.get("Content-Length") or "0")
+        if length < 0 or length > 8_000_000:
+            raise EngineError("body is missing or larger than 8 MB")
+        if length == 0:
+            return b""
+        return self.rfile.read(length)
+
+    def _json(self, code: int, obj: dict[str, Any]) -> None:
+        payload = json.dumps(obj).encode()
+        self._bytes(code, payload, {"Content-Type": "application/json"})
+
+    def _bytes(self, code: int, payload: bytes, headers: dict[str, str]) -> None:
+        self.send_response(code)
+        for key, value in headers.items():
+            self.send_header(key, value)
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+
+def _json_body(raw: bytes) -> dict[str, Any]:
+    if not raw:
+        return {}
+    try:
+        body = json.loads(raw.decode())
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise EngineError(f"JSON body: {exc}") from exc
+    if not isinstance(body, dict):
+        raise EngineError("JSON body must be an object")
+    return body
+
+
+def _mind_turn(backend: EngineBackend, body: dict[str, Any]) -> dict[str, Any]:
+    heard = str(body.get("text") or "").strip()
+    if not heard:
+        raise EngineError("mind turn needs text")
+    base_url = str(body.get("base_url") or "").strip()
+    model = str(body.get("model") or "").strip()
+    if not base_url or not model:
+        raise EngineError("mind turn needs base_url and model")
+    persona = str(body.get("persona") or "You are a concise voice assistant.")
+    mood = str(body.get("mood") or "warm")
+
+    raw_parts: list[str] = []
+    extra_payload: dict[str, Any] | None = None
+    if body.get("enable_thinking") is False or (
+        "enable_thinking" not in body
+        and str(getattr(backend, "_video_backend", "none"))
+        in ("avatarforcing", "flashhead_lite")
+    ):
+        extra_payload = {"chat_template_kwargs": {"enable_thinking": False}}
+
+    def _capture_deltas():
+        for delta in iter_content_deltas(
+            base_url,
+            model,
+            [
+                {"role": "system", "content": persona},
+                {"role": "user", "content": heard},
+            ],
+            api_key=str(body.get("api_key") or ""),
+            extra_payload=extra_payload,
+        ):
+            raw_parts.append(delta)
+            yield delta
+
+    queued_results: list[dict[str, Any]] = []
+    for sentence in iter_sentences(_capture_deltas()):
+        queued_results.append(backend.speak(sentence, mood=mood))
+
+    reply = "".join(raw_parts).strip()
+    if not reply:
+        raise MindError("mind returned no text")
+    last_queued = queued_results[-1] if queued_results else {}
+    return {
+        "ok": True,
+        "heard": heard,
+        "reply": reply,
+        "sentences": len(queued_results),
+        "queued": last_queued,
+        "lip_sync": bool(last_queued.get("lip_sync", False)),
+        "amd_verified": False,
+    }
+
+
+def _inject_current_time(payload: dict[str, Any]) -> None:
+    """Append current local date/time (to the minute) to the system message."""
+    if os.environ.get("HALOLIVE_INJECT_TIME", "1").strip() == "0":
+        return
+    msgs = payload.get("messages")
+    if not isinstance(msgs, list):
+        return
+    now = datetime.now().astimezone()
+    tz_name = now.tzname() or "local"
+    day = str(now.day)
+    hour = str(now.hour % 12 or 12)
+    stamp = f"{now.strftime('%A, %B')} {day}, {now.year} at {hour}:{now.strftime('%M %p')} {tz_name}"
+    note = f" Current local date and time: {stamp}."
+    new_msgs = [dict(m) if isinstance(m, dict) else m for m in msgs]
+    for msg in new_msgs:
+        if isinstance(msg, dict) and msg.get("role") == "system" and isinstance(msg.get("content"), str):
+            if "Current local date and time:" not in msg["content"]:
+                msg["content"] = msg["content"].rstrip() + note
+            payload["messages"] = new_msgs
+            return
+    payload["messages"] = [{"role": "system", "content": note.strip()}] + new_msgs
+
+
+def _inject_runtime_context(payload: dict[str, Any]) -> None:
+    """Append persisted persona.md + memory.json context to the system message."""
+    ctx = load_context_block()
+    if not ctx:
+        return
+    msgs = payload.get("messages")
+    if not isinstance(msgs, list):
+        return
+    new_msgs = [dict(m) if isinstance(m, dict) else m for m in msgs]
+    for msg in new_msgs:
+        if isinstance(msg, dict) and msg.get("role") == "system" and isinstance(msg.get("content"), str):
+            if "User profile:" not in msg["content"] and "Saved facts:" not in msg["content"]:
+                msg["content"] = msg["content"].rstrip() + "\n\n" + ctx
+            payload["messages"] = new_msgs
+            return
+    payload["messages"] = [{"role": "system", "content": ctx}] + new_msgs
+
+
+def _proxy_chat_completions(handler: EngineHandler, body: dict[str, Any]) -> None:
+    """Proxy OpenAI chat/completions to HALOLIVE_MIND_URL with enable_thinking disabled by default."""
+    mind_url = os.environ.get("HALOLIVE_MIND_URL", "").strip()
+    if not mind_url:
+        handler._json(501, {"ok": False, "error": "HALOLIVE_MIND_URL is not configured", "amd_verified": False})
+        return
+
+    payload = dict(body)
+    default_model = os.environ.get("HALOLIVE_MIND_MODEL", "").strip()
+    req_model = str(payload.get("model") or "").strip()
+    if default_model and (not req_model or req_model == "default"):
+        payload["model"] = default_model
+    if os.environ.get("HALOLIVE_MIND_THINKING", "0").strip() != "1":
+        payload.setdefault("chat_template_kwargs", {"enable_thinking": False})
+    _inject_current_time(payload)
+    _inject_runtime_context(payload)
+
+    endpoint = mind_url.rstrip("/")
+    if not endpoint.endswith("/chat/completions"):
+        endpoint = f"{endpoint}/chat/completions"
+
+    want_stream = bool(payload.get("stream"))
+    headers = {
+        "Content-Type": "application/json",
+        "Accept": "text/event-stream" if want_stream else "application/json",
+    }
+    api_key = os.environ.get("HALOLIVE_MIND_API_KEY", "").strip()
+    auth_header = handler.headers.get("Authorization")
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    elif auth_header:
+        headers["Authorization"] = auth_header
+
+    use_tools = (
+        want_stream
+        and os.environ.get("HALOLIVE_TOOLS", "1").strip() != "0"
+        and "tools" not in payload
+    )
+    if use_tools:
+        try:
+            gen = stream_chat_with_tools(endpoint, headers, payload)
+            first_chunk = next(gen, None)
+            handler.send_response(200)
+            handler.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            handler.send_header("Cache-Control", "no-cache")
+            handler.send_header("Connection", "close")
+            handler.end_headers()
+            handler.close_connection = True
+            try:
+                if first_chunk:
+                    handler.wfile.write(first_chunk)
+                    handler.wfile.flush()
+                for chunk in gen:
+                    if not chunk:
+                        continue
+                    handler.wfile.write(chunk)
+                    handler.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                return
+        except urllib.error.HTTPError as exc:
+            err_body = exc.read().decode(errors="replace")[:300]
+            handler._json(exc.code, {"ok": False, "error": f"upstream HTTP {exc.code}: {err_body}", "amd_verified": False})
+        except urllib.error.URLError as exc:
+            handler._json(502, {"ok": False, "error": f"upstream unreachable: {exc.reason}", "amd_verified": False})
+        return
+
+    req = urllib.request.Request(
+        endpoint,
+        data=json.dumps(payload).encode("utf-8"),
+        headers=headers,
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            ctype = resp.headers.get("Content-Type") or ""
+            is_sse = "event-stream" in ctype.lower() or (want_stream and "application/json" not in ctype.lower())
+            if is_sse:
+                handler.send_response(200)
+                handler.send_header("Content-Type", ctype or "text/event-stream; charset=utf-8")
+                handler.send_header("Cache-Control", "no-cache")
+                # HTTP/1.1 without Content-Length requires closing the socket at EOF.
+                handler.send_header("Connection", "close")
+                handler.end_headers()
+                handler.close_connection = True
+                try:
+                    for raw_line in resp:
+                        handler.wfile.write(raw_line)
+                        handler.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError):
+                    return
+                return
+
+            raw_resp = resp.read()
+            handler._bytes(200, raw_resp, {"Content-Type": ctype or "application/json"})
+    except urllib.error.HTTPError as exc:
+        err_body = ""
+        try:
+            err_body = exc.read().decode("utf-8", errors="replace")[:400]
+        except Exception:
+            pass
+        handler._json(exc.code, {"ok": False, "error": f"upstream HTTP {exc.code}: {err_body}", "amd_verified": False})
+    except urllib.error.URLError as exc:
+        handler._json(502, {"ok": False, "error": f"upstream unreachable: {exc.reason}", "amd_verified": False})
+
+
+class _ChunkTransitionState:
+    """Tracks idle->speech transitions so the gateway flushes stale idle frames."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._scene_gen = 1
+        self._last_speech = False
+
+    def headers_for(self, speech: bool) -> tuple[str, str]:
+        with self._lock:
+            is_speech = bool(speech)
+            if is_speech and not self._last_speech:
+                self._scene_gen += 1
+                trans_ms = "100"
+            else:
+                trans_ms = "0"
+            self._last_speech = is_speech
+            return str(self._scene_gen), trans_ms
+
+
+class _HaloHTTPServer(ThreadingHTTPServer):
+    """ThreadingHTTPServer that suppresses normal client keep-alive reset noise."""
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        _tp, exc, _tb = sys.exc_info()
+        if isinstance(exc, (ConnectionResetError, BrokenPipeError)):
+            return
+        super().handle_error(request, client_address)
+
+
+def serve(backend: EngineBackend, host: str, port: int) -> ThreadingHTTPServer:
+    require_unverified(backend.health())
+    EngineHandler.backend = backend
+    httpd = _HaloHTTPServer((host, port), EngineHandler)
+    httpd.backend = backend  # type: ignore[attr-defined]
+    httpd._transition_state = _ChunkTransitionState()  # type: ignore[attr-defined]
+    return httpd
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="Halo Live engine (mock, cpu, or rocm skeleton)")
+    parser.add_argument("--backend", default="mock", choices=("mock", "cpu", "rocm"))
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8791)
+    parser.add_argument("--warmup", action="store_true")
+    args = parser.parse_args(argv)
+    if args.backend == "rocm":
+        from halolive.mind.projects_index import start_background_index_refresh
+
+        threads_raw = os.environ.get("HALOLIVE_TORCH_THREADS", "4").strip()
+        if threads_raw:
+            try:
+                import torch
+
+                torch.set_num_threads(max(1, int(threads_raw)))
+            except Exception:
+                pass
+        start_background_index_refresh()
+    backend = open_backend(args.backend)
+    if args.warmup and hasattr(backend, "warmup"):
+        backend.warmup()  # type: ignore[attr-defined]
+    httpd = serve(backend, args.host, args.port)
+    print(
+        json.dumps(
+            {
+                "listening": f"http://{args.host}:{args.port}",
+                "backend": backend.name,
+                "amd_verified": False,
+                "lip_sync": False,
+            }
+        ),
+        flush=True,
+    )
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        httpd.server_close()
+
+
+if __name__ == "__main__":
+    main()

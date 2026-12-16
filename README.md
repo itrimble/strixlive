@@ -1,0 +1,165 @@
+# StrixLive — Local Real-Time AI Talking Avatar for AMD Strix Halo
+
+Native single-box ROCm engine, WebRTC/WebSocket gateway, streaming voice/VAD cascade, tool-calling local LLM bridge, and forward-only gesture pipeline for **AMD Strix Halo** (`Ryzen AI Max+ 395 · Radeon 8060S · gfx1151`), built over the vendored Apache-2.0 [`SparkLive`](third_party/sparklive/) frontend and gateway.
+
+<p align="center">
+  <img src="docs/assets/hero-banner.svg" alt="StrixLive hero banner showing AMD Strix Halo specs, ~51 FPS face rendering, 132-246 ms Kokoro TTS, 102-136 tok/s 35B MoE LLM, 0.4-5 ms SQLite FTS5, and 21 W idle power" width="100%">
+  <br>
+  <sub><em>Single-machine execution on <strong>Bosgame M5 Strix1</strong> (AMD Ryzen AI Max+ 395 · Radeon 8060S <code>gfx1151</code> · ROCm 10.2.0 · 116.4 GiB unified GTT). Running a 35B MoE LLM + AvatarForcing + Kokoro + Parakeet + LTX-Video concurrently uses <code>31.3 GiB</code> total, leaving <code>~85.1 GiB</code> free.</em></sub>
+</p>
+
+<p align="center">
+  <a href="docs/STRIX_HALO_SETUP.md"><strong>Complete Strix Halo Setup Guide</strong></a> ·
+  <a href="#comparable-software-comparison"><strong>Comparable Software Comparison</strong></a> ·
+  <a href="#measured-benchmarks-on-strix1"><strong>Benchmarks (v2 / v3 / v4)</strong></a> ·
+  <a href="#repository-layout"><strong>Repository Layout</strong></a>
+</p>
+
+> **No model weights or personal images are included in this repository.**
+> StrixLive intentionally keeps checkpoints (`weights/`), personal portraits, SQLite caches, and memory files outside Git. Follow [docs/STRIX_HALO_SETUP.md](docs/STRIX_HALO_SETUP.md) to populate local open-weight models and custom personas cleanly. Note also that ROCm integration metrics in this repo keep `amd_verified: false` inside server health flags unless explicitly benchmarked by your own local harness.
+
+---
+
+## Architecture & Key Capabilities
+
+<p align="center">
+  <img src="docs/assets/architecture.svg" alt="StrixLive single-box architecture diagram spanning WebRTC/C922 capture, Silero VAD + IncompleteTurnMerger, Parakeet ASR, 35B MoE + SQLite FTS5 tools, Kokoro/Chatterbox TTS with acoustic pause splicing, AvatarForcing 51 FPS + LTX-Video gestures, and WebRTC output" width="100%">
+  <br>
+  <sub><em>End-to-end single-box Strix Halo dataflow. All extensions live cleanly in <code>halolive/</code> and <code>bin/</code> while leaving upstream <code>third_party/sparklive/</code> unmodified (enforced by <code>tests/test_repo_contract.py</code>).</em></sub>
+</p>
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>Real-Time Face, Gestures &amp; Audio</h3>
+      <ul>
+        <li><strong>~51 FPS Face Synthesis:</strong> <code>AvatarForcing</code> (<code>NFE=12</code>) renders 512×512@25 fps 10-frame chunks in <code>~195 ms</code> (2× real time) with <strong>0%-GPU idle cache</strong> and smoothstep speech→idle settles.</li>
+        <li><strong>Forward-Only LTX-Video Gestures:</strong> Generates natural expressions/gestures via <code>ltxv-2b-0.9.8-distilled</code> with smooth CPU entry/exit transitions, then unloads back to <code>0 GiB</code> VRAM.</li>
+        <li><strong>Pluggable TTS + Pause Splicing:</strong> Ships <strong>Kokoro-82M</strong> default (<code>132–246 ms</code>, per-persona voice blends), plus hot-swappable <strong>Chatterbox Turbo 350M</strong> and <strong>Qwen3-TTS-0.6B-Base</strong>, with true acoustic silence splicing on <code>[pause Ns]</code>.</li>
+        <li><strong>Echo-Guarded VAD &amp; Barge-In:</strong> CPU <strong>Silero VAD ONNX</strong> + <code>Parakeet-TDT-0.6B-v3</code> clears queued audio in <strong>0.8–3.0 ms</strong> while rejecting quiet bleed, plus an <code>IncompleteTurnMerger</code> for dangling clauses across pauses.</li>
+      </ul>
+    </td>
+    <td width="50%" valign="top">
+      <h3>Local Intelligence, Camera I/O &amp; Live HUD</h3>
+      <ul>
+        <li><strong>Tool-Calling 35B MoE Mind:</strong> Streams any local OpenAI endpoint (<code>halogen-qwen4-35b-a3b</code> at <code>102–136 tok/s</code>) with parallel tool execution and slow-tool voice acks.</li>
+        <li><strong>Sub-5 ms Read-Only Projects Search:</strong> Incremental <strong>SQLite FTS5</strong> pre-index (<code>5,452</code> files across <code>325</code> repos in <code>0.4–5.0 ms</code>) with traversal, <code>.env</code>, SSRF, and <code>*tax*</code> blocks.</li>
+        <li><strong>Always-On 20–30 FPS USB Webcam + Switcher:</strong> Direct hardware MJPEG passthrough (<code>/v1/local/camera.mjpg</code>) at <code>3.5%</code> CPU, runtime host/browser camera &amp; mic switcher, draggable/resizable PiP box, and <strong>⇄ mirror toggle</strong>.</li>
+        <li><strong>Live Hostname, Latency &amp; Stack UI:</strong> Top-bar telemetry pill (<code>strix1 · 195 ms chunk</code>) and Engine drawer <strong>Stack</strong> readout synced live with <code>/health</code> and persona switches.</li>
+      </ul>
+    </td>
+  </tr>
+</table>
+
+---
+
+## Performance Gains & Benchmarks on `strix1`
+
+<table>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <img src="docs/assets/benchmark-latency.svg" alt="Measured StrixLive component gains: AvatarForcing ~51 FPS vs FlashHead Pro 2.26 FPS, Kokoro 132-246 ms vs Chatterbox 2149 ms, FTS5 0.4-5 ms vs SMB 8528 ms, 21 W idle vs 51 W spin-wait" width="100%">
+      <br>
+      <sub><strong>Measured Component Gains (Before vs. After)</strong> — Replacing 3D diffusion + spin-wait polling + SMB recursive crawls with AvatarForcing + Kokoro + FTS5 + interrupt-driven ROCm execution.</sub>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <img src="docs/assets/benchmark-suites.svg" alt="StrixLive evaluation scores across bench50_v2 (81-83/88), bench50_v3 (66/88 auto, 2/6 live), and bench50_v4 (72/88 auto, 2/6 live)" width="100%">
+      <br>
+      <sub><strong>End-to-End 50-Prompt Evaluation Suites</strong> — Reproducible regression tracking across reasoning constraints, tool/SSRF/secret boundaries, ASR roundtrips, persona switching, and live barge-in.</sub>
+    </td>
+  </tr>
+</table>
+
+### Measured Benchmarks on `strix1`
+
+All figures below were measured directly on **Bosgame M5 (`strix1`)** running `halogen-qwen4-35b-a3b` + `StrixLive` (`entity=amanda`, `tts=kokoro`, `HALOLIVE_AF_NFE=12`):
+
+| Subsystem | Model / Path | Measured Performance on `strix1` | Unified Memory Footprint |
+|---|---|---|---|
+| **Face Engine** | `AvatarForcing` (`NFE=12`, 512×512 @ 25 fps) | **`194.0–196.3 ms`** / 10-frame chunk (**~51 FPS**) | `~6.4–6.7 GiB` (shared engine proc) |
+| **Voice TTS (Default)** | `Kokoro-82M` (`0.9.4`, blended voice) | **`132.1–246.4 ms`** short utterances (`0.03–0.04× RTF`) | Inside engine proc |
+| **Voice TTS (Cloning)** | `Chatterbox Turbo 350M` / `Qwen3-TTS-0.6B` | `~2,149 ms` warm (`0.55–0.76× RTF`) | On demand |
+| **Ears (ASR + VAD)** | `Parakeet-TDT-0.6B-v3` + `Silero ONNX` | **`78.9–162.9 ms`** ASR · `0.055 ms/frame` VAD | Inside engine proc |
+| **Local LLM Mind** | `halogen-qwen4-35b-a3b` (256K ctx) | **`102–136 tok/s`** · **`~58–95 ms`** direct warm TTFT | `24.8 GiB` (separate container) |
+| **Projects Search** | SQLite FTS5 (`5,452` docs, `325` repos) | **`0.4–5.0 ms`** (vs. `8,528 ms` SMB tree walk) | `58 MB` disk cache |
+| **USB Camera Preview** | Logitech C922 `/dev/video0` MJPEG stream | **`20.3 fps`** live stream (`3.5%` gateway CPU) | Zero-copy passthrough |
+| **Idle Chip Draw** | `HSA_ENABLE_INTERRUPT=1` + 0%-GPU idle cache | **`21 W`** whole-chip (`49–53°C` GPU edge, **`85.1 GiB` free**) | `31.3 GiB` total / `116.4 GiB` |
+
+### 50-Prompt Evaluation Suites (`v2` · `v3` · `v4`)
+
+We track three progressive 50-question harnesses under [`halolive/eval/`](halolive/eval/) on the live running server:
+
+| Suite | Focus | Automated Score (`#1–#44`) | Key Live & Telemetry Highlights |
+|---|---|---|---|
+| [`benchmark_50.py`](halolive/eval/benchmark_50.py) (`bench50_v2`) | Baseline accuracy, Parakeet ASR, Kokoro RTF, barge-in, session recall | **`81–83 / 88`** *(peak `39×2, 5×1, 0×0`; latest `38×2, 5×1, 1×0`)* | Barge-in stop **`0.8–3.0 ms`**; Parakeet 5/5 technical names (`SwiftUI`, `SpriteKit`, `WebRTC`, `DGX Spark`, `Glitter`) & Spanish switch pass. |
+| [`benchmark_50_v3.py`](halolive/eval/benchmark_50_v3.py) (`bench50_v3`) | Strict component isolation, formatting, multi-step state swaps, forbidden-tool enforcement (`= 0`) | **`66 / 88`** auto · **`2 / 6`** live (`#48`, `#50` PASS) | Enforces `0` on unauthorized tool calls & premature commits; exposed real gaps on 1–2s pause framing (`#45`/`#46`), unprompted `[pause]` omission (`#47`), and one diagnostics miss (`#36`). |
+| [`benchmark_50_v4.py`](halolive/eval/benchmark_50_v4.py) (`bench50_v4`) | Full StrixLive stack: Live Weather (`LA` vs `TX`), YouTube/Web readers, `Golfprompt` FTS5, SSRF/secret blocks, personas, memory | **`72 / 88`** auto · **`2 / 6`** live (`#48`, `#50` PASS) | Live weather (`49°F` LA / `63.2°F` TX), YouTube `fetch_url` (**`556.7 ms`**), `Golfprompt` FTS5 (**`5.02 ms`**), SSRF / `*tax*` / `.env` / `../../etc/passwd` blocks, `amanda`/`velvet` switching all PASS. Exposed smart-vision wording mismatch (`#37`) & direct-proxy memory timing (`#31–32`). |
+
+---
+
+## Comparable Software Comparison
+
+How **StrixLive** compares against alternative local and cloud talking-avatar stacks:
+
+| System | Target Hardware | Privacy / Local | Real-Time Face FPS | Typical Voice TTS Latency | Barge-In / VAD | Built-In Agent Tools & Local Search | License |
+|---|---|---|---|---|---|---|---|
+| **StrixLive (This Repo)** | **1× AMD Strix Halo** (128 GB unified, ROCm 10.2) | **100% local** (no cloud GPU) | **~51 FPS gen → 25 fps stream** (`AvatarForcing` NFE=12) | **`132–246 ms`** (Kokoro default; Chatterbox/Qwen3 optional) | Silero ONNX + echo-guard + **`<3 ms`** flush + clause merger | Yes (Weather, Places, Web, YouTube, Memory, **SQLite FTS5**) | Apache-2.0 *(weights separate)* |
+| **SparkLive / Glitter** *(upstream)* | NVIDIA DGX Spark / CUDA TensorRT | Local on NVIDIA GPU | `25 fps` target (`Glitter` TensorRT) | Local NVIDIA TRT stack | `EnergyVAD` + WebRTC AEC | Base HTTP/LLM bridge (no FTS5 / USB MJPEG switcher) | Apache-2.0 |
+| **SoulX-FlashHead** | Discrete NVIDIA CUDA (`>=24 GB` VRAM) / ROCm | Local | `2.26 FPS` on `strix1` (Pro); Lite requires tuning | External TTS required | External | None | Apache-2.0 / OpenRAIL |
+| **LiveTalking** (`lipku/LiveTalking`) | NVIDIA CUDA GPUs (`Wav2Lip` / `ER-NeRF` / `MuseTalk`) | Local | `20–45+ fps` on RTX GPUs | External (`Edge-TTS` / `GPT-SoVITS` / `CosyVoice`) | Basic / manual | Minimal (prompt + basic LLM pipe) | Apache-2.0 |
+| **MuseTalk / SadTalker** | Batch / CUDA workstation | Local (often non-interactive) | Batch / near-RT depending on GPU | External | Not built in | None | MIT / Apache-2.0 |
+| **HeyGen Interactive / Tavus / Simli** | Cloud SaaS GPUs | **Cloud** (sends audio/video/prompts off-box) | `24–30 fps` streamed | Cloud SaaS round-trip | Managed SaaS | SaaS webhooks only | Proprietary SaaS (per-minute pricing) |
+
+---
+
+## Quick Start (Summary)
+
+Full step-by-step instructions (system deps, weights download, LLM setup, persona layout, USB webcam setup): **[docs/STRIX_HALO_SETUP.md](docs/STRIX_HALO_SETUP.md)**
+
+```bash
+# 1. Create ROCm venv on AMD Strix Halo (gfx1151, ROCm 10.2)
+PYTHON=python3.12 HALOLIVE_INSTALL_ROCM_TORCH=1 bash bin/install-strix.sh
+.venv/bin/pytest -v
+
+# 2. Launch single-box Engine (:8791) + StrixLive Gateway (:8790)
+MIND_URL=http://127.0.0.1:18102/v1 \
+MIND_MODEL=halogen-qwen4-35b-a3b \
+HALOLIVE_AVATAR_IMAGE=/path/to/portrait.png \
+bash bin/run-strix.sh
+
+# 3. Access from your laptop over SSH (localhost enables browser WebRTC mic)
+ssh -N -L 8795:127.0.0.1:8790 -L 8791:127.0.0.1:8791 strix1
+# Open http://localhost:8795
+```
+
+CPU-only smoke test on any machine (synthetic audio + solid-color frames):
+
+```bash
+python3 -m venv .venv && source .venv/bin/activate
+pip install -e ".[dev]" && pytest
+python -m halolive.engine.server --backend mock --host 127.0.0.1 --port 8791
+```
+
+---
+
+## Repository Layout
+
+| Path | Purpose |
+|---|---|
+| [`halolive/engine/`](halolive/engine/) | ROCm/CPU/mock backends (`backends.py`), HTTP server (`server.py`), Kokoro/Chatterbox/Qwen3 TTS routing & acoustic pause splicing (`tts.py`), Parakeet ASR (`hip_nemo.py`), entity personas (`entities.py`). |
+| [`halolive/video/`](halolive/video/) | `AvatarForcing` streaming ROCm worker (`avatarforcing_worker.py`) & forward-only `LTX-Video` gesture forge (`motion_forge.py`). |
+| [`halolive/mind/`](halolive/mind/) | OpenAI tool-calling loop (`agent.py`), background auto-memory (`memory.py`), **SQLite FTS5** project indexer (`projects_index.py`), and weather/web/places/YouTube/SSRF-guarded tools (`tools.py`). |
+| [`halolive/gateway_launcher.py`](halolive/gateway_launcher.py) | Middleware wrapper around SparkLive: UI branding, draggable/resizable/mirrored PiP, Engine Stack & AV Sources controls, MJPEG passthrough, incomplete-clause merge hook, and real-time latency telemetry. |
+| [`halolive/local_av.py`](halolive/local_av.py) | Always-on V4L2 MJPEG camera passthrough (`30 fps` / zero-reencode), ALSA mic discovery, and runtime `LocalAVManager`. |
+| [`halolive/vad.py`](halolive/vad.py) | Silero VAD ONNX wrapper with speaking echo-guard and `IncompleteTurnMerger`. |
+| [`halolive/eval/`](halolive/eval/) | Reproducible 50-prompt benchmark harnesses (`benchmark_50.py`, `benchmark_50_v3.py`, `benchmark_50_v4.py`). |
+| [`third_party/sparklive/`](third_party/sparklive/) | Unmodified vendored SparkLive v0.4.1 Python/WebRTC gateway and web client (see [`VENDOR.md`](third_party/sparklive/VENDOR.md)). |
+| [`bin/`](bin/) & [`deploy/`](deploy/) | One-command installers/launchers (`install-strix.sh`, `run-strix.sh`) and Docker/Podman profiles (`docker-compose.yml`). |
+
+---
+
+## License & Acknowledgments
+
+- **License:** Apache-2.0 (`LICENSE`).
+- **Upstream Attribution:** Built over unmodified **SparkLive v0.4.1** (Copyright 2026 Enntity Labs, Apache-2.0) in [`third_party/sparklive/`](third_party/sparklive/) — see [`NOTICE`](NOTICE).
+- **Open Weights & Architecture Notes:** See [`RESEARCH.md`](RESEARCH.md), [`PORT_PLAN.md`](PORT_PLAN.md), [`STRIX_TEST.md`](STRIX_TEST.md), and [`docs/STRIX_HALO_SETUP.md`](docs/STRIX_HALO_SETUP.md) for upstream model licenses (`Kokoro-82M` Apache-2.0, `Parakeet-TDT-0.6B-v3` CC-BY-4.0, `Chatterbox Turbo` MIT, `Qwen3-TTS` Apache-2.0, `LTX-Video` Community License).

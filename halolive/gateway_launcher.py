@@ -1,0 +1,1397 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Launcher wrapper for SparkLive's vendored gateway without editing third_party/sparklive/.
+
+Injects HaloVAD (Silero ONNX / tightened EnergyVAD) into ``bridge.call_session``
+and optionally swaps the turn-based cascade for native full-duplex Moshi S2S when
+``HALOLIVE_BRAIN=moshi``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import os
+import queue
+import re
+import sys
+import threading
+import time
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from halolive.vad import HaloVAD, IncompleteTurnMerger
+
+
+def _ensure_sparklive_path() -> Path:
+    repo_root = Path(__file__).resolve().parents[1]
+    sparklive_root = repo_root / "third_party" / "sparklive"
+    if str(sparklive_root) not in sys.path:
+        sys.path.insert(0, str(sparklive_root))
+    return sparklive_root
+
+
+class MoshiDuplexWorker:
+    """Streams 16 kHz mic PCM into MoshiBrain and forwards 400 ms PCM blocks to Halo Live."""
+
+    def __init__(self, *, engine_url: str, bridge: Any, hub: Any, loop: asyncio.AbstractEventLoop) -> None:
+        self.engine_url = engine_url.rstrip("/")
+        self.bridge = bridge
+        self.hub = hub
+        self.loop = loop
+        self._in_q: queue.Queue[bytes | None] = queue.Queue(maxsize=256)
+        self._stop = threading.Event()
+        self._reset_ev = threading.Event()
+        self._speaking = False
+        self._thread = threading.Thread(
+            target=self._run_loop, daemon=True, name="halolive-moshi-duplex"
+        )
+        self._thread.start()
+
+    def push_pcm16k(self, pcm_bytes: bytes) -> None:
+        if not pcm_bytes or self._stop.is_set():
+            return
+        try:
+            self._in_q.put_nowait(pcm_bytes)
+        except queue.Full:
+            try:
+                self._in_q.get_nowait()
+            except queue.Empty:
+                pass
+            try:
+                self._in_q.put_nowait(pcm_bytes)
+            except queue.Full:
+                pass
+
+    def reset(self) -> None:
+        while not self._in_q.empty():
+            try:
+                self._in_q.get_nowait()
+            except queue.Empty:
+                break
+        self._reset_ev.set()
+
+    def stop(self) -> None:
+        self._stop.set()
+        try:
+            self._in_q.put_nowait(None)
+        except queue.Full:
+            pass
+        self._thread.join(timeout=3.0)
+
+    def _emit_caption(self, piece: str) -> None:
+        if not piece or self.loop.is_closed():
+            return
+        asyncio.run_coroutine_threadsafe(
+            self.bridge.broadcast({"type": "assistant.text_delta", "text": piece}),
+            self.loop,
+        )
+
+    def _post_pcm_block(self, pcm24: np.ndarray, *, onset: bool) -> None:
+        s16 = (np.clip(pcm24, -1.0, 1.0) * 32767.0).round().astype("<i2").tobytes()
+        payload = json.dumps(
+            {
+                "pcm_b64": base64.b64encode(s16).decode("ascii"),
+                "sample_rate": 24000,
+                "format": "s16le",
+                "mood": "warm",
+            }
+        ).encode("utf-8")
+        req = urllib.request.Request(
+            f"{self.engine_url}/v1/live/play_pcm",
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            if resp.status == 200 and onset and self.hub is not None:
+                if hasattr(self.hub, "trim_idle_for_speech_onset"):
+                    self.loop.call_soon_threadsafe(self.hub.trim_idle_for_speech_onset)
+
+    def _run_loop(self) -> None:
+        from scipy.signal import resample_poly
+        from halolive.s2s.moshi_brain import MOSHI_FRAME_SAMPLES, MoshiBrain
+
+        repo = os.environ.get("HALOLIVE_MOSHI_REPO", "kyutai/moshika-pytorch-bf16").strip()
+        quant = os.environ.get("HALOLIVE_MOSHI_QUANT", "int8").strip()
+        compile_lm = os.environ.get("HALOLIVE_MOSHI_COMPILE", "0").strip() == "1"
+
+        brain = MoshiBrain(repo=repo, quant=quant, compile_lm=compile_lm)
+        brain.warmup(steps=4)
+
+        res24 = np.zeros(0, dtype=np.float32)
+        out_block: list[np.ndarray] = []
+        try:
+            while not self._stop.is_set():
+                if self._reset_ev.is_set():
+                    self._reset_ev.clear()
+                    brain.reset()
+                    res24 = np.zeros(0, dtype=np.float32)
+                    out_block.clear()
+                    self._speaking = False
+
+                try:
+                    raw = self._in_q.get(timeout=0.1)
+                except queue.Empty:
+                    continue
+                if raw is None:
+                    break
+
+                arr16 = np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768.0
+                if arr16.size == 0:
+                    continue
+                arr24 = resample_poly(arr16, 3, 2).astype(np.float32, copy=False)
+                res24 = np.concatenate([res24, arr24]) if res24.size else arr24
+
+                while res24.size >= MOSHI_FRAME_SAMPLES and not self._stop.is_set():
+                    frame = res24[:MOSHI_FRAME_SAMPLES]
+                    res24 = res24[MOSHI_FRAME_SAMPLES:]
+                    out_pcm, piece, _ms = brain.step_frame_24k(frame)
+                    if piece:
+                        self._emit_caption(piece)
+                    out_block.append(out_pcm)
+                    if len(out_block) >= 5:
+                        cat = np.concatenate(out_block)
+                        out_block.clear()
+                        rms = float(np.sqrt(np.mean(cat * cat))) if cat.size else 0.0
+                        if rms >= 0.004 or self._speaking:
+                            onset = not self._speaking and rms >= 0.004
+                            self._speaking = rms >= 0.003
+                            try:
+                                self._post_pcm_block(cat, onset=onset)
+                            except Exception:
+                                pass
+        finally:
+            brain.close()
+
+
+_VISUAL_QUERY_RE = re.compile(
+    r"\b(?:can you see(?: me)?|do you see|what do you see|look at (?:me|this|that|behind)|"
+    r"look behind|what am i (?:holding|wearing)|what'?s in my hand|what is in my hand|"
+    r"what is this|what'?s this|what color is|read this|recognize this|"
+    r"my shirt|my face|my glasses|my desk|my room|my background|behind me|"
+    r"in my hand|on (?:the )?camera|webcam)\b",
+    re.IGNORECASE,
+)
+
+
+def _should_attach_camera(user_text: str, mode: str = "smart") -> bool:
+    clean_mode = (mode or "smart").strip().lower()
+    if clean_mode == "off":
+        return False
+    if clean_mode == "always":
+        return True
+    return bool(_VISUAL_QUERY_RE.search(user_text or ""))
+
+
+def _install_cascade_hooks(
+    bridge_obj: Any,
+    hub: Any,
+    *,
+    latency_box: dict[str, Any] | None = None,
+) -> None:
+    """Wire speaking-aware echo guard, smart vision, incomplete-clause merge, and latency tracking."""
+    post_speech_guard_s = max(0.0, float(os.environ.get("HALOLIVE_ECHO_GUARD_MS", "650")) / 1000.0)
+    vision_mode = os.environ.get("HALOLIVE_VOICE_VISION", "smart").strip().lower() or "smart"
+    state: dict[str, Any] = {
+        "last_speaking_at": 0.0,
+        "turn_t0": 0.0,
+        "hold_task": None,
+        "pending_cam": False,
+        "stt_task": None,
+    }
+    merger = IncompleteTurnMerger()
+    lat = latency_box if latency_box is not None else {}
+
+    def _wrap_adapter_vision(adapter: Any) -> None:
+        if adapter is None or getattr(adapter, "_halolive_vision_wrapped", False):
+            return
+        orig_stream = getattr(adapter, "stream_turn", None)
+        if orig_stream is None:
+            return
+
+        async def _vision_stream_turn(
+            user_text: str,
+            *,
+            system_hint: str = "",
+            history: list[dict[str, str]] | None = None,
+            snapshot_b64: str | None = None,
+            cancel_event: asyncio.Event | None = None,
+            **extra: Any,
+        ) -> Any:
+            if snapshot_b64 is None and _should_attach_camera(user_text, vision_mode):
+                cam_b64 = str(getattr(bridge_obj, "_latest_cam_b64", "") or "")
+                cam_at = float(getattr(bridge_obj, "_latest_cam_at", 0.0) or 0.0)
+                if cam_b64 and (time.time() - cam_at) <= 15.0:
+                    snapshot_b64 = cam_b64
+                    print(
+                        f"[halolive-call] vision_attached bytes={len(cam_b64)} text={user_text[:60]!r}",
+                        flush=True,
+                    )
+            async for ev in orig_stream(
+                user_text,
+                system_hint=system_hint,
+                history=history,
+                snapshot_b64=snapshot_b64,
+                cancel_event=cancel_event,
+                **extra,
+            ):
+                yield ev
+
+        adapter._halolive_vision_wrapped = True
+        adapter.stream_turn = _vision_stream_turn
+
+    orig_use_config = getattr(bridge_obj, "_use_config", None)
+    if orig_use_config is not None:
+
+        async def _wrapped_use_config(patch: dict[str, Any]) -> None:
+            await orig_use_config(patch)
+            _wrap_adapter_vision(getattr(bridge_obj, "adapter", None))
+
+        bridge_obj._use_config = _wrapped_use_config
+
+    _wrap_adapter_vision(getattr(bridge_obj, "adapter", None))
+
+    def _is_echo_guarded() -> bool:
+        speaking = False
+        if hub is not None:
+            speaking = bool(
+                getattr(hub, "speaking_hint", False)
+                or getattr(hub, "_last_broadcast_was_speaking", False)
+                or getattr(hub, "_speech_prefilling", False)
+                or any(getattr(f, "is_speaking", False) for f in list(getattr(hub, "frame_q", ())))
+            )
+        turn_task = getattr(bridge_obj, "_turn_task", None)
+        if turn_task is not None and not turn_task.done():
+            speaking = True
+        now = time.monotonic()
+        if speaking:
+            state["last_speaking_at"] = now
+            return True
+        last_at = state["last_speaking_at"]
+        return last_at > 0.0 and (now - last_at) < post_speech_guard_s
+
+    orig_ingest = bridge_obj.ingest_mic_pcm16k
+    orig_barge_in = bridge_obj.barge_in
+    orig_broadcast = bridge_obj.broadcast
+    orig_launch_turn = getattr(bridge_obj, "_launch_turn", None)
+
+    def _cancel_hold() -> None:
+        ht = state.get("hold_task")
+        if ht is not None and not ht.done():
+            ht.cancel()
+        state["hold_task"] = None
+
+    if orig_launch_turn is not None and hasattr(bridge_obj, "_session"):
+
+        async def _stt_and_merge(audio_wav: bytes, attach_camera: bool) -> None:
+            import aiohttp
+
+            _cancel_hold()
+            try:
+                http = await bridge_obj._session()
+                async with http.post(
+                    f"{bridge_obj.engine_url}/v1/audio/transcriptions",
+                    data=audio_wav,
+                    headers={"Content-Type": "audio/wav"},
+                    timeout=aiohttp.ClientTimeout(total=15.0),
+                ) as r:
+                    if r.status != 200:
+                        orig_launch_turn(audio_wav=audio_wav, attach_camera=attach_camera)
+                        return
+                    stt = await r.json()
+            except Exception:
+                orig_launch_turn(audio_wav=audio_wav, attach_camera=attach_camera)
+                return
+
+            user_text = str(stt.get("text") or "").strip()
+            if not user_text:
+                return
+            action, merged = merger.accept_transcript(user_text)
+            if action == "hold":
+                state["pending_cam"] = bool(state.get("pending_cam") or attach_camera)
+                hold_s = merger.hold_ms / 1000.0
+                print(
+                    f"[halolive-call] incomplete_hold ms={merger.hold_ms} text={user_text!r}",
+                    flush=True,
+                )
+
+                async def _flush_after_hold() -> None:
+                    try:
+                        await asyncio.sleep(hold_s)
+                    except asyncio.CancelledError:
+                        return
+                    flushed = merger.flush_timeout()
+                    cam_flag = bool(state.pop("pending_cam", False))
+                    if flushed:
+                        print(f"[halolive-call] incomplete_timeout_commit text={flushed!r}", flush=True)
+                        orig_launch_turn(text=flushed, attach_camera=cam_flag)
+
+                state["hold_task"] = asyncio.create_task(_flush_after_hold())
+                return
+
+            if action == "commit" and merged:
+                cam_flag = bool(attach_camera or state.pop("pending_cam", False))
+                orig_launch_turn(text=merged, attach_camera=cam_flag)
+
+        def _merging_launch_turn(
+            *, text: str = "", audio_wav: bytes | None = None, attach_camera: bool = False
+        ) -> Any:
+            if audio_wav and not (text or "").strip() and merger.hold_ms > 0:
+                prev_stt = state.get("stt_task")
+                if prev_stt is not None and not prev_stt.done():
+                    prev_stt.cancel()
+                t = asyncio.create_task(_stt_and_merge(audio_wav, attach_camera))
+                state["stt_task"] = t
+                return t
+            _cancel_hold()
+            merger.reset()
+            return orig_launch_turn(text=text, audio_wav=audio_wav, attach_camera=attach_camera)
+
+        bridge_obj._launch_turn = _merging_launch_turn
+
+    async def _guarded_ingest(pcm_bytes: bytes) -> None:
+        vad = getattr(bridge_obj, "vad", None)
+        if vad is not None and hasattr(vad, "set_speaking"):
+            vad.set_speaking(_is_echo_guarded())
+        await orig_ingest(pcm_bytes)
+
+    async def _logged_barge_in(*, reason: str = "user_interrupt") -> None:
+        _cancel_hold()
+        merger.reset()
+        state["last_speaking_at"] = 0.0
+        vad = getattr(bridge_obj, "vad", None)
+        rms = float(getattr(vad, "last_rms", 0.0) or 0.0)
+        prob = float(getattr(vad, "last_prob", 0.0) or 0.0)
+        if vad is not None and hasattr(vad, "set_speaking"):
+            vad.set_speaking(False)
+        tb0 = time.monotonic()
+        print(f"[halolive-call] barge_in reason={reason} rms={rms:.0f} prob={prob:.2f}", flush=True)
+        await orig_barge_in(reason=reason)
+        lat["barge_in_ms"] = round((time.monotonic() - tb0) * 1000.0, 1)
+
+    async def _logged_broadcast(payload: dict[str, Any]) -> None:
+        ev_type = payload.get("type")
+        vad = getattr(bridge_obj, "vad", None)
+        if ev_type == "user.speech_start":
+            _cancel_hold()
+            rms = float(getattr(vad, "last_rms", 0.0) or 0.0)
+            prob = float(getattr(vad, "last_prob", 0.0) or 0.0)
+            guarded = bool(getattr(vad, "_speaking", False))
+            print(
+                f"[halolive-call] speech_start rms={rms:.0f} prob={prob:.2f} guarded={guarded}",
+                flush=True,
+            )
+        elif ev_type == "user.transcript":
+            state["turn_t0"] = time.monotonic()
+            stats = getattr(vad, "last_utterance_stats", None) or {}
+            print(
+                f"[halolive-call] user.transcript text={str(payload.get('text') or '')!r} vad={stats}",
+                flush=True,
+            )
+        elif ev_type == "assistant.speak_segment" and payload.get("index") == 0:
+            dt_ms = (time.monotonic() - state["turn_t0"]) * 1000.0 if state["turn_t0"] > 0.0 else -1.0
+            if dt_ms >= 0.0:
+                lat["first_audio_ms"] = round(dt_ms, 1)
+            print(
+                f"[halolive-call] speak_seg0 dt_ms={dt_ms:.1f} text={str(payload.get('text') or '')!r}",
+                flush=True,
+            )
+        elif ev_type == "assistant.turn_end":
+            dt_ms = (time.monotonic() - state["turn_t0"]) * 1000.0 if state["turn_t0"] > 0.0 else -1.0
+            if dt_ms >= 0.0:
+                lat["turn_total_ms"] = round(dt_ms, 1)
+            print(f"[halolive-call] turn_end dt_ms={dt_ms:.1f}", flush=True)
+        await orig_broadcast(payload)
+
+    bridge_obj.ingest_mic_pcm16k = _guarded_ingest
+    bridge_obj.barge_in = _logged_barge_in
+    bridge_obj.broadcast = _logged_broadcast
+
+
+_PIP_ENHANCE_CSS = """
+#pip { cursor: grab; touch-action: none; user-select: none; z-index: 30; }
+#pip.pip-custom { right: auto !important; bottom: auto !important; transition: none !important; aspect-ratio: auto !important; }
+#pip.pip-dragging { cursor: grabbing; box-shadow: 0 24px 60px rgba(0,0,0,.72); border-color: rgba(255,255,255,.35); }
+#pip-tools { position: absolute; top: 6px; right: 6px; display: flex; gap: 4px; opacity: 0; transition: opacity .18s ease; z-index: 4; }
+#pip:hover #pip-tools, #pip.pip-dragging #pip-tools { opacity: 1; }
+.pip-btn { height: 22px; padding: 0 7px; border: 1px solid rgba(255,255,255,.22); border-radius: 999px;
+  background: rgba(12,15,24,.72); color: rgba(255,255,255,.9); font: 600 10.5px/1 system-ui,sans-serif;
+  cursor: pointer; backdrop-filter: blur(8px); }
+.pip-btn:hover { background: rgba(255,255,255,.22); color: #fff; }
+#pip-resize { position: absolute; right: 2px; bottom: 2px; width: 20px; height: 20px; cursor: nwse-resize; z-index: 4;
+  opacity: 0; transition: opacity .18s ease; }
+#pip:hover #pip-resize, #pip.pip-dragging #pip-resize { opacity: 1; }
+#pip-resize::after { content: ""; position: absolute; right: 5px; bottom: 5px; width: 8px; height: 8px;
+  border-right: 2px solid rgba(255,255,255,.78); border-bottom: 2px solid rgba(255,255,255,.78); border-bottom-right-radius: 2px; }
+#pipLocalCam { width: 100%; height: 100%; object-fit: cover; display: none; }
+#pip.pip-mirrored #selfCam, #pip.pip-mirrored #pipLocalCam { transform: scaleX(-1) !important; }
+#pip.pip-unmirrored #selfCam, #pip.pip-unmirrored #pipLocalCam { transform: none !important; }
+.pip-btn.on { background: rgba(34,211,238,.28); border-color: rgba(34,211,238,.65); color: #fff; }
+#strix-stack-wrap { margin-top: 6px; }
+.strix-av-grid { display: grid; gap: 10px; margin: 0 0 22px; }
+.strix-av-row { display: grid; grid-template-columns: 78px 1fr; align-items: center; gap: 10px; font-size: 13.5px; }
+.strix-av-row label { color: var(--mute); }
+.strix-av-select { width: 100%; min-width: 0; height: 34px; padding: 0 10px; border-radius: 10px;
+  border: 1px solid rgba(255,255,255,.16); background: rgba(16,20,33,.9); color: #eef2ff;
+  font: 12.5px var(--mono, ui-monospace, monospace); outline: none; }
+.strix-av-select:focus { border-color: rgba(34,211,238,.65); }
+.strix-cap-row { display: flex; align-items: center; justify-content: space-between; margin: 0 0 12px; }
+.strix-cap-row .cap { margin: 0; }
+#strixTelemetryPill { display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px;
+  border-radius: 999px; border: 1px solid rgba(255,255,255,.14); background: rgba(16,20,33,.68);
+  color: rgba(226,232,240,.9); font: 12px/1 var(--mono, ui-monospace, monospace);
+  backdrop-filter: blur(12px); white-space: nowrap; }
+#strixTelemetryPill .dot { width: 6px; height: 6px; border-radius: 50%; background: #34d399; }
+"""
+
+_PIP_ENHANCE_JS = """<script>
+(() => {
+  const KEY = "strixlive.pip.v1";
+  const pip = document.getElementById("pip");
+  if (!pip || pip.dataset.pipEnhanced) return;
+  pip.dataset.pipEnhanced = "1";
+  const selfVideo = document.getElementById("selfCam");
+
+  const RATIOS = [
+    { label: "1:1", value: 1 },
+    { label: "4:3", value: 4 / 3 },
+    { label: "16:9", value: 16 / 9 },
+  ];
+  const PRESETS = [124, 240, 360];
+
+  const localImg = document.createElement("img");
+  localImg.id = "pipLocalCam";
+  localImg.alt = "Always-on Logitech C922";
+  pip.append(localImg);
+
+  const tools = document.createElement("div");
+  tools.id = "pip-tools";
+  const localToggleBtn = document.createElement("button");
+  localToggleBtn.type = "button";
+  localToggleBtn.className = "pip-btn";
+  localToggleBtn.title = "Hide always-on C922 preview";
+  localToggleBtn.textContent = "C922";
+  localToggleBtn.hidden = true;
+  const ratioBtn = document.createElement("button");
+  ratioBtn.type = "button";
+  ratioBtn.className = "pip-btn";
+  ratioBtn.title = "Cycle camera aspect ratio";
+  ratioBtn.textContent = "1:1";
+  const mirrorBtn = document.createElement("button");
+  mirrorBtn.type = "button";
+  mirrorBtn.className = "pip-btn on";
+  mirrorBtn.title = "Mirror camera horizontally";
+  mirrorBtn.textContent = "⇄";
+  const resetBtn = document.createElement("button");
+  resetBtn.type = "button";
+  resetBtn.className = "pip-btn";
+  resetBtn.title = "Reset camera position and size";
+  resetBtn.textContent = "↺";
+  tools.append(localToggleBtn, ratioBtn, mirrorBtn, resetBtn);
+
+  const grip = document.createElement("div");
+  grip.id = "pip-resize";
+  grip.title = "Drag to resize camera (hold Shift for free aspect)";
+  pip.append(tools, grip);
+
+  let state = null;
+  try {
+    const raw = localStorage.getItem(KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && Number.isFinite(parsed.left) && Number.isFinite(parsed.top) && Number.isFinite(parsed.width)) {
+        state = parsed;
+      }
+    }
+  } catch {}
+
+  function ratioIndex() {
+    const r = (state && Number(state.ratio)) || 1;
+    let best = 0, diff = 99;
+    RATIOS.forEach((item, idx) => {
+      const d = Math.abs(item.value - r);
+      if (d < diff) { diff = d; best = idx; }
+    });
+    return best;
+  }
+
+  function clampState(s) {
+    const margin = 12;
+    const vw = window.innerWidth || 1280;
+    const vh = window.innerHeight || 720;
+    const w = Math.max(96, Math.min(Math.min(640, vw - margin * 2), Math.round(s.width)));
+    const ratio = Number(s.ratio) > 0.2 ? Number(s.ratio) : 1;
+    let h = Number.isFinite(s.height) ? Math.round(s.height) : Math.round(w / ratio);
+    h = Math.max(72, Math.min(Math.min(640, vh - margin * 2), h));
+    const left = Math.max(margin, Math.min(vw - w - margin, Math.round(s.left)));
+    const top = Math.max(margin, Math.min(vh - h - margin, Math.round(s.top)));
+    return { left, top, width: w, height: h, ratio };
+  }
+
+  function render(save = false) {
+    if (!state) {
+      pip.classList.remove("pip-custom");
+      pip.style.left = "";
+      pip.style.top = "";
+      pip.style.width = "";
+      pip.style.height = "";
+      ratioBtn.textContent = "1:1";
+      if (save) {
+        try { localStorage.removeItem(KEY); } catch {}
+      }
+      return;
+    }
+    state = clampState(state);
+    pip.classList.add("pip-custom");
+    pip.style.left = state.left + "px";
+    pip.style.top = state.top + "px";
+    pip.style.width = state.width + "px";
+    pip.style.height = state.height + "px";
+    ratioBtn.textContent = RATIOS[ratioIndex()].label;
+    if (save) {
+      try { localStorage.setItem(KEY, JSON.stringify(state)); } catch {}
+    }
+  }
+
+  function ensureCustomState() {
+    if (state) return state;
+    const rect = pip.getBoundingClientRect();
+    const w = rect.width > 0 ? rect.width : 124;
+    const h = rect.height > 0 ? rect.height : w;
+    state = {
+      left: rect.width > 0 ? rect.left : (window.innerWidth - w - 32),
+      top: rect.height > 0 ? rect.top : (window.innerHeight - h - 30),
+      width: w,
+      height: h,
+      ratio: w / Math.max(1, h),
+    };
+    return state;
+  }
+
+  let drag = null;
+  pip.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || e.target.closest("#pip-tools")) return;
+    const isResize = e.target === grip || Boolean(e.target.closest("#pip-resize"));
+    const cur = { ...ensureCustomState() };
+    drag = {
+      mode: isResize ? "resize" : "move",
+      id: e.pointerId,
+      sx: e.clientX,
+      sy: e.clientY,
+      base: cur,
+      moved: false,
+    };
+    pip.classList.add("pip-dragging");
+    try { pip.setPointerCapture(e.pointerId); } catch {}
+    e.preventDefault();
+  });
+
+  pip.addEventListener("pointermove", (e) => {
+    if (!drag || e.pointerId !== drag.id) return;
+    const dx = e.clientX - drag.sx;
+    const dy = e.clientY - drag.sy;
+    if (Math.hypot(dx, dy) > 3) drag.moved = true;
+    const vw = window.innerWidth || 1280;
+    const vh = window.innerHeight || 720;
+    if (drag.mode === "move") {
+      state = {
+        ...drag.base,
+        left: drag.base.left + dx,
+        top: drag.base.top + dy,
+      };
+    } else {
+      const ratio = drag.base.ratio || 1;
+      const maxW = Math.min(640, vw - drag.base.left - 12);
+      const maxH = Math.min(640, vh - drag.base.top - 12);
+      if (e.shiftKey) {
+        const w = Math.max(96, Math.min(maxW, drag.base.width + dx));
+        const h = Math.max(72, Math.min(maxH, drag.base.height + dy));
+        state = { ...drag.base, width: w, height: h, ratio: w / h };
+      } else {
+        const delta = Math.abs(dx) >= Math.abs(dy) ? dx : dy * ratio;
+        let w = Math.max(96, Math.min(maxW, drag.base.width + delta));
+        let h = w / ratio;
+        if (h > maxH) { h = maxH; w = h * ratio; }
+        state = { ...drag.base, width: w, height: h, ratio };
+      }
+    }
+    render(false);
+  });
+
+  function endDrag(e) {
+    if (!drag || e.pointerId !== drag.id) return;
+    pip.classList.remove("pip-dragging");
+    try { pip.releasePointerCapture(e.pointerId); } catch {}
+    if (drag.moved) render(true);
+    drag = null;
+  }
+  pip.addEventListener("pointerup", endDrag);
+  pip.addEventListener("pointercancel", endDrag);
+
+  pip.addEventListener("dblclick", (e) => {
+    if (e.target.closest("#pip-tools") || e.target === grip) return;
+    const cur = ensureCustomState();
+    const nextW = PRESETS.find((p) => p > cur.width + 20) || PRESETS[0];
+    const ratio = cur.ratio || 1;
+    const nextH = Math.round(nextW / ratio);
+    const dw = nextW - cur.width;
+    const dh = nextH - cur.height;
+    state = {
+      left: cur.left - dw,
+      top: cur.top - dh,
+      width: nextW,
+      height: nextH,
+      ratio,
+    };
+    render(true);
+  });
+
+  ratioBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const cur = ensureCustomState();
+    const next = RATIOS[(ratioIndex() + 1) % RATIOS.length];
+    const nextH = Math.round(cur.width / next.value);
+    state = {
+      ...cur,
+      top: cur.top - (nextH - cur.height),
+      height: nextH,
+      ratio: next.value,
+    };
+    render(true);
+  });
+
+  resetBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    state = null;
+    render(true);
+  });
+
+  let localCamActive = false;
+  let localCamHidden = false;
+  let localStreamOn = false;
+  let localRetryTimer = null;
+  const AV_KEY = "strixlive.av.v1";
+  let avPrefs = { camDeviceId: "", micDeviceId: "", mirror: true };
+  try {
+    const rawAv = localStorage.getItem(AV_KEY);
+    if (rawAv) avPrefs = { ...avPrefs, ...JSON.parse(rawAv) };
+  } catch {}
+  function saveAvPrefs() {
+    try { localStorage.setItem(AV_KEY, JSON.stringify(avPrefs)); } catch {}
+  }
+  function applyMirror() {
+    const on = avPrefs.mirror !== false;
+    pip.classList.toggle("pip-mirrored", on);
+    pip.classList.toggle("pip-unmirrored", !on);
+    mirrorBtn.classList.toggle("on", on);
+    const msel = document.getElementById("strix-mirror-select");
+    if (msel) msel.value = on ? "on" : "off";
+  }
+  mirrorBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    avPrefs.mirror = avPrefs.mirror === false;
+    saveAvPrefs();
+    applyMirror();
+  });
+  applyMirror();
+
+  if (navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === "function" && !navigator.mediaDevices.__strixWrapped) {
+    const origGum = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    navigator.mediaDevices.getUserMedia = (constraints) => {
+      const next = constraints && typeof constraints === "object" ? { ...constraints } : {};
+      if (next.video && avPrefs.camDeviceId) {
+        next.video = typeof next.video === "object"
+          ? { ...next.video, deviceId: { ideal: avPrefs.camDeviceId } }
+          : { deviceId: { ideal: avPrefs.camDeviceId } };
+      }
+      if (next.audio && avPrefs.micDeviceId) {
+        next.audio = typeof next.audio === "object"
+          ? { ...next.audio, deviceId: { ideal: avPrefs.micDeviceId } }
+          : { deviceId: { ideal: avPrefs.micDeviceId } };
+      }
+      return origGum(next);
+    };
+    navigator.mediaDevices.__strixWrapped = true;
+  }
+
+  function startLocalStream(force = false) {
+    if (localRetryTimer) {
+      clearTimeout(localRetryTimer);
+      localRetryTimer = null;
+    }
+    if (localStreamOn && !force) return;
+    localStreamOn = true;
+    localImg.src = "/v1/local/camera.mjpg?t=" + Date.now();
+  }
+
+  function stopLocalStream() {
+    if (localRetryTimer) {
+      clearTimeout(localRetryTimer);
+      localRetryTimer = null;
+    }
+    localStreamOn = false;
+    localImg.removeAttribute("src");
+  }
+
+  localImg.addEventListener("error", () => {
+    if (!localStreamOn) return;
+    localStreamOn = false;
+    localImg.removeAttribute("src");
+    localRetryTimer = setTimeout(syncLocalCamVisibility, 1500);
+  });
+
+  function syncLocalCamVisibility() {
+    const inCall = document.body.dataset.scene === "call";
+    const browserCamOn = Boolean(selfVideo && selfVideo.srcObject);
+    if (localCamActive && inCall && !browserCamOn && !localCamHidden) {
+      localImg.style.display = "block";
+      if (selfVideo) selfVideo.style.display = "none";
+      if (pip.hidden) pip.hidden = false;
+      localToggleBtn.hidden = false;
+      localToggleBtn.textContent = "C922";
+      startLocalStream();
+    } else {
+      stopLocalStream();
+      localImg.style.display = "none";
+      if (selfVideo) selfVideo.style.display = "";
+      localToggleBtn.hidden = !localCamActive;
+      if (localCamActive && localCamHidden && inCall && !browserCamOn && !pip.hidden) {
+        pip.hidden = true;
+      }
+    }
+  }
+
+  localToggleBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    localCamHidden = !localCamHidden;
+    syncLocalCamVisibility();
+  });
+
+  fetch("/v1/local/camera/status")
+    .then((r) => (r.ok ? r.json() : null))
+    .then((st) => {
+      if (st && st.active) {
+        localCamActive = true;
+        syncLocalCamVisibility();
+      }
+    })
+    .catch(() => {});
+
+  window.addEventListener("beforeunload", stopLocalStream);
+  window.addEventListener("resize", () => { if (state) render(false); });
+  new MutationObserver(() => {
+    syncLocalCamVisibility();
+    if (!pip.hidden && state) render(false);
+  }).observe(pip, { attributes: true, attributeFilter: ["hidden"] });
+  new MutationObserver(() => {
+    syncLocalCamVisibility();
+  }).observe(document.body, { attributes: true, attributeFilter: ["data-scene"] });
+  if (selfVideo) {
+    let lastBrowserCam = Boolean(selfVideo.srcObject);
+    const onSelfCamChange = () => {
+      const nowOn = Boolean(selfVideo.srcObject);
+      if (nowOn !== lastBrowserCam) {
+        lastBrowserCam = nowOn;
+        fetch("/v1/local/av/select", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ browser_cam_active: nowOn }),
+        }).catch(() => {});
+      }
+      syncLocalCamVisibility();
+    };
+    new MutationObserver(onSelfCamChange).observe(selfVideo, {
+      attributes: true,
+      attributeFilter: ["srcObject"],
+    });
+    selfVideo.addEventListener("loadedmetadata", onSelfCamChange);
+    selfVideo.addEventListener("emptied", onSelfCamChange);
+  }
+  const bCamBtn = document.getElementById("bCam");
+  if (bCamBtn) {
+    bCamBtn.addEventListener("click", () => {
+      if (localCamActive) localCamHidden = false;
+      setTimeout(syncLocalCamVisibility, 180);
+    });
+  }
+
+  /* ---- ENGINE Tab Stack & AV Sources Injection ---- */
+  function escHtml(s) {
+    return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  }
+
+  function isEngineTabOpen() {
+    const btn = document.querySelector('#tabs [data-tab="engine"]');
+    return Boolean(document.body.classList.contains("drawer") && btn && btn.classList.contains("on"));
+  }
+
+  async function refreshStackAndAv() {
+    const wrap = document.getElementById("strix-stack-wrap");
+    if (!wrap) return;
+    try {
+      const [hRes, avRes] = await Promise.all([
+        fetch("/health").then((r) => (r.ok ? r.json() : null)).catch(() => null),
+        fetch("/v1/local/av/sources").then((r) => (r.ok ? r.json() : null)).catch(() => null),
+      ]);
+      const kv = document.getElementById("strix-stack-kv");
+      if (kv && hRes && hRes.stack) {
+        const s = hRes.stack;
+        const latInfo = hRes.latency || {};
+        const latParts = [];
+        if (latInfo.first_audio_ms != null) latParts.push(`turn ${Math.round(latInfo.first_audio_ms)} ms`);
+        if (latInfo.tts_ms != null) latParts.push(`tts ${Math.round(latInfo.tts_ms)} ms`);
+        if (latInfo.chunk_ms != null) latParts.push(`chunk ${Math.round(latInfo.chunk_ms)} ms`);
+        const order = [
+          ["Host", s.host || hRes.hostname],
+          ["Latency", latParts.join(" · ") || "waiting for turn"],
+          ["Face", s.face],
+          ["Voice", s.voice],
+          ["Ears", s.ears],
+          ["Mind", s.mind],
+          ["Motion", s.motion],
+          ["Camera", s.camera],
+          ["Mic", s.mic],
+          ["Tools", s.tools],
+        ].filter(([, v]) => v);
+        kv.innerHTML = order.map(([k, v]) => `<dt>${escHtml(k)}</dt><dd>${escHtml(v)}</dd>`).join("");
+      }
+      let brDevs = [];
+      if (navigator.mediaDevices && typeof navigator.mediaDevices.enumerateDevices === "function") {
+        try { brDevs = await navigator.mediaDevices.enumerateDevices(); } catch {}
+      }
+      const brCams = brDevs.filter((d) => d.kind === "videoinput");
+      const brMics = brDevs.filter((d) => d.kind === "audioinput");
+
+      const camSel = document.getElementById("strix-cam-select");
+      if (camSel && avRes) {
+        const opts = ['<option value="off">Off</option>'];
+        (avRes.cameras || []).forEach((c) => {
+          opts.push(`<option value="host:${escHtml(c.id)}">Host · ${escHtml(c.label)}</option>`);
+        });
+        opts.push('<option value="browser:default">Browser · Default camera</option>');
+        brCams.forEach((d, idx) => {
+          if (!d.deviceId) return;
+          opts.push(`<option value="browser:${escHtml(d.deviceId)}">Browser · ${escHtml(d.label || ("Camera " + (idx + 1)))}</option>`);
+        });
+        camSel.innerHTML = opts.join("");
+        const browserCamOn = Boolean(selfVideo && selfVideo.srcObject);
+        if (browserCamOn) {
+          camSel.value = avPrefs.camDeviceId ? `browser:${avPrefs.camDeviceId}` : "browser:default";
+        } else if (avRes.active_camera) {
+          camSel.value = `host:${avRes.active_camera}`;
+        } else {
+          camSel.value = "off";
+        }
+      }
+
+      const micSel = document.getElementById("strix-mic-select");
+      if (micSel && avRes) {
+        const mopts = ['<option value="browser:default">Browser · Default mic</option>'];
+        brMics.forEach((d, idx) => {
+          if (!d.deviceId) return;
+          mopts.push(`<option value="browser:${escHtml(d.deviceId)}">Browser · ${escHtml(d.label || ("Microphone " + (idx + 1)))}</option>`);
+        });
+        (avRes.mics || []).forEach((m) => {
+          mopts.push(`<option value="host:${escHtml(m.id)}">Host · ${escHtml(m.label)}</option>`);
+        });
+        micSel.innerHTML = mopts.join("");
+        if (avRes.active_mic) {
+          micSel.value = `host:${avRes.active_mic}`;
+        } else if (avPrefs.micDeviceId) {
+          micSel.value = `browser:${avPrefs.micDeviceId}`;
+        } else {
+          micSel.value = "browser:default";
+        }
+      }
+
+      const visSel = document.getElementById("strix-vision-select");
+      if (visSel && avRes && avRes.vision_source) {
+        visSel.value = avRes.vision_source;
+      }
+      const mirSel = document.getElementById("strix-mirror-select");
+      if (mirSel) {
+        mirSel.value = avPrefs.mirror === false ? "off" : "on";
+      }
+    } catch {}
+  }
+
+  let stackTimer = null;
+  function ensureEngineStackUi() {
+    if (!isEngineTabOpen()) return;
+    const pane = document.getElementById("pane");
+    if (!pane || document.getElementById("strix-stack-wrap")) return;
+
+    const wrap = document.createElement("div");
+    wrap.id = "strix-stack-wrap";
+    wrap.innerHTML = `
+      <p class="cap">Stack</p>
+      <dl class="kv" id="strix-stack-kv"><dt>Status</dt><dd>Loading…</dd></dl>
+      <div class="strix-cap-row"><p class="cap">AV Sources</p><button type="button" class="pip-btn" id="strix-av-refresh">Refresh</button></div>
+      <div class="strix-av-grid">
+        <div class="strix-av-row"><label for="strix-cam-select">Video feed</label><select id="strix-cam-select" class="strix-av-select"></select></div>
+        <div class="strix-av-row"><label for="strix-mic-select">Mic feed</label><select id="strix-mic-select" class="strix-av-select"></select></div>
+        <div class="strix-av-row"><label for="strix-vision-select">AI Vision</label>
+          <select id="strix-vision-select" class="strix-av-select">
+            <option value="auto">Auto (active camera)</option>
+            <option value="host">Host camera (/dev/video*)</option>
+            <option value="browser">Browser camera</option>
+          </select>
+        </div>
+        <div class="strix-av-row"><label for="strix-mirror-select">Mirror</label>
+          <select id="strix-mirror-select" class="strix-av-select">
+            <option value="on">Mirrored (self-view)</option>
+            <option value="off">Normal (unmirrored)</option>
+          </select>
+        </div>
+      </div>`;
+
+    const note = Array.from(pane.children).find((el) => el.tagName === "P" && el.classList.contains("note"));
+    if (note) pane.insertBefore(wrap, note);
+    else pane.append(wrap);
+
+    const camSel = wrap.querySelector("#strix-cam-select");
+    const micSel = wrap.querySelector("#strix-mic-select");
+    const visSel = wrap.querySelector("#strix-vision-select");
+    const mirSel = wrap.querySelector("#strix-mirror-select");
+    const refBtn = wrap.querySelector("#strix-av-refresh");
+
+    if (mirSel) {
+      mirSel.value = avPrefs.mirror === false ? "off" : "on";
+      mirSel.addEventListener("change", () => {
+        avPrefs.mirror = mirSel.value !== "off";
+        saveAvPrefs();
+        applyMirror();
+      });
+    }
+
+    refBtn.addEventListener("click", () => { refreshStackAndAv(); });
+
+    camSel.addEventListener("change", async () => {
+      const val = camSel.value || "off";
+      const browserCamOn = Boolean(selfVideo && selfVideo.srcObject);
+      if (val === "off") {
+        await fetch("/v1/local/av/select", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ camera: "off", browser_cam_active: false }),
+        }).catch(() => {});
+        localCamActive = false;
+        stopLocalStream();
+        if (browserCamOn && bCamBtn) bCamBtn.click();
+        syncLocalCamVisibility();
+      } else if (val.startsWith("host:")) {
+        const dev = val.slice(5);
+        await fetch("/v1/local/av/select", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ camera: dev, vision_source: "host", browser_cam_active: false }),
+        }).catch(() => {});
+        if (browserCamOn && bCamBtn) bCamBtn.click();
+        localCamActive = true;
+        localCamHidden = false;
+        syncLocalCamVisibility();
+        startLocalStream(true);
+      } else if (val.startsWith("browser:")) {
+        const devId = val.slice(8);
+        avPrefs.camDeviceId = devId === "default" ? "" : devId;
+        saveAvPrefs();
+        await fetch("/v1/local/av/select", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ vision_source: "browser", browser_cam_active: true }),
+        }).catch(() => {});
+        stopLocalStream();
+        if (bCamBtn) {
+          if (browserCamOn) {
+            bCamBtn.click();
+            setTimeout(() => bCamBtn.click(), 260);
+          } else {
+            bCamBtn.click();
+          }
+        }
+      }
+      setTimeout(refreshStackAndAv, 200);
+    });
+
+    micSel.addEventListener("change", async () => {
+      const val = micSel.value || "browser:default";
+      const bMicBtn = document.getElementById("bMic");
+      if (val.startsWith("host:")) {
+        const dev = val.slice(5);
+        await fetch("/v1/local/av/select", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ mic: dev }),
+        }).catch(() => {});
+        if (bMicBtn && bMicBtn.classList.contains("on")) bMicBtn.click();
+      } else {
+        const devId = val.slice(8);
+        avPrefs.micDeviceId = devId === "default" ? "" : devId;
+        saveAvPrefs();
+        await fetch("/v1/local/av/select", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ mic: "off" }),
+        }).catch(() => {});
+        if (bMicBtn && bMicBtn.classList.contains("on")) {
+          bMicBtn.click();
+          setTimeout(() => bMicBtn.click(), 260);
+        }
+      }
+      setTimeout(refreshStackAndAv, 200);
+    });
+
+    visSel.addEventListener("change", async () => {
+      await fetch("/v1/local/av/select", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ vision_source: visSel.value }),
+      }).catch(() => {});
+      setTimeout(refreshStackAndAv, 150);
+    });
+
+    refreshStackAndAv();
+  }
+
+  const paneEl = document.getElementById("pane");
+  if (paneEl) {
+    new MutationObserver(() => {
+      if (isEngineTabOpen() && !document.getElementById("strix-stack-wrap")) {
+        ensureEngineStackUi();
+      }
+    }).observe(paneEl, { childList: true });
+  }
+  const tabsEl = document.getElementById("tabs");
+  if (tabsEl) {
+    tabsEl.addEventListener("click", () => setTimeout(ensureEngineStackUi, 30));
+  }
+  ["gear", "bMore"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener("click", () => setTimeout(ensureEngineStackUi, 40));
+  });
+  new MutationObserver(() => {
+    if (isEngineTabOpen()) {
+      ensureEngineStackUi();
+      if (!stackTimer) stackTimer = setInterval(() => { if (isEngineTabOpen()) refreshStackAndAv(); }, 4000);
+    } else if (stackTimer) {
+      clearInterval(stackTimer);
+      stackTimer = null;
+    }
+  }).observe(document.body, { attributes: true, attributeFilter: ["class"] });
+
+  /* ---- Top-bar Hostname + Real-Time Latency Pill ---- */
+  const topRight = document.getElementById("topRight");
+  let telPill = document.getElementById("strixTelemetryPill");
+  if (topRight && !telPill) {
+    telPill = document.createElement("div");
+    telPill.id = "strixTelemetryPill";
+    telPill.innerHTML = '<i class="dot"></i><span>strix · --</span>';
+    topRight.insertBefore(telPill, topRight.firstChild);
+  }
+  async function updateTelemetryPill() {
+    if (!telPill || document.hidden) return;
+    try {
+      const r = await fetch("/health");
+      if (!r.ok) return;
+      const h = await r.json();
+      const host = h.hostname || (h.stack && String(h.stack.host || "").split(" ")[0]) || "strix";
+      const lat = h.latency || {};
+      const ms = lat.first_audio_ms != null ? `${Math.round(lat.first_audio_ms)} ms` : (lat.chunk_ms != null ? `${Math.round(lat.chunk_ms)} ms chunk` : "ready");
+      const span = telPill.querySelector("span");
+      if (span) span.textContent = `${host} · ${ms}`;
+      telPill.title = `Host: ${host} | Turn 1st audio: ${lat.first_audio_ms ?? "-"} ms | TTS: ${lat.tts_ms ?? "-"} ms | Video chunk: ${lat.chunk_ms ?? "-"} ms`;
+    } catch {}
+  }
+  if (telPill) {
+    updateTelemetryPill();
+    setInterval(updateTelemetryPill, 3000);
+  }
+
+  if (!pip.hidden && state) render(false);
+})();
+</script>
+"""
+
+
+def rebrand_index_html(html: str) -> str:
+    """Rewrite visible SparkLive UI branding to StrixLive and inject PiP move/resize controls."""
+    out = html.replace("<title>SparkLive</title>", "<title>StrixLive</title>")
+    out = out.replace("</svg>\n    SparkLive\n", "</svg>\n    StrixLive\n")
+    out = out.replace("</svg>\r\n    SparkLive\r\n", "</svg>\r\n    StrixLive\r\n")
+    out = out.replace(
+        "SparkLive is waiting for Glitter to come up on this box.",
+        "StrixLive is waiting for the engine to come up on this box.",
+    )
+    out = out.replace(
+        "SparkLive performs what it says and does.",
+        "StrixLive performs what it says and does.",
+    )
+    out = out.replace("in a SparkLive folder.", "in a StrixLive folder.")
+    if "</style>" in out and "pip-custom" not in out:
+        out = out.replace("</style>", _PIP_ENHANCE_CSS + "</style>", 1)
+    if "</body>" in out and "strixlive.pip.v1" not in out:
+        out = out.replace("</body>", _PIP_ENHANCE_JS + "</body>", 1)
+    return out
+
+
+def _install_strixlive_branding(app: Any, sparklive_root: Path) -> None:
+    if getattr(app, "_strixlive_branding_installed", False):
+        return
+    from aiohttp import web
+
+    index_path = sparklive_root / "web" / "index.html"
+
+    def _get_av_mgr(app_obj: Any) -> Any:
+        return app_obj.get("_halolive_av_mgr")
+
+    def _get_cam(app_obj: Any) -> Any:
+        mgr = _get_av_mgr(app_obj)
+        if mgr is not None:
+            return mgr.camera
+        return app_obj.get("_halolive_local_cam")
+
+    @web.middleware
+    async def _branding_middleware(request: web.Request, handler: Any) -> web.StreamResponse:
+        if request.method == "GET" and request.path in ("/", "/index.html") and index_path.is_file():
+            raw = index_path.read_text(encoding="utf-8")
+            return web.Response(
+                text=rebrand_index_html(raw),
+                content_type="text/html",
+                headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+            )
+        if request.method == "GET" and request.path == "/health":
+            resp = await handler(request)
+            mgr = _get_av_mgr(request.app)
+            lat_box = request.app.get("_halolive_latency") or {}
+            if resp.status == 200 and isinstance(resp, web.Response) and resp.body:
+                try:
+                    data = json.loads(resp.body.decode("utf-8"))
+                    if isinstance(data, dict):
+                        import socket
+
+                        data.setdefault("hostname", socket.gethostname())
+                        lat = data.setdefault("latency", {})
+                        for k in ("first_audio_ms", "turn_total_ms", "barge_in_ms"):
+                            if lat_box.get(k) is not None:
+                                lat[k] = lat_box[k]
+                        if mgr is not None:
+                            st = mgr.status()
+                            stack = data.setdefault("stack", {})
+                            if st.get("active_camera") and st.get("vision_source") != "browser":
+                                stack["camera"] = st.get("active_camera_label") or st["active_camera"]
+                            else:
+                                stack.setdefault("camera", "Browser WebRTC")
+                            if st.get("active_mic"):
+                                stack["mic"] = st.get("active_mic_label") or st["active_mic"]
+                            else:
+                                stack.setdefault("mic", "Browser WebRTC")
+                            data["local_av"] = {
+                                "active_camera": st.get("active_camera"),
+                                "active_mic": st.get("active_mic"),
+                                "vision_source": st.get("vision_source"),
+                            }
+                        return web.json_response(data)
+                except Exception:
+                    pass
+            return resp
+        if request.method == "GET" and request.path == "/v1/local/av/sources":
+            mgr = _get_av_mgr(request.app)
+            if mgr is None:
+                return web.json_response(
+                    {
+                        "ok": True,
+                        "cameras": [],
+                        "mics": [],
+                        "active_camera": None,
+                        "active_mic": None,
+                        "vision_source": "auto",
+                        "has_frame": False,
+                    }
+                )
+            return web.json_response(await asyncio.to_thread(mgr.status))
+        if request.method == "POST" and request.path == "/v1/local/av/select":
+            mgr = _get_av_mgr(request.app)
+            if mgr is None:
+                return web.json_response({"ok": False, "error": "local AV manager unavailable"}, status=404)
+            try:
+                body = await request.json()
+            except Exception:
+                body = {}
+            if not isinstance(body, dict):
+                body = {}
+            st = await asyncio.to_thread(
+                mgr.select,
+                camera=body.get("camera"),
+                mic=body.get("mic"),
+                vision_source=body.get("vision_source"),
+                browser_cam_active=body.get("browser_cam_active"),
+            )
+            request.app["_halolive_local_cam"] = mgr.camera
+            return web.json_response(st)
+        if request.method == "GET" and request.path == "/v1/local/camera/status":
+            cam = _get_cam(request.app)
+            return web.json_response(
+                {
+                    "ok": True,
+                    "active": cam is not None,
+                    "device": cam.device if cam is not None else None,
+                    "framerate": cam.framerate if cam is not None else None,
+                    "frame_seq": cam.frame_seq if cam is not None else 0,
+                    "has_frame": bool(cam is not None and cam.latest_jpeg() is not None),
+                }
+            )
+        if request.method == "GET" and request.path == "/v1/local/camera.mjpg":
+            cam = _get_cam(request.app)
+            if cam is None:
+                return web.Response(status=404, text="local camera inactive")
+            resp = web.StreamResponse(
+                status=200,
+                reason="OK",
+                headers={
+                    "Content-Type": "multipart/x-mixed-replace; boundary=frame",
+                    "Cache-Control": "no-store, no-cache, must-revalidate",
+                    "Pragma": "no-cache",
+                },
+            )
+            await resp.prepare(request)
+            seq = -1
+            try:
+                while (
+                    not cam.is_stopped()
+                    and request.transport is not None
+                    and not request.transport.is_closing()
+                ):
+                    new_seq, jpg = await asyncio.to_thread(cam.wait_next_jpeg, seq, 1.0)
+                    if cam.is_stopped():
+                        break
+                    if not jpg or new_seq == seq:
+                        continue
+                    seq = new_seq
+                    part = (
+                        b"--frame\r\n"
+                        b"Content-Type: image/jpeg\r\n"
+                        b"Content-Length: " + str(len(jpg)).encode("ascii") + b"\r\n\r\n"
+                        + jpg
+                        + b"\r\n"
+                    )
+                    await resp.write(part)
+            except (ConnectionResetError, BrokenPipeError, asyncio.CancelledError):
+                pass
+            return resp
+        if request.method == "GET" and request.path == "/v1/local/camera.jpg":
+            cam = _get_cam(request.app)
+            if cam is None:
+                return web.Response(status=404, text="local camera inactive")
+            jpg = cam.latest_jpeg()
+            if not jpg:
+                return web.Response(status=204)
+            return web.Response(
+                body=jpg,
+                content_type="image/jpeg",
+                headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+            )
+        return await handler(request)
+
+    app.middlewares.insert(0, _branding_middleware)
+    app._strixlive_branding_installed = True
+
+
+def main() -> None:
+    sparklive_root = _ensure_sparklive_path()
+    import bridge.call_session as call_session
+
+    call_session.EnergyVAD = HaloVAD  # type: ignore[misc]
+
+    brain_mode = os.environ.get("HALOLIVE_BRAIN", "cascade").strip().lower() or "cascade"
+    orig_mount = call_session.mount_bridge_routes
+
+    if brain_mode == "moshi":
+
+        def _mount_moshi_routes(app: Any, *, engine_url: str, hub: Any = None, initial_config: Any = None) -> Any:
+            from halolive.local_av import start_local_av_if_enabled
+
+            _install_strixlive_branding(app, sparklive_root)
+            bridge_obj = orig_mount(app, engine_url=engine_url, hub=hub, initial_config=initial_config)
+            worker_box: dict[str, Any] = {"worker": None, "feeders": []}
+
+            async def _start_moshi(_app: Any) -> None:
+                loop = asyncio.get_running_loop()
+                w = MoshiDuplexWorker(engine_url=engine_url, bridge=bridge_obj, hub=hub, loop=loop)
+                feeders, av_mgr = start_local_av_if_enabled(bridge_obj, loop)
+                worker_box["worker"] = w
+                worker_box["feeders"] = feeders
+                _app["_halolive_av_mgr"] = av_mgr
+                _app["_halolive_local_cam"] = av_mgr.camera
+
+            async def _moshi_ingest(pcm_bytes: bytes) -> None:
+                w = worker_box.get("worker")
+                if w is not None:
+                    w.push_pcm16k(pcm_bytes)
+
+            orig_barge_in = bridge_obj.barge_in
+
+            async def _moshi_barge_in(*, reason: str = "user_interrupt") -> None:
+                w = worker_box.get("worker")
+                if w is not None:
+                    w.reset()
+                await orig_barge_in(reason=reason)
+
+            async def _stop_worker(_app: Any) -> None:
+                w = worker_box.get("worker")
+                if w is not None:
+                    w.stop()
+                for feeder in worker_box.get("feeders") or ():
+                    feeder.stop()
+
+            bridge_obj.ingest_mic_pcm16k = _moshi_ingest  # type: ignore[method-assign]
+            bridge_obj.barge_in = _moshi_barge_in  # type: ignore[method-assign]
+            app.on_startup.append(_start_moshi)
+            app.on_shutdown.append(_stop_worker)
+            app.on_cleanup.append(_stop_worker)
+            return bridge_obj
+
+        call_session.mount_bridge_routes = _mount_moshi_routes  # type: ignore[assignment]
+    else:
+
+        def _mount_cascade_routes(app: Any, *, engine_url: str, hub: Any = None, initial_config: Any = None) -> Any:
+            from halolive.local_av import start_local_av_if_enabled
+
+            _install_strixlive_branding(app, sparklive_root)
+            bridge_obj = orig_mount(app, engine_url=engine_url, hub=hub, initial_config=initial_config)
+            latency_box: dict[str, Any] = {
+                "first_audio_ms": None,
+                "turn_total_ms": None,
+                "barge_in_ms": None,
+            }
+            app["_halolive_latency"] = latency_box
+            _install_cascade_hooks(bridge_obj, hub, latency_box=latency_box)
+
+            async def _start_feeders(_app: Any) -> None:
+                loop = asyncio.get_running_loop()
+                feeders, av_mgr = start_local_av_if_enabled(bridge_obj, loop)
+                _app["_halolive_av_mgr"] = av_mgr
+                _app["_halolive_local_cam"] = av_mgr.camera
+                _app["_halolive_local_feeders"] = feeders
+
+            async def _stop_feeders(_app: Any) -> None:
+                for feeder in _app.get("_halolive_local_feeders") or ():
+                    feeder.stop()
+
+            app.on_startup.append(_start_feeders)
+            app.on_shutdown.append(_stop_feeders)
+            app.on_cleanup.append(_stop_feeders)
+            return bridge_obj
+
+        call_session.mount_bridge_routes = _mount_cascade_routes  # type: ignore[assignment]
+
+    import gateway.webrtc_gateway as webrtc_gateway
+
+    webrtc_gateway.main()
+
+
+if __name__ == "__main__":
+    main()

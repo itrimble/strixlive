@@ -1,0 +1,1610 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Unified Standard Motion Catalog, Automatic Idle/Gesture Forger, and Open-Ended Video Orchestrator.
+
+Powers three clean workflows over Glitter's resident FlashHead + LTX-2.5 + Qwen-Image engine:
+  1. Automatic background forging of missing standard idles, emotions & gestures (`MotionForgeManager`).
+  2. On-demand SSE generation/regeneration/custom authoring for the Avatar Studio builder UX.
+  3. High-level entity video composition:
+       - Integrated Avatar Video (`render_avatar_video`): Drama 3 + FlashHead speech + LTX-2.5
+         zero-freeze `<speak><gesture><speak>` transitions + optional scene staging.
+       - Open-Ended Prompted Video (`compose_open_video`): T2V / I2V / FLF2V / multi-reference
+         (Qwen-Image keyframe staging -> LTX-2.5) + optional spoken audio (`script`).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import random
+import re
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+from typing import Any, AsyncIterator, Callable
+
+from .builder import (
+    IDLE_MOODS,
+    add_bank_clip,
+    bank_clip_ids,
+    bank_takes_clips,
+    filmed_clips_dir,
+    register_avatar_live,
+    remove_avatar,
+    remove_bank_clip,
+    studio_made,
+)
+
+
+# Canonical Standard Motion Catalog (plain-English 1-sentence prompts; aligned with Glitter
+# `kStandardMotions` in `src/avatar_server.cpp` and `tools/pack_ltx25.py`).
+# An idle is a short forward performance: it starts on the portrait, makes one small excursion (a
+# glance, a tilt, a passing smile) and comes back to the portrait, so one clip can follow another
+# there. A mood is an excursion from the same face, not a different still. Nothing plays backwards.
+PERFORMANCE_FRAMES = 120  # 4.8 s: a free performance, then a bridge back to the portrait
+PERFORMANCE_FREE_FRAMES = 73  # the performance itself, filmed with no end frame so it moves freely
+# A clip to rest on is longer, 7.7 s, so rest takes longer to come round again. It is still one free
+# pass and one bridge, the free pass a longer one: a bridge after passes chained together does not
+# come home.
+REST_FRAMES = 192
+REST_PASS_LATENTS = 14  # the free pass in the video model's latent frames: 105 frames, 4.2 s
+LANDING_FRAMES = 10  # the last frames of every clip, idle or gesture, ease onto the exact portrait
+# Naming a zoom, even to forbid one, makes the video model zoom: say only what the camera does.
+_CAMERA = " Static camera, same framing and lighting throughout."
+
+# Takes of one clip, judged by `clip_quality`. Motion and distance are in units of the portrait's
+# own contrast; the clips of a hand-made pack come home to about 0.08 and move at 0.012-0.022, and
+# an idle filmed here comes home to about 0.06 once it is on the portrait's tones.
+MAX_TAKES = 3
+REST_TAKES = 5  # about half of the longer takes stay quiet and come home
+HOME_RESIDUAL_OK = 0.15  # how far from the portrait an idle may be when its landing starts
+# A gesture is still settling then (0.25-0.35 lands well); one whose hands are still up is at 0.7.
+GESTURE_RESIDUAL_OK = 0.45
+MIN_MOTION = 0.008  # below this the clip is a held photograph
+# How far from the portrait a clip to rest on may go. Past this it is a move a viewer would know
+# again. The rest clips of hand-made packs reach 0.22-0.25 in five seconds.
+REST_REACH_OK = 0.30
+# The video model sometimes pushes its camera in, 6-7%, and pulls back as the clip comes home. The
+# clips of hand-made packs zoom under 3%, a lean towards the camera included, and takes filmed
+# here are either under 1.5% or pushed in. A clip to rest on is held closer than an accent.
+ZOOM_OK = 0.045
+REST_ZOOM_OK = 0.02
+
+
+# What an avatar rests on: quiet presence with no move a viewer would know again. The video model
+# performs whatever a direction names, so this one names only small things. Every rest clip is
+# filmed from it; they differ by their seed, which decides the motion far more than the words do.
+# It names no expression: the face keeps the portrait's own. A smile named here is performed, over
+# and over, through the whole of an avatar's rest, and strained on a portrait that already smiles.
+_REST = (
+    "A calm, attentive person listens quietly, eyes on the camera. "
+    "Subtle natural micro-movements: quiet breathing, a quick blink, the slightest sway."
+)
+DIRECTION_MAX = 600  # characters of a direction somebody writes for a clip
+
+
+def _idle(
+    cid: str, title: str, mood: str, direction: str, aliases: list[str], *, rest: bool = False
+) -> dict[str, Any]:
+    return {
+        "id": cid,
+        "title": title,
+        "category": "idle",
+        "mood": mood,
+        "tier": "core",
+        "one_shot": False,
+        # An avatar rests on its base idles, a few quiet ones in shuffled order. Every other idle is
+        # an accent, a move a viewer would know again: it visits now and then, and a mood's own
+        # plays as the mood arrives.
+        "is_base_idle": rest,
+        "decoupled": True,
+        "aliases": aliases,
+        "prompt": direction + _CAMERA,
+    }
+
+
+STANDARD_MOTION_CATALOG: list[dict[str, Any]] = [
+    _idle("idle-warm", "Warm Presence", "warm", _REST, ["idle_warm", "warm", "warm_presence_a"], rest=True),
+    _idle("idle-warm-b", "Easy Presence", "warm", _REST, ["idle_warm_b", "warm_presence_b"], rest=True),
+    _idle("idle-warm-c", "Calm Presence", "warm", _REST, ["idle_warm_c", "warm_presence_c"], rest=True),
+    _idle("idle-warm-d", "Settled Presence", "warm", _REST, ["idle_warm_d", "warm_presence_d"], rest=True),
+    _idle(
+        "idle-breath",
+        "Deep Breath",
+        "warm",
+        "The person looks into the camera with soft, attentive eyes. "
+        "Slow natural breathing lifts the chest and shoulders, the head shifts a little, and they blink once.",
+        ["idle_breath", "idle_breathe", "idle-breathe"],
+    ),
+    _idle(
+        "idle-shrug",
+        "Easy Shrug",
+        "warm",
+        "The person looks at the camera with attentive eyes, glances briefly a little to one side and "
+        "back, breathes gently at the shoulders, and blinks once.",
+        ["idle_shrug"],
+    ),
+    _idle(
+        "idle-fidget",
+        "Natural Shift",
+        "warm",
+        "The person shifts their weight slightly, eyes glancing briefly to the side and back to the camera, "
+        "then blinks.",
+        ["idle_fidget", "fidget", "fidget_shift"],
+    ),
+    _idle(
+        "idle-curious",
+        "Curious Idle",
+        "curious",
+        "The person tilts their head slightly with interest, eyebrows lifting a little, eyes bright and on "
+        "the camera as if listening closely, blinks, then straightens up again.",
+        ["idle_curious", "curious", "curious_a"],
+    ),
+    _idle(
+        "idle-think",
+        "Thoughtful Idle",
+        "think",
+        "The person glances up and to the side for a moment as if recalling an idea, brow slightly knit, "
+        "lips pressed lightly together, then blinks slowly and looks back at the camera.",
+        ["idle_think", "think", "think_a", "ponder"],
+    ),
+    _idle(
+        "idle-smug",
+        "Playful Idle",
+        "smug",
+        "The person gives a quick playful closed-mouth grin and a small amused shake of the head, then looks "
+        "back at the camera and blinks.",
+        ["idle_smug", "smug", "smug_a"],
+    ),
+    _idle(
+        "idle-smile",
+        "Smiling Idle",
+        "smile",
+        "The person smiles warmly for a moment, a gentle closed-mouth smile with soft eye crinkles, then the "
+        "smile fades, they relax and blink.",
+        ["idle_smile", "happy_idle"],
+    ),
+    _idle(
+        "idle-amped",
+        "Excited Idle",
+        "amped",
+        "The person's face lights up with a bright delighted smile, eyebrows lifting, with a small eager "
+        "shift forward, then they settle back and blink.",
+        ["idle_amped", "amped", "excited"],
+    ),
+    {
+        "id": "smile",
+        "title": "Warm Smile",
+        "category": "emotion",
+        "mood": "warm",
+        "tier": "core",
+        "one_shot": True,
+        "is_base_idle": False,
+        "decoupled": False,
+        "prompt_key": "std_smile",
+        "aliases": ["happy"],
+        "prompt": "A genuine warm smile slowly blooming with relaxed eyes.",
+    },
+    {
+        "id": "laugh",
+        "title": "Natural Laugh",
+        "category": "emotion",
+        "mood": "warm",
+        "tier": "core",
+        "one_shot": True,
+        "is_base_idle": False,
+        "decoupled": True,
+        "prompt_key": "std_laugh",
+        "aliases": ["chuckle", "giggle", "laughs"],
+        "prompt": "A light natural joyful laugh with gentle shoulder movement.",
+    },
+    {
+        "id": "nod",
+        "title": "Listening Nod",
+        "category": "gesture",
+        "mood": "warm",
+        "tier": "core",
+        "one_shot": True,
+        "is_base_idle": False,
+        "decoupled": True,
+        "prompt_key": "std_nod",
+        "aliases": ["nod_a", "nod-a", "yes", "agree", "confirm", "nods"],
+        "prompt": "A natural friendly nod of agreement while keeping relaxed eye contact.",
+    },
+    {
+        "id": "head-shake",
+        "title": "Gentle Head Shake",
+        "category": "gesture",
+        "mood": "warm",
+        "tier": "core",
+        "one_shot": True,
+        "is_base_idle": False,
+        "decoupled": True,
+        "prompt_key": "std_head_shake",
+        "aliases": ["head_shake", "no", "nope", "disagree", "headshake"],
+        "prompt": "A gentle natural side-to-side head shake.",
+    },
+    {
+        "id": "wave",
+        "title": "Friendly Wave",
+        "category": "gesture",
+        "mood": "warm",
+        "tier": "core",
+        "one_shot": True,
+        "is_base_idle": False,
+        "decoupled": True,
+        "prompt_key": "std_wave",
+        "aliases": ["hi", "hello", "greet", "waves"],
+        "prompt": "Give a natural friendly wave to the camera.",
+    },
+    {
+        "id": "thumbs-up",
+        "title": "Thumbs Up",
+        "category": "gesture",
+        "mood": "warm",
+        "tier": "core",
+        "one_shot": True,
+        "is_base_idle": False,
+        "decoupled": True,
+        "prompt_key": "std_thumbs_up",
+        "aliases": ["thumbs_up", "thumbsup", "approve"],
+        "prompt": "Give a casual enthusiastic thumbs-up with a warm smile.",
+    },
+    {
+        "id": "peace",
+        "title": "Peace Sign",
+        "category": "gesture",
+        "mood": "warm",
+        "tier": "extended",
+        "one_shot": True,
+        "is_base_idle": False,
+        "decoupled": True,
+        "prompt_key": "std_peace",
+        "aliases": ["peace-sign", "peace_sign", "v-sign"],
+        "prompt": "Hold up a playful peace sign with a natural smile.",
+    },
+    {
+        "id": "shrug",
+        "title": "Casual Shrug",
+        "category": "gesture",
+        "mood": "warm",
+        "tier": "extended",
+        "one_shot": True,
+        "is_base_idle": False,
+        "decoupled": True,
+        "prompt_key": "std_shrug",
+        "aliases": ["shrugs", "dunno"],
+        "prompt": "Give a casual natural shrug with relaxed shoulders and an expressive glance.",
+    },
+    {
+        "id": "wink",
+        "title": "Playful Wink",
+        "category": "gesture",
+        "mood": "warm",
+        "tier": "extended",
+        "one_shot": True,
+        "is_base_idle": False,
+        "decoupled": False,
+        "prompt_key": "std_wink",
+        "aliases": ["playful-wink", "winks"],
+        "prompt": "Give a playful quick wink with a slight natural smile.",
+    },
+    {
+        "id": "eye-roll",
+        "title": "Amused Eye Roll",
+        "category": "gesture",
+        "mood": "warm",
+        "tier": "extended",
+        "one_shot": True,
+        "is_base_idle": False,
+        "decoupled": False,
+        "prompt_key": "std_eye_roll",
+        "aliases": ["eye_roll", "eyeroll", "oh-you"],
+        "prompt": "Give a lighthearted amused eye roll with a subtle smirk.",
+    },
+]
+
+RETURN_HOME_PROMPT_KEY = "std_return_home"
+RETURN_HOME_PROMPT_TEXT = (
+    "The person naturally relaxes and settles back into their calm resting pose looking at the camera."
+)
+
+ASPECT_RATIO_SIZES: dict[str, tuple[int, int]] = {
+    "16:9": (832, 480),
+    "9:16": (480, 832),
+    "1:1": (512, 512),
+}
+
+_CATALOG_BY_ID: dict[str, dict[str, Any]] = {s["id"]: s for s in STANDARD_MOTION_CATALOG}
+_ALIAS_MAP: dict[str, str] = {}
+for _spec in STANDARD_MOTION_CATALOG:
+    _ALIAS_MAP[_spec["id"]] = _spec["id"]
+    for _al in _spec.get("aliases") or []:
+        _ALIAS_MAP[re.sub(r"[^a-z0-9]+", "-", _al.lower()).strip("-")] = _spec["id"]
+
+
+def canon_motion_id(raw: str) -> str:
+    clean = re.sub(r"[^a-z0-9]+", "-", str(raw or "").strip().lower()).strip("-")
+    return _ALIAS_MAP.get(clean, clean)
+
+
+def find_standard_motion(raw: str) -> dict[str, Any] | None:
+    return _CATALOG_BY_ID.get(canon_motion_id(raw))
+
+
+def default_direction(clip_id: str) -> str:
+    """What a standard clip is filmed from when nobody directs it, as a person would write it: the
+    line that holds an idle's camera still is the studio's to add. Empty for a move of the user's own."""
+    return str((find_standard_motion(clip_id) or {}).get("prompt") or "").removesuffix(_CAMERA)
+
+
+def directed(spec: dict[str, Any], direction: Any) -> dict[str, Any]:
+    """A clip's spec, filmed from somebody's own direction. With nothing written, or the standard
+    words, a standard clip stays the standard one."""
+    text = " ".join(str(direction or "").split())[:DIRECTION_MAX]
+    if not text or text == default_direction(spec["id"]):
+        return spec
+    rest = {key: value for key, value in spec.items() if key != "prompt_key"}  # a key is the standard words
+    return {**rest, "prompt": text + (_CAMERA if spec.get("category") == "idle" else ""), "direction": text}
+
+
+def _http_json(
+    url: str,
+    payload: dict[str, Any] | None = None,
+    *,
+    timeout: float = 120.0,
+    headers: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    hdrs = {"Accept": "application/json"}
+    if data is not None:
+        hdrs["Content-Type"] = "application/json"
+    if headers:
+        hdrs.update(headers)
+    req = urllib.request.Request(
+        url, data=data, headers=hdrs, method="POST" if data is not None else "GET"
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        body = ""
+        try:
+            body = exc.read().decode("utf-8", errors="replace")
+        except Exception:
+            pass
+        try:
+            parsed = json.loads(body)
+            msg = parsed.get("error") or parsed.get("message") or body
+        except Exception:
+            msg = body or str(exc)
+        raise RuntimeError(f"HTTP {exc.code} from {url}: {msg}") from exc
+
+
+def _engine_visible_avatar_path(host_path: Path, host_packs_root: Path | None = None) -> str:
+    eng_dir = os.environ.get("SPARKLIVE_ENGINE_AVATARS_DIR", "").strip()
+    if not eng_dir or host_packs_root is None:
+        return str(host_path)
+    try:
+        rel = host_path.resolve().relative_to(host_packs_root.resolve())
+        return str(Path(eng_dir) / rel)
+    except Exception:
+        return str(host_path)
+
+
+def _decode_data_uri_or_b64(value: str) -> bytes | None:
+    s = str(value or "").strip()
+    if not s:
+        return None
+    if s.startswith("data:") and "," in s:
+        s = s.split(",", 1)[1]
+    elif len(s) < 256 and Path(s).is_file():
+        return Path(s).read_bytes()
+    try:
+        return base64.b64decode(s)
+    except Exception:
+        return None
+
+
+def _encode_data_uri(raw: bytes, mime: str = "image/png") -> str:
+    return f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}"
+
+
+def _read_image_data_uri(path_or_data: str) -> str:
+    s = str(path_or_data or "").strip()
+    if s.startswith("data:"):
+        return s
+    p = Path(s)
+    if p.is_file():
+        ext = p.suffix.lower()
+        mime = "image/jpeg" if ext in (".jpg", ".jpeg") else "image/png"
+        return _encode_data_uri(p.read_bytes(), mime)
+    return s
+
+
+def ensure_ltx_prompt(
+    glitter_url: str,
+    prompt_text_or_key: str,
+    *,
+    prompt_key_hint: str = "",
+) -> str | None:
+    """Resolve or hot-encode a prompt for Glitter's resident LTX-2.5.
+
+    Returns a prompt key that exists in Glitter's `prompts_` map, or `None` when the engine
+    has no text encoder for a free-text prompt.
+    """
+    base = glitter_url.rstrip("/")
+    try:
+        listing = _http_json(f"{base}/v1/live/ltx_prompts", timeout=10.0)
+    except Exception:
+        return prompt_key_hint or None
+    loaded = set(listing.get("prompts") or [])
+    if prompt_key_hint and prompt_key_hint in loaded:
+        return prompt_key_hint
+    raw = str(prompt_text_or_key or "").strip()
+    if raw and raw in loaded:
+        return raw
+    if not raw:
+        return str(listing.get("active_prompt") or "") or None
+
+    # Anything else the engine's own text encoder turns into a prompt, keyed by its text.
+    try:
+        return str(_http_json(f"{base}/v1/live/encode_prompt", {"prompt": raw}, timeout=60.0).get("name") or "") or None
+    except Exception:
+        return None
+
+
+def _peak_zoom(gray: Any) -> float:
+    """The most a clip's picture grows or shrinks against its first frame, as a fraction: for each
+    frame, the least-squares scale and shift that carry the first frame onto it."""
+    import numpy as np
+
+    n = gray.shape[1] // 2
+    small = gray[:, : 2 * n, : 2 * n].reshape(len(gray), n, 2, n, 2).mean(axis=(2, 4))
+    for axis in (1, 2):  # a blur wider than the motion, so one linear step finds it
+        pad = np.pad(small, [(0, 0) if a != axis else (2, 2) for a in range(3)], mode="edge")
+        small = sum(
+            w * np.take(pad, range(k, k + n), axis=axis) for k, w in enumerate((1 / 16, 4 / 16, 6 / 16, 4 / 16, 1 / 16))
+        )
+    first = small[0]
+    gy, gx = np.gradient(first)
+    yy, xx = np.mgrid[0:n, 0:n] - (n - 1) / 2
+    inner = (slice(5, n - 5), slice(5, n - 5))
+    basis = np.stack([(gx * xx + gy * yy)[inner].ravel(), gx[inner].ravel(), gy[inner].ravel()], axis=1)
+    change = (small - first)[(slice(None), *inner)].reshape(len(small), -1).T
+    return float(np.abs(np.linalg.lstsq(basis, change, rcond=None)[0][0]).max())
+
+
+def clip_quality(mp4_path: Path) -> dict[str, Any] | None:
+    """How a filmed clip moves, how far its camera zooms, and how nearly it is back on its first
+    frame when its landing starts. None when the file cannot be read: a clip that cannot be judged
+    is kept."""
+    try:
+        import av
+        import numpy as np
+
+        with av.open(str(mp4_path)) as container:
+            gray = np.stack(
+                [
+                    frame.reformat(width=160, height=160, format="gray").to_ndarray().astype(np.float32)
+                    for frame in container.decode(video=0)
+                ]
+            )
+    except Exception:
+        return None
+    if len(gray) < 2:
+        return None
+    contrast = float(gray[0].std()) or 1.0
+    from_home = np.abs(gray - gray[0]).mean(axis=(1, 2)) / contrast
+    return {
+        "frames": len(gray),
+        "motion": float(np.abs(gray[1:] - gray[:-1]).mean() / contrast),
+        "reach": float(from_home.max()),
+        "zoom": _peak_zoom(gray),
+        "residual": float(from_home[max(0, len(gray) - 1 - LANDING_FRAMES)]),
+    }
+
+
+def clip_is_natural(quality: dict[str, Any] | None, *, one_shot: bool = False, rest: bool = False) -> bool:
+    """Whether a take comes home; for an idle, whether it moves at all (a gesture may be slight)
+    and holds its framing; and for a clip to rest on, whether it stays near the portrait."""
+    if quality is None:
+        return True
+    if one_shot:
+        return quality["residual"] <= GESTURE_RESIDUAL_OK
+    return (
+        quality["residual"] <= HOME_RESIDUAL_OK
+        and quality["motion"] >= MIN_MOTION
+        and quality["zoom"] <= (REST_ZOOM_OK if rest else ZOOM_OK)
+        and not (rest and quality["reach"] > REST_REACH_OK)
+    )
+
+
+_FILMING = threading.Lock()
+
+
+@dataclass
+class MotionForgeManager:
+    """Coordinates automatic missing-motion backfill and on-demand Avatar Studio clip forging."""
+
+    engine_url: str
+    packs_root: Path
+    banks_dir: Path
+    is_live_active: Callable[[], bool] | None = None
+    standby_poll_s: float = 0.5
+    auto_forge_enabled: bool = field(
+        default_factory=lambda: os.environ.get("SPARKLIVE_AUTO_FORGE_MOTIONS", "0").strip().lower()
+        in ("1", "true", "yes", "on")
+    )
+    auto_forge_tier: str = field(
+        default_factory=lambda: os.environ.get("SPARKLIVE_AUTO_FORGE_TIER", "core").strip().lower()
+        or "core"
+    )
+    _tasks: dict[str, asyncio.Task[Any]] = field(default_factory=dict, init=False, repr=False)
+    _clip_state: dict[str, dict[str, str]] = field(default_factory=dict, init=False, repr=False)
+    # One clip is filmed at a time on this box, whichever manager asks: they write the same banks.
+    _filming: threading.Lock = field(default_factory=lambda: _FILMING, init=False, repr=False)
+    _filmed: dict[tuple[str, str], tuple[float, dict[str, Any]]] = field(default_factory=dict, init=False, repr=False)
+    _clip_meta: dict[str, dict[str, dict[str, Any]]] = field(default_factory=dict, init=False, repr=False)
+    # Clips deleted here. The engine has no way to forget a clip it kept as filmed: it plays one
+    # until the avatar next comes on stage, and the studio stops listing it at once.
+    _deleted: dict[str, set[str]] = field(default_factory=dict, init=False, repr=False)
+
+    def _base(self) -> str:
+        return self.engine_url.rstrip("/")
+
+    def _pack_dir(self, slug: str) -> Path:
+        return (self.packs_root / f"{slug}-avatar").resolve()
+
+    def _clips_dir(self, slug: str) -> Path:
+        return self._pack_dir(slug) / "clips"
+
+    def _update_pack_manifest_clip(self, slug: str, clip_id: str, spec: dict[str, Any] | None) -> None:
+        """Write a clip into the avatar folder's own list of clips, or with no spec take it out."""
+        man_path = self._pack_dir(slug) / "manifest.json"
+        try:
+            meta = json.loads(man_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        cid = canon_motion_id(clip_id)
+        listed = meta.get("clips") if isinstance(meta.get("clips"), list) else []
+        clips = [c for c in listed if canon_motion_id(str(c.get("id") or "")) != cid]
+        if spec is None and len(clips) == len(listed):
+            return
+        if spec is not None:
+            clips.append(
+                {
+                    "id": cid,
+                    "title": str(spec.get("title") or cid),
+                    "category": str(spec.get("category") or "gesture"),
+                    "mood": str(spec.get("mood") or "warm"),
+                    "one_shot": bool(spec.get("one_shot", spec.get("category") != "idle")),
+                    "is_base_idle": bool(spec.get("is_base_idle", cid == "idle-warm")),
+                    "video": f"clips/{cid}.mp4",
+                    "bookended": True,
+                    "prompt": str(spec.get("prompt") or ""),
+                    **({"direction": str(spec["direction"])} if spec.get("direction") else {}),
+                    "updated_at": datetime.now(timezone.utc).isoformat(),
+                }
+            )
+            if meta.get("pack_tier") == "minimal":
+                meta["pack_tier"] = "core"
+        meta["clips"] = clips
+        man_path.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+
+    def _directions(self, slug: str) -> dict[str, str]:
+        """The words somebody wrote for a clip of this avatar, as it was last filmed. A move of the
+        user's own has no others; a standard clip is listed only when it was directed."""
+        try:
+            clips = json.loads((self._pack_dir(slug) / "manifest.json").read_text(encoding="utf-8")).get("clips")
+        except (OSError, ValueError, AttributeError):
+            return {}
+        written: dict[str, str] = {}
+        for clip in clips if isinstance(clips, list) else []:
+            if not isinstance(clip, dict):
+                continue
+            cid = canon_motion_id(str(clip.get("id") or ""))
+            own = clip.get("direction") or ("" if cid in _CATALOG_BY_ID else clip.get("prompt"))
+            if cid and own:
+                written[cid] = str(own).removesuffix(_CAMERA)
+        return written
+
+    def _clip_files(self, slug: str, cid: str) -> list[Path]:
+        """Where a clip of an avatar the studio made is kept besides the bank: its film, the engine's
+        copy when it stayed as filmed, and the copy a starter avatar arrived with, which would be
+        adopted again. A hand-made pack's files are not the studio's: for one, nothing."""
+        if not studio_made(self._pack_dir(slug), self.banks_dir, slug):
+            return []
+        engine_kept = filmed_clips_dir(slug)
+        kept = [
+            self._clips_dir(slug) / f"{cid}.mp4",
+            self._pack_dir(slug) / "dynamic_pack" / "gestures" / f"{cid}.glitclip",
+            *([engine_kept / "gestures" / f"{cid}.glitclip"] if engine_kept else []),
+        ]
+        return [path for path in kept if path.is_file()]
+
+    def making(self, slug: str) -> bool:
+        """Whether a clip of this avatar is being made, or waits its turn."""
+        task = self._tasks.get(slug)
+        return (task is not None and not task.done()) or any(
+            state in ("generating", "queued") for state in (self._clip_state.get(slug) or {}).values()
+        )
+
+    def remove_avatar(self, slug: str) -> bool:
+        """Delete an avatar's files and what is remembered of it, so one built again under the name
+        starts clean. False while a clip is being filmed: a filming would write its bank back."""
+        if not self._filming.acquire(blocking=False):
+            return False
+        try:
+            remove_avatar(self.packs_root, self.banks_dir, slug)
+            for remembered in (self._tasks, self._clip_state, self._clip_meta, self._deleted):
+                remembered.pop(slug, None)
+            for key in [key for key in self._filmed if key[0] == slug]:
+                del self._filmed[key]
+        finally:
+            self._filming.release()
+        return True
+
+    def remove_clip(self, slug: str, clip_id: str) -> dict[str, Any]:
+        """Delete one clip of an avatar: out of its bank, its folder and the engine's own store. A
+        standard clip can be made again; a move of the user's own is gone. `status` is the answer's."""
+        cid = canon_motion_id(clip_id)
+        spec = _CATALOG_BY_ID.get(cid) or {}
+        title = str(spec.get("title") or cid.replace("-", " ").title())
+        if spec.get("is_base_idle"):
+            return {"ok": False, "status": 409, "error": f"{title} is a clip the avatar rests on, so it stays."}
+        if not self._filming.acquire(blocking=False):  # a filming writes the same bank
+            return {"ok": False, "status": 409, "error": "A clip is being made. Delete this one when it is done."}
+        try:
+            files = self._clip_files(slug, cid)
+            if not (files or cid in bank_clip_ids(self.banks_dir, slug)):
+                return {"ok": False, "status": 404, "error": f"{title} is not a clip the studio can delete."}
+            for path in files:
+                path.unlink(missing_ok=True)
+            in_bank = remove_bank_clip(self.banks_dir, slug, cid)
+            self._update_pack_manifest_clip(slug, cid, None)
+            self._deleted.setdefault(slug, set()).add(cid)
+            for remembered in (self._clip_state, self._clip_meta):
+                remembered.get(slug, {}).pop(cid, None)
+        finally:
+            self._filming.release()
+        self._show_new_bank(slug, [{"compiled": in_bank}])
+        return {"ok": True, "status": 200, "deleted": cid}
+
+    def inspect_entity_motions(self, slug: str) -> dict[str, Any]:
+        """Return unified Ready / Generating / Missing inventory across Glitter + local Studio clips."""
+        glitter_inv: dict[str, Any] = {}
+        health: dict[str, Any] = {}
+        try:
+            health = _http_json(f"{self._base()}/health", timeout=6.0)
+        except Exception:
+            health = {}
+        try:
+            glitter_inv = _http_json(f"{self._base()}/v1/live/motion_clips", timeout=8.0)
+        except Exception:
+            glitter_inv = {}
+        # The engine lists the clips of whoever is on its stage: they count only when that is this avatar.
+        if glitter_inv.get("entity") != slug:
+            glitter_inv = {}
+
+        caps = health.get("capabilities") or {}
+        has_ltx_forge = bool(caps.get("motion_forge") or caps.get("ltx_video"))
+        has_wan = bool(caps.get("video_gen")) and not has_ltx_forge
+
+        deleted = self._deleted.get(slug) or set()
+        ready_glitter: dict[str, dict[str, Any]] = {}
+        for item in glitter_inv.get("standard") or []:
+            cid = canon_motion_id(str(item.get("id") or ""))
+            if item.get("status") == "ready" and cid not in deleted:
+                ready_glitter[cid] = item
+        dyn_by_id: dict[str, dict[str, Any]] = {}
+        for c in (glitter_inv.get("dynamic") or {}).get("clips") or []:
+            cid = canon_motion_id(str(c.get("id") or ""))
+            if cid and cid not in deleted:
+                dyn_by_id[cid] = c
+        in_bank = bank_clip_ids(self.banks_dir, slug)
+        written = self._directions(slug)
+        # a clip the studio can delete: one it holds, other than the clips the avatar rests on
+        removable = lambda cid, rest=False: not rest and (cid in in_bank or bool(self._clip_files(slug, cid)))
+
+        clips_dir = self._clips_dir(slug)
+        live_states = dict(self._clip_state.get(slug) or {})  # a copy: a stream may add a clip while this is read
+        live_meta = self._clip_meta.get(slug) or {}
+
+        standard_out: list[dict[str, Any]] = []
+        missing_all: list[str] = []
+        missing_core: list[str] = []
+        seen_std: set[str] = set()
+
+        for spec in STANDARD_MOTION_CATALOG:
+            cid = spec["id"]
+            seen_std.add(cid)
+            mp4_file = clips_dir / f"{cid}.mp4"
+            has_mp4 = mp4_file.is_file() and mp4_file.stat().st_size > 1024
+            g_item = ready_glitter.get(cid)
+            d_item = dyn_by_id.get(cid)
+            cur_state = live_states.get(cid)
+            if cur_state in ("generating", "queued"):
+                status = cur_state
+            elif g_item or d_item or has_mp4:
+                status = "ready"
+            else:
+                status = "missing"
+                missing_all.append(cid)
+                if spec.get("tier") == "core":
+                    missing_core.append(cid)
+
+            source = "none"
+            if d_item:
+                source = "dynamic_pack"
+            elif g_item:
+                source = str(g_item.get("source") or "wander_bank")
+            elif has_mp4:
+                source = "studio_clip"
+
+            extra = live_meta.get(cid) or {}
+            standard_out.append(
+                {
+                    "id": cid,
+                    "title": spec["title"],
+                    "category": spec["category"],
+                    "mood": spec["mood"],
+                    "tier": spec["tier"],
+                    "one_shot": spec["one_shot"],
+                    "decoupled": spec["decoupled"],
+                    "prompt": spec["prompt"],
+                    "prompt_key": spec.get("prompt_key", ""),
+                    # what it is filmed from if made again: somebody's own words, or the standard ones
+                    "direction": written.get(cid) or default_direction(cid),
+                    "default_direction": default_direction(cid),
+                    "status": status,
+                    "source": source,
+                    "removable": status == "ready" and removable(cid, bool(spec.get("is_base_idle"))),
+                    "preview_url": f"/v1/studio/clip/{slug}/{cid}.mp4" if has_mp4 else None,
+                    "duration_s": (d_item or {}).get("duration_s") or extra.get("duration_s"),
+                    "bookend_psnr_db": extra.get("bookend_psnr_db"),
+                }
+            )
+
+        # Include any user/entity-authored custom clips not in the standard catalog
+        custom_out: list[dict[str, Any]] = []
+        custom_ids: set[str] = set()
+        for cid, d_item in dyn_by_id.items():
+            if cid not in seen_std:
+                custom_ids.add(cid)
+        for cid, state in live_states.items():  # a new move shows while it is being made
+            if cid not in seen_std and state in ("generating", "queued"):
+                custom_ids.add(cid)
+        if clips_dir.is_dir():
+            for mp4 in sorted(clips_dir.glob("*.mp4")):
+                cid = canon_motion_id(mp4.stem)
+                if cid and cid not in seen_std:
+                    custom_ids.add(cid)
+        for cid in sorted(custom_ids):
+            d_item = dyn_by_id.get(cid)
+            mp4_file = clips_dir / f"{cid}.mp4"
+            has_mp4 = mp4_file.is_file()
+            custom_out.append(
+                {
+                    "id": cid,
+                    "title": cid.replace("-", " ").title(),
+                    "category": str((d_item or {}).get("category") or "gesture"),
+                    "mood": str((d_item or {}).get("mood") or "warm"),
+                    "one_shot": bool((d_item or {}).get("one_shot", True)),
+                    "prompt": str((d_item or {}).get("prompt") or ""),
+                    "direction": written.get(cid, ""),
+                    "default_direction": "",
+                    "status": live_states.get(cid) or "ready",
+                    "source": "dynamic_pack" if d_item else "studio_clip",
+                    "removable": (live_states.get(cid) or "ready") == "ready" and removable(cid),
+                    "preview_url": f"/v1/studio/clip/{slug}/{cid}.mp4" if has_mp4 else None,
+                    "duration_s": (d_item or {}).get("duration_s"),
+                }
+            )
+
+        task = self._tasks.get(slug)
+        return {
+            "ok": True,
+            "entity": slug,
+            "engine": "ltx25" if has_ltx_forge else ("wan_motion" if has_wan else "none"),
+            "motion_forge": has_ltx_forge,
+            "video_gen": bool(caps.get("video_gen")),
+            "auto_forge_enabled": self.auto_forge_enabled,
+            "auto_forging": bool(task is not None and not task.done()),
+            "live_active": bool(self.is_live_active()) if self.is_live_active else False,
+            "standard": standard_out,
+            "custom": custom_out,
+            "missing_ids": missing_all,
+            "missing_core_ids": missing_core,
+        }
+
+    def forge_single_motion_sync(self, slug: str, spec: dict[str, Any], **how: Any) -> dict[str, Any]:
+        """Film one clip, one at a time. The engine films one at a time anyway, and two filmings of a
+        clip (a page that gave up on a stream and asked again) would write the same files and the
+        same bank. A request that waited while its clip was filmed takes that filming."""
+        asked, key = time.monotonic(), (slug, canon_motion_id(str(spec.get("id") or "")))
+        with self._filming:
+            filmed = self._filmed.get(key)
+            if filmed and filmed[0] >= asked:
+                return filmed[1]
+            res = self._film(slug, spec, **how)
+            self._filmed[key] = (time.monotonic(), res)
+            if res.get("ok"):
+                self._deleted.get(slug, set()).discard(key[1])  # made again: listed again
+            return res
+
+    def _film(
+        self,
+        slug: str,
+        spec: dict[str, Any],
+        *,
+        seed: int = 0,
+        engine: str = "auto",
+        enqueue: bool = False,
+        wan_pack_path: str = "",
+        on_take: Callable[[int, int, str], None] | None = None,
+    ) -> dict[str, Any]:
+        """Synchronously forge one idle/emotion/gesture clip via resident LTX-2.5 (or Wan fallback).
+        `on_take` hears of each take as it starts: its number, how many there may be, and what the
+        take before it never did."""
+        cid = canon_motion_id(str(spec.get("id") or ""))
+        if not cid:
+            raise ValueError("motion clip id is required")
+        category = str(spec.get("category") or "gesture")
+        mood = str(spec.get("mood") or "warm")
+        one_shot = bool(spec.get("one_shot", category != "idle"))
+        decoupled = bool(spec.get("decoupled", category == "gesture"))
+        prompt_text = str(spec.get("prompt") or "")
+        prompt_key_hint = str(spec.get("prompt_key") or "")
+        eff_seed = int(seed) if int(seed or 0) > 0 else random.SystemRandom().randint(1, 2_147_483_646)
+
+        clips_dir = self._clips_dir(slug)
+        clips_dir.mkdir(parents=True, exist_ok=True)
+        out_mp4 = clips_dir / f"{cid}.mp4"
+        home_png = self._pack_dir(slug) / "identity" / "home.png"
+
+        health = _http_json(f"{self._base()}/health", timeout=8.0)
+        caps = health.get("capabilities") or {}
+        use_ltx = (engine == "ltx25") or (engine == "auto" and bool(caps.get("motion_forge") or caps.get("ltx_video")))
+
+        if use_ltx:
+            resolved_key = ensure_ltx_prompt(self._base(), prompt_text, prompt_key_hint=prompt_key_hint)
+            rest = not one_shot and bool(spec.get("is_base_idle"))  # a clip the avatar rests on
+            payload: dict[str, Any] = {
+                "id": cid,
+                "gesture": cid,
+                "category": category,
+                "mood": mood,
+                "one_shot": one_shot,
+                "decoupled_return": decoupled,
+                "bookend_home": True,
+                "tail_blend_frames": LANDING_FRAMES,
+                # The video model's renders differ in exposure; every frame is brought onto the
+                # portrait's tones, so the light does not change inside a clip or between clips.
+                "match_portrait_tone": True,
+                **(
+                    {}
+                    if one_shot
+                    else {
+                        "bookend_settle": False,
+                        "frames": REST_FRAMES,
+                        "gesture_frames": 8 * (REST_PASS_LATENTS - 1) + 1,
+                        "pass_latents": REST_PASS_LATENTS,
+                    }
+                    if rest
+                    else {
+                        "bookend_settle": False,
+                        "frames": PERFORMANCE_FRAMES,
+                        "gesture_frames": PERFORMANCE_FREE_FRAMES,
+                    }
+                ),
+                "seed": eff_seed,
+                "entity": slug,  # whose clip it is: the engine may have another avatar on stage
+                "enqueue": enqueue,
+                "export_mp4_path": _engine_visible_avatar_path(out_mp4, self.packs_root),
+                # A bank the studio built takes the clip as latents; an engine from before clips
+                # were compiled, or a hand-made pack, keeps it as filmed. So does a gesture that shares a
+                # mood's name: in a bank its name would take the mood's.
+                **(
+                    {"bank_latents": True}
+                    if bank_takes_clips(self.banks_dir, slug) and not (one_shot and cid in IDLE_MOODS)
+                    else {}
+                ),
+            }
+            if resolved_key:
+                payload["prompt"] = resolved_key
+            elif prompt_key_hint:
+                payload["prompt"] = prompt_key_hint
+            if decoupled:
+                ret_key = ensure_ltx_prompt(
+                    self._base(), RETURN_HOME_PROMPT_TEXT, prompt_key_hint=RETURN_HOME_PROMPT_KEY
+                )
+                if ret_key:
+                    payload["return_prompt"] = ret_key
+            if home_png.is_file():
+                payload["image_path"] = _engine_visible_avatar_path(home_png, self.packs_root)
+            # If Glitter runs in a container with different filesystem view, request inline MP4 too
+            if os.environ.get("SPARKLIVE_ENGINE_AVATARS_DIR"):
+                payload["return_b64_mp4"] = True
+
+            def film(take_seed: int) -> tuple[dict[str, Any], dict[str, Any] | None]:
+                out_mp4.unlink(missing_ok=True)
+                res = _http_json(
+                    f"{self._base()}/v1/live/forge_gesture", {**payload, "seed": take_seed}, timeout=300.0
+                )
+                if not out_mp4.is_file() and res.get("b64_mp4"):
+                    out_mp4.write_bytes(base64.b64decode(res["b64_mp4"]))
+                return res, clip_quality(out_mp4)
+
+            # A clip that does not come home, an idle that does not move or whose camera zooms, or
+            # a clip to rest on that makes a move of its own, is filmed again from another seed. If
+            # none passes, a bank goes without the clip. An engine that keeps clips as filmed holds
+            # its last take whatever the studio does, so there the best one is filmed once more.
+            faults = {9.0: "moved", 8.0: "stayed quiet", 7.0: "held its framing"}
+            takes: list[tuple[float, int]] = []
+            most = REST_TAKES if rest else MAX_TAKES
+            for take in range(most):
+                if on_take:
+                    on_take(take + 1, most, faults.get(takes[-1][0], "came back to the portrait") if takes else "")
+                take_seed = eff_seed + take
+                res, quality = film(take_seed)
+                if clip_is_natural(quality, one_shot=one_shot, rest=rest):
+                    break
+                if quality["residual"] > (GESTURE_RESIDUAL_OK if one_shot else HOME_RESIDUAL_OK):
+                    takes.append((quality["residual"], take_seed))
+                elif quality["motion"] < MIN_MOTION:
+                    takes.append((9.0, take_seed))
+                else:
+                    takes.append((7.0 if quality["zoom"] > (REST_ZOOM_OK if rest else ZOOM_OK) else 8.0, take_seed))
+            else:
+                if res.get("latent_b64"):
+                    out_mp4.unlink(missing_ok=True)
+                    closest = min(takes)[0]
+                    raise RuntimeError(
+                        f"no take of '{spec.get('title') or cid}' "
+                        + faults.get(closest, f"came back to the portrait (closest {closest:.2f})")
+                    )
+                if min(takes)[1] != take_seed:
+                    res, quality = film(min(takes)[1])
+            if out_mp4.is_file():
+                self._update_pack_manifest_clip(slug, cid, spec)
+            compiled = bool(res.get("latent_b64"))
+            if compiled:
+                add_bank_clip(
+                    self.banks_dir,
+                    slug,
+                    {**spec, "id": cid, "one_shot": one_shot, "mood": mood},
+                    str(res.get("latent_dtype") or "BF16"),
+                    list(res["latent_shape"]),
+                    base64.b64decode(res["latent_b64"]),
+                )
+            meta = {
+                "ok": True,
+                "id": cid,
+                "title": str(spec.get("title") or cid),
+                "category": category,
+                "mood": mood,
+                "one_shot": one_shot,
+                "engine": "ltx25",
+                "duration_s": res.get("duration_s"),
+                "frames": res.get("total_frames"),
+                "bookend_psnr_db": res.get("bookend_psnr_db"),
+                "quality": quality,
+                "compiled": compiled,
+                "disk_path": res.get("disk_path", ""),
+                "mp4_path": str(out_mp4) if out_mp4.is_file() else str(res.get("mp4_path") or ""),
+                "url": f"/v1/studio/clip/{slug}/{cid}.mp4" if out_mp4.is_file() else None,
+                "bytes": out_mp4.stat().st_size if out_mp4.is_file() else int(res.get("mp4_bytes") or 0),
+            }
+            self._clip_meta.setdefault(slug, {})[cid] = meta
+            return meta
+
+        # Fallback: on-demand Wan2.2 motion Sparkle
+        if not home_png.is_file():
+            raise RuntimeError(f"home.png not found for '{slug}' and LTX-2.5 motion forge is not resident")
+        loaded_by_us = False
+        loaded_id = 0
+        if not caps.get("video_gen"):
+            pack = wan_pack_path or os.environ.get("SPARKLIVE_WAN_PACK", "")
+            if not pack:
+                raise RuntimeError("Neither resident LTX-2.5 nor wan_motion Sparkle is available.")
+            lres = _http_json(f"{self._base()}/v1/sparkles/load", {"pack_path": pack}, timeout=180.0)
+            loaded_by_us = True
+            loaded_id = int(lres.get("id", 0))
+        try:
+            eng_img = _engine_visible_avatar_path(home_png, self.packs_root)
+            eng_out = _engine_visible_avatar_path(out_mp4, self.packs_root)
+            res = _http_json(
+                f"{self._base()}/v1/videos/generations",
+                {
+                    "engine": "wan_motion",
+                    "image_path": eng_img,
+                    "first_frame_path": eng_img,
+                    "last_frame_path": eng_img,
+                    "output_path": eng_out,
+                    "prompt": prompt_text or f"Natural {cid.replace('-', ' ')} animation returning to rest pose.",
+                    "fps": 25,
+                    "duration_secs": 5,
+                    "size": 720,
+                    "seed": eff_seed,
+                },
+                timeout=600.0,
+            )
+            if not out_mp4.is_file() and res.get("b64_mp4"):
+                out_mp4.write_bytes(base64.b64decode(res["b64_mp4"]))
+            if out_mp4.is_file():
+                self._update_pack_manifest_clip(slug, cid, spec)
+            meta = {
+                "ok": out_mp4.is_file(),
+                "id": cid,
+                "title": str(spec.get("title") or cid),
+                "category": category,
+                "mood": mood,
+                "one_shot": one_shot,
+                "engine": "wan_motion",
+                "duration_s": 5.0,
+                "mp4_path": str(out_mp4) if out_mp4.is_file() else "",
+                "url": f"/v1/studio/clip/{slug}/{cid}.mp4" if out_mp4.is_file() else None,
+                "bytes": out_mp4.stat().st_size if out_mp4.is_file() else 0,
+            }
+            self._clip_meta.setdefault(slug, {})[cid] = meta
+            return meta
+        finally:
+            if loaded_by_us and loaded_id > 0:
+                try:
+                    _http_json(f"{self._base()}/v1/sparkles/unload", {"id": loaded_id}, timeout=30.0)
+                except Exception:
+                    pass
+
+    def _show_new_bank(self, slug: str, forged: list[dict[str, Any]]) -> None:
+        """Give the engine the avatar's bank again once a round of filming has put clips in it. Once
+        a round, not once a clip: taking a new bank restarts whatever the avatar is doing on stage."""
+        if any(clip.get("compiled") for clip in forged):
+            try:
+                register_avatar_live(self._base(), slug, self.banks_dir, switch_to=False)
+            except Exception:
+                pass  # the bank is on disk; the engine takes it the next time the avatar goes on stage
+
+    def _select_specs(
+        self,
+        slug: str,
+        *,
+        tier: str = "core",
+        clip_ids: list[str] | None = None,
+        custom_clips: list[dict[str, Any]] | None = None,
+        only_missing: bool = False,
+        force: bool = False,
+        directions: dict[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        inv = self.inspect_entity_motions(slug)
+        ready_set = {
+            item["id"] for item in (inv.get("standard") or []) + (inv.get("custom") or []) if item["status"] == "ready"
+        }
+        specs: list[dict[str, Any]] = []
+        if clip_ids:
+            for raw in clip_ids:
+                std = find_standard_motion(raw)
+                if std is not None:
+                    specs.append(dict(std))
+                else:
+                    cid = canon_motion_id(raw)
+                    if cid:
+                        specs.append(
+                            {
+                                "id": cid,
+                                "title": cid.replace("-", " ").title(),
+                                "category": "idle" if cid.startswith("idle-") else "gesture",
+                                "mood": "warm",
+                                "one_shot": not cid.startswith("idle-"),
+                                "decoupled": not cid.startswith("idle-"),
+                                "prompt": f"Give a natural {cid.replace('-', ' ')}.",
+                            }
+                        )
+        elif not custom_clips:
+            for std in STANDARD_MOTION_CATALOG:
+                if tier == "core" and std.get("tier") != "core":
+                    continue
+                specs.append(dict(std))
+        for cc in custom_clips or []:
+            cid = canon_motion_id(str(cc.get("id") or cc.get("name") or cc.get("title") or ""))
+            if not cid:
+                continue
+            cat = str(cc.get("category") or ("idle" if cid.startswith("idle-") else "gesture"))
+            specs.append(
+                {
+                    "id": cid,
+                    "title": str(cc.get("title") or cid.replace("-", " ").title()),
+                    "category": cat,
+                    "mood": str(cc.get("mood") or "warm"),
+                    "one_shot": bool(cc.get("one_shot", cat != "idle")),
+                    "decoupled": bool(cc.get("decoupled", cat == "gesture")),
+                    "prompt": str(cc.get("prompt") or f"Give a natural {cid.replace('-', ' ')}."),
+                }
+            )
+        if only_missing and not force:
+            specs = [s for s in specs if canon_motion_id(s["id"]) not in ready_set]
+        if directions:
+            asked = {canon_motion_id(str(cid)): text for cid, text in directions.items()}
+            written = {c["id"]: c["direction"] for c in inv["custom"]}  # a move of the user's own keeps its words
+            specs = [directed(s, asked[s["id"]] or written.get(s["id"])) if s["id"] in asked else s for s in specs]
+        return specs
+
+    def _is_standby_sync(self, *, require_zero_viewers: bool = True) -> bool:
+        if require_zero_viewers and self.is_live_active is not None:
+            try:
+                if self.is_live_active():
+                    return False
+            except Exception:
+                return False
+        try:
+            h = _http_json(f"{self._base()}/health", timeout=4.0)
+        except Exception:
+            return not (require_zero_viewers and self.is_live_active is not None and self.is_live_active())
+        if h.get("state") == "speaking":
+            return False
+        if require_zero_viewers:
+            if bool(h.get("video_active")):
+                return False
+            if int(h.get("webrtc_peers") or 0) > 0 or int(h.get("ws_viewers") or 0) > 0:
+                return False
+        return True
+
+    async def _wait_for_standby_gpu(self, *, require_zero_viewers: bool = True) -> None:
+        """Pause before forging whenever live speech or (for background jobs) any live viewer is active."""
+        loop = asyncio.get_running_loop()
+        poll_s = max(0.02, float(self.standby_poll_s or 0.5))
+        max_iters = None if require_zero_viewers else 120
+        iters = 0
+        while max_iters is None or iters < max_iters:
+            ready = await loop.run_in_executor(
+                None, lambda: self._is_standby_sync(require_zero_viewers=require_zero_viewers)
+            )
+            if ready:
+                return
+            iters += 1
+            await asyncio.sleep(poll_s)
+
+    async def ensure_standard_motions(
+        self,
+        slug: str,
+        *,
+        tier: str | None = None,
+        clip_ids: list[str] | None = None,
+        only_missing: bool = True,
+        background: bool = True,
+        force: bool = False,
+    ) -> dict[str, Any]:
+        """Automatically forge any missing standard idles & gestures for `slug`.
+
+        Background jobs (`background=True`) strictly wait for standby (zero active viewers and idle
+        speech) before every single clip so live interactive calls experience zero contention.
+        """
+        eff_tier = (tier or self.auto_forge_tier or "core").lower()
+        loop = asyncio.get_running_loop()
+        specs = await loop.run_in_executor(
+            None,
+            lambda: self._select_specs(slug, tier=eff_tier, clip_ids=clip_ids, only_missing=only_missing, force=force),
+        )
+        if not specs:
+            return {"ok": True, "entity": slug, "queued": [], "already_complete": True}
+
+        existing = self._tasks.get(slug)
+        if background and existing is not None and not existing.done():
+            return {
+                "ok": True,
+                "entity": slug,
+                "queued": [s["id"] for s in specs],
+                "already_running": True,
+            }
+
+        for s in specs:
+            self._clip_state.setdefault(slug, {})[s["id"]] = "queued"
+
+        async def _worker() -> dict[str, Any]:
+            forged: list[dict[str, Any]] = []
+            errors: list[dict[str, str]] = []
+            for spec in specs:
+                cid = spec["id"]
+                await self._wait_for_standby_gpu(require_zero_viewers=background)
+                self._clip_state.setdefault(slug, {})[cid] = "generating"
+                try:
+                    res = await loop.run_in_executor(
+                        None, lambda sp=spec: self.forge_single_motion_sync(slug, sp)
+                    )
+                    self._clip_state.setdefault(slug, {})[cid] = "ready"
+                    forged.append(res)
+                except Exception as exc:
+                    self._clip_state.setdefault(slug, {})[cid] = "missing"
+                    errors.append({"id": cid, "error": str(exc)})
+            await loop.run_in_executor(None, self._show_new_bank, slug, forged)
+            return {"ok": len(errors) == 0, "entity": slug, "forged": forged, "errors": errors}
+
+        if background:
+            task = asyncio.create_task(_worker(), name=f"sparklive-auto-forge-{slug}")
+            self._tasks[slug] = task
+            return {
+                "ok": True,
+                "entity": slug,
+                "background": True,
+                "queued": [s["id"] for s in specs],
+            }
+        return await _worker()
+
+    async def stream_generate_motions(
+        self,
+        slug: str,
+        *,
+        tier: str = "core",
+        clip_ids: list[str] | None = None,
+        custom_clips: list[dict[str, Any]] | None = None,
+        only_missing: bool = False,
+        force: bool = False,
+        directions: dict[str, Any] | None = None,
+        seed: int = 0,
+        engine: str = "auto",
+        wan_pack_path: str = "",
+    ) -> AsyncIterator[dict[str, Any]]:
+        """Async generator yielding live SSE progress events for Avatar Studio UX."""
+        loop = asyncio.get_running_loop()
+        specs = await loop.run_in_executor(
+            None,
+            lambda: self._select_specs(
+                slug,
+                tier=tier,
+                clip_ids=clip_ids,
+                custom_clips=custom_clips,
+                only_missing=only_missing,
+                force=force,
+                directions=directions,
+            ),
+        )
+        yield {"type": "start", "entity": slug, "total": len(specs), "clips": [s["id"] for s in specs]}
+        done_urls: dict[str, str] = {}
+        forged: list[dict[str, Any]] = []
+        states = self._clip_state.setdefault(slug, {})
+        filming: asyncio.Future[dict[str, Any]] | None = None
+        shown = False
+        try:
+            for idx, spec in enumerate(specs):
+                cid = spec["id"]
+                yield {
+                    "type": "clip_start",
+                    "id": cid,
+                    "title": spec["title"],
+                    "category": spec["category"],
+                    "mood": spec["mood"],
+                    "index": idx,
+                    "total": len(specs),
+                }
+                t0 = time.monotonic()
+                takes: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+
+                def film(sp: dict[str, Any] = spec, cid: str = cid, takes: asyncio.Queue = takes) -> dict[str, Any]:
+                    def on_take(take: int, of: int, missed: str) -> None:
+                        ev = {"type": "clip_take", "id": cid, "take": take, "of": of, "missed": missed}
+                        loop.call_soon_threadsafe(takes.put_nowait, ev)
+
+                    # What the filming leaves is settled here, in its own thread: it goes on to its end
+                    # whether or not anyone still listens to this stream.
+                    try:
+                        res = self.forge_single_motion_sync(
+                            slug, sp, seed=seed, engine=engine, wan_pack_path=wan_pack_path, on_take=on_take
+                        )
+                    except Exception:
+                        states[cid] = "missing"
+                        raise
+                    else:
+                        forged.append(res)
+                        states[cid] = "ready"
+                        return res
+                    finally:
+                        loop.call_soon_threadsafe(takes.put_nowait, None)
+
+                states[cid] = "generating"  # only once it is: a stream dropped before this leaves nothing to settle
+                filming = loop.run_in_executor(None, film)
+                while (ev := await takes.get()) is not None:
+                    yield ev
+                try:
+                    res = await filming
+                    if res.get("url"):
+                        done_urls[cid] = str(res["url"])
+                    yield {
+                        "type": "clip_done",
+                        "id": cid,
+                        "title": spec["title"],
+                        "category": spec["category"],
+                        "mood": spec["mood"],
+                        "index": idx,
+                        "total": len(specs),
+                        "ok": bool(res.get("ok")),
+                        "engine": res.get("engine"),
+                        "url": res.get("url"),
+                        "bytes": res.get("bytes", 0),
+                        "duration_s": res.get("duration_s"),
+                        "bookend_psnr_db": res.get("bookend_psnr_db"),
+                        "elapsed_s": round(time.monotonic() - t0, 2),
+                    }
+                except Exception as exc:
+                    yield {
+                        "type": "clip_done",
+                        "id": cid,
+                        "title": spec["title"],
+                        "category": spec["category"],
+                        "mood": spec["mood"],
+                        "index": idx,
+                        "total": len(specs),
+                        "ok": False,
+                        "error": str(exc),
+                        "elapsed_s": round(time.monotonic() - t0, 2),
+                    }
+            await loop.run_in_executor(None, self._show_new_bank, slug, forged)
+            shown = True
+        finally:
+            if not shown:  # the page stopped listening: what was filmed is still given to the engine,
+                # once the clip being filmed is in the bank too
+
+                def show(done: asyncio.Future[dict[str, Any]] | None = None) -> None:
+                    if done is not None and not done.cancelled():
+                        done.exception()  # read here, as nobody is left to be told
+                    loop.run_in_executor(None, self._show_new_bank, slug, list(forged))
+
+                if filming is not None and not filming.done():
+                    filming.add_done_callback(show)
+                else:
+                    show()
+        yield {"type": "done", "ok": True, "entity": slug, "clips": done_urls}
+
+    def close(self) -> None:
+        for task in list(self._tasks.values()):
+            if not task.done():
+                task.cancel()
+        self._tasks.clear()
+
+
+def render_avatar_video_sync(
+    glitter_url: str,
+    body: dict[str, Any],
+    *,
+    packs_root: Path | None = None,
+) -> dict[str, Any]:
+    """High-level Integrated Avatar Video renderer (FlashHead speech + LTX-2.5 gestures + optional scene)."""
+    base = glitter_url.rstrip("/")
+    payload = dict(body)
+    scene_img_b64 = str(payload.pop("scene_image_b64", "") or "").strip()
+    temp_files: list[Path] = []
+    try:
+        if scene_img_b64 and not payload.get("scene_image_path"):
+            raw = _decode_data_uri_or_b64(scene_img_b64)
+            if raw:
+                assets_dir = os.environ.get("SPARKLIVE_ASSETS_DIR", "").strip()
+                shared_dir = (Path(assets_dir) / "scene_cache") if assets_dir else None
+                if shared_dir is not None and shared_dir.is_dir():
+                    tf_dir = shared_dir
+                else:
+                    tf_dir = Path(tempfile.gettempdir())
+                tf = tf_dir / f".tmp_av_scene_{os.getpid()}_{random.randint(1, 999999)}.png"
+                tf.write_bytes(raw)
+                temp_files.append(tf)
+                payload["scene_image_path"] = str(tf)
+
+        # Resolve named scene (`home`, etc.) to cached studio scene image if present
+        scene_name = str(payload.get("scene") or "").strip()
+        ent = str(payload.get("entity") or "").strip()
+        if scene_name and scene_name != "studio" and not payload.get("scene_image_path") and not payload.get("scene_prompt"):
+            if packs_root and ent:
+                for ext in (".png", ".jpg", ".jpeg"):
+                    cand = packs_root / f"{ent}-avatar" / "scenes" / f"{scene_name}{ext}"
+                    if cand.is_file():
+                        payload["scene_image_path"] = _engine_visible_avatar_path(cand, packs_root)
+                        break
+            if not payload.get("scene_image_path"):
+                if scene_name.lower() == "home":
+                    payload["scene_prompt"] = (
+                        "The same person relaxed in their cozy personal home space with warm ambient lighting, "
+                        "natural candid framing looking toward the camera."
+                    )
+                else:
+                    payload["scene_prompt"] = scene_name
+
+        # Wait politely if a live voice-call utterance (e.g. speakBeforeTools filler) is finishing.
+        for attempt in range(45):
+            try:
+                return _http_json(f"{base}/v1/live/render_avatar_video", payload, timeout=600.0)
+            except RuntimeError as exc:
+                if "HTTP 503" in str(exc) and "Live speech" in str(exc) and attempt < 44:
+                    time.sleep(0.35)
+                    continue
+                raise
+    finally:
+        for tf in temp_files:
+            try:
+                tf.unlink(missing_ok=True)
+            except Exception:
+                pass
+
+
+def compose_open_video_sync(
+    glitter_url: str,
+    body: dict[str, Any],
+    *,
+    packs_root: Path | None = None,
+) -> dict[str, Any]:
+    """High-level Open-Ended Prompted Video composer (full-body, vlog, surreal, home, FLF2V, A2V).
+
+    Pipeline:
+      1. Resolve aspect_ratio -> (width, height) cleanly if explicit dimensions not supplied.
+      2. If `references` are provided without `first_frame`: compose a reference-consistent keyframe
+         via Glitter `qwen_image` (`/v1/images/edits` multi-ref) first so identity/outfit/home stick!
+      3. If `script` is provided without `audio`/`wav_path`: synthesize entity voice via Glitter Drama 3.
+      4. Route video synthesis cleanly:
+           - If `SPARKLIVE_LLOOM_VIDEO_URL` is configured and prompt is free-text -> LLooM native LTX-2.5
+             (full Gemma-4-12B live text encoding + arbitrary aspect ratio + audio-to-video / FLF2V!).
+           - Otherwise -> Glitter resident LTX-2.5 (`/v1/videos/generations`), hot-encoding the prompt
+             first when a local prompt encoder is configured!
+    """
+    base = glitter_url.rstrip("/")
+    prompt = str(body.get("prompt") or "").strip()
+    if not prompt:
+        raise ValueError("prompt is required")
+
+    aspect = str(body.get("aspect_ratio") or body.get("aspectRatio") or "").strip()
+    w = int(body.get("width") or 0)
+    h = int(body.get("height") or 0)
+    if (w <= 0 or h <= 0) and aspect in ASPECT_RATIO_SIZES:
+        w, h = ASPECT_RATIO_SIZES[aspect]
+    if w <= 0 or h <= 0:
+        w, h = 512, 512
+
+    duration = float(body.get("duration") or body.get("duration_secs") or 4.0)
+    seed = int(body.get("seed") or random.SystemRandom().randint(1, 2_147_483_646))
+    entity = str(body.get("entity") or "").strip()
+    script = str(body.get("script") or "").strip()
+    references = [str(r) for r in (body.get("references") or []) if str(r or "").strip()]
+    first_frame = str(body.get("first_frame") or body.get("firstFrame") or body.get("image") or "").strip()
+    last_frame = str(body.get("last_frame") or body.get("lastFrame") or "").strip()
+    response_format = str(body.get("response_format") or "b64_json")
+
+    keyframe_data_uri = ""
+    # Stage 1: Compose opening keyframe via Glitter Qwen-Image whenever first_frame is omitted:
+    #   - With references -> /v1/images/edits (multi-reference identity/scene fusion)
+    #   - Pure text-to-video (no references, local Glitter path) -> /v1/images/generations
+    #     so Qwen3-VL-8B paints the exact arbitrary scene before LTX-2.5 animates it!
+    lloom_url = os.environ.get("SPARKLIVE_LLOOM_VIDEO_URL", "").strip().rstrip("/")
+    if not first_frame and references:
+        imgs_b64 = []
+        for ref in references[:4]:
+            raw = _decode_data_uri_or_b64(ref)
+            if raw:
+                imgs_b64.append(base64.b64encode(raw).decode("ascii"))
+        if imgs_b64:
+            try:
+                edit_body: dict[str, Any] = {
+                    "prompt": prompt,
+                    "width": w,
+                    "height": h,
+                    "seed": seed,
+                    "response_format": "b64_json",
+                }
+                if len(imgs_b64) == 1:
+                    edit_body["image_b64"] = imgs_b64[0]
+                else:
+                    edit_body["images_b64"] = imgs_b64
+                edit_res = _http_json(
+                    f"{base}/v1/images/edits",
+                    edit_body,
+                    timeout=240.0,
+                )
+                item0 = (edit_res.get("data") or [{}])[0]
+                if item0.get("b64_json"):
+                    keyframe_data_uri = _encode_data_uri(base64.b64decode(item0["b64_json"]), "image/png")
+                    first_frame = keyframe_data_uri
+            except Exception:
+                # Fall back to passing the first reference directly if Qwen-Image edit isn't loaded
+                first_frame = _read_image_data_uri(references[0])
+    elif not first_frame and not lloom_url:
+        # Pure T2V: when Glitter has a native Gemma-4 LTX-2.5 prompt encoder, skip Qwen-Image
+        # static keyframe staging (saves ~8s AND lets LTX-2.5 generate dynamic full-motion T2V
+        # instead of pinning frame 0 to a still painting!). Only fall back to Qwen-Image when
+        # no local prompt encoder is loaded.
+        has_native_ltx_enc = False
+        try:
+            health_res = _http_json(f"{base}/health", None, timeout=3.0)
+            has_native_ltx_enc = bool((health_res.get("capabilities") or {}).get("ltx_prompt_encoder"))
+        except Exception:
+            has_native_ltx_enc = False
+        if not has_native_ltx_enc:
+            try:
+                gen_res = _http_json(
+                    f"{base}/v1/images/generations",
+                    {
+                        "prompt": prompt,
+                        "width": w,
+                        "height": h,
+                        "seed": seed,
+                        "response_format": "b64_json",
+                    },
+                    timeout=240.0,
+                )
+                item0 = (gen_res.get("data") or [{}])[0]
+                if item0.get("b64_json"):
+                    keyframe_data_uri = _encode_data_uri(base64.b64decode(item0["b64_json"]), "image/png")
+                    first_frame = keyframe_data_uri
+            except Exception:
+                pass
+
+    # Optional LLooM native LTX-2.5 path for full free-text open-ended video (with live Gemma-4-12B)
+    lloom_model = os.environ.get("SPARKLIVE_LLOOM_VIDEO_MODEL", "Lightricks/LTX-2.5-Distilled").strip()
+    lloom_key = os.environ.get("SPARKLIVE_LLOOM_API_KEY") or os.environ.get("LLOOM_API_KEY") or ""
+    if lloom_url:
+        audio_uri = ""
+        if script:
+            tts_req = urllib.request.Request(
+                f"{base}/v1/audio/speech",
+                data=json.dumps({"input": script, "voice": entity or "default"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(tts_req, timeout=120.0) as resp:
+                wav_raw = resp.read()
+            if wav_raw:
+                audio_uri = _encode_data_uri(wav_raw, "audio/wav")
+
+        lv_body: dict[str, Any] = {
+            "model": lloom_model,
+            "prompt": prompt,
+            "width": w,
+            "height": h,
+            "duration": duration,
+            "seed": seed,
+            "response_format": "b64_json",
+        }
+        if first_frame:
+            lv_body["image"] = _read_image_data_uri(first_frame)
+        if last_frame:
+            lv_body["last_frame"] = _read_image_data_uri(last_frame)
+        if audio_uri:
+            lv_body["audio"] = audio_uri
+            lv_body["workflow"] = "audio-to-video"
+        hdrs = {"Authorization": f"Bearer {lloom_key}"} if lloom_key else {}
+        lres = _http_json(f"{lloom_url}/v1/videos/generations", lv_body, timeout=900.0, headers=hdrs)
+        lres.setdefault("ok", True)
+        lres.setdefault("engine", "lloom-ltx25")
+        if keyframe_data_uri:
+            lres["staged_keyframe"] = True
+        return lres
+
+    # Local Glitter LTX-2.5 path (hot-inject free-text prompt if encoder configured)
+    ltx_key = ensure_ltx_prompt(base, prompt, prompt_key_hint=str(body.get("ltx_prompt") or ""))
+    gv_body: dict[str, Any] = {
+        "prompt": prompt,
+        "duration": duration,
+        "width": w,
+        "height": h,
+        "seed": seed,
+        "response_format": response_format,
+    }
+    if ltx_key:
+        gv_body["ltx_prompt"] = ltx_key
+    if entity:
+        gv_body["entity"] = entity
+    if script:
+        gv_body["script"] = script
+    if first_frame:
+        gv_body["image"] = _read_image_data_uri(first_frame)
+    elif references:
+        gv_body["references"] = [_read_image_data_uri(r) for r in references[:4]]
+    if last_frame:
+        gv_body["last_frame"] = _read_image_data_uri(last_frame)
+    if body.get("output_path"):
+        gv_body["output_path"] = str(body["output_path"])
+
+    res = _http_json(f"{base}/v1/videos/generations", gv_body, timeout=600.0)
+    if keyframe_data_uri:
+        res["staged_keyframe"] = True
+    return res

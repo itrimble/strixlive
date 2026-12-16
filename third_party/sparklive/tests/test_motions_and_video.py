@@ -1,0 +1,1357 @@
+# SPDX-License-Identifier: Apache-2.0
+"""End-to-end tests for SparkLive auto-forge motion catalog, Studio SSE UX, and video composers."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+import unittest.mock
+
+from aiohttp import web
+from aiohttp.test_utils import AioHTTPTestCase, TestServer
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from studio.api import mount_studio_routes  # noqa: E402
+from studio.motions import STANDARD_MOTION_CATALOG, canon_motion_id  # noqa: E402
+
+
+TINY_MP4 = bytes.fromhex("00000018667479706d703432") + b"\x00" * 2048
+TINY_PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
+
+
+def _png(rgb: tuple[int, int, int]) -> bytes:
+    import io
+
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (64, 64), rgb).save(buf, "PNG")
+    return buf.getvalue()
+
+
+PORTRAIT_PNG, EDITED_PNG = _png((9, 9, 9)), _png((200, 10, 10))
+
+
+def _clip_latents(cid: str, frames: int) -> bytes:
+    """What the mock engine returns for a filmed clip: five latents per 24 frames, told apart by id."""
+    return bytes([sum(cid.encode()) % 251]) * (128 * 5 * (frames // 24) * 16 * 16 * 2)
+
+
+class MotionAndVideoInterfaceTests(AioHTTPTestCase):
+    async def get_application(self):
+        self._tmp = tempfile.TemporaryDirectory(prefix="sparklive-motions-test-")
+        self.tmp_root = Path(self._tmp.name)
+        self.packs_dir = self.tmp_root / "avatars"
+        self.banks_dir = self.tmp_root / "banks"
+        self.web_root = REPO_ROOT / "web"
+
+        # Seed minimal avatar pack (`nova`)
+        pack = self.packs_dir / "nova-avatar"
+        (pack / "identity").mkdir(parents=True, exist_ok=True)
+        (pack / "identity" / "home.png").write_bytes(TINY_PNG)
+        (pack / "manifest.json").write_text(
+            json.dumps({"schema_version": 2, "slug": "nova", "name": "Nova", "pack_tier": "minimal"}),
+            encoding="utf-8",
+        )
+
+        # Mock Glitter server with resident FlashHead + LTX-2.5 + Qwen-Image
+        self.forged_clips: dict[str, dict] = {}
+        self.glitter_requests: list[tuple[str, dict]] = []
+        self.engine_compiles = True  # the engine has the encoder that turns a filmed clip into bank latents
+        self.stage: dict = {}  # what the engine says of its stage in /health, beyond the fixed part
+        self.on_direct = None  # what a direction does to the stage
+        self.during_forge = None  # something to do while a clip is being filmed
+
+        mock_glitter = web.Application()
+
+        async def mock_health(_req):
+            return web.json_response(
+                {
+                    "ok": True,
+                    "entity": "nova",
+                    "available_entities": ["nova"],
+                    "state": "idle",
+                    "capabilities": {
+                        "tts": True,
+                        "video": True,
+                        "image_gen": True,
+                        "video_gen": True,
+                        "ltx_video": True,
+                        "motion_forge": True,
+                        "scene_compile": True,
+                    },
+                    **self.stage,
+                }
+            )
+
+        async def mock_ltx_prompts(_req):
+            return web.json_response(
+                {
+                    "ok": True,
+                    "active_prompt": "std_idle_warm",
+                    "prompts": [s["prompt_key"] for s in STANDARD_MOTION_CATALOG if "prompt_key" in s]
+                    + ["std_return_home"],
+                }
+            )
+
+        async def mock_encode_prompt(req):
+            body = await req.json()
+            self.glitter_requests.append(("/v1/live/encode_prompt", body))
+            return web.json_response({"ok": True, "name": f"dyn_{abs(hash(body['prompt'])) % 9999}"})
+
+        async def mock_motion_clips(_req):
+            std = []
+            missing = []
+            for s in STANDARD_MOTION_CATALOG:
+                ready = s["id"] in self.forged_clips
+                if not ready:
+                    missing.append(s["id"])
+                std.append(
+                    {
+                        "id": s["id"],
+                        "title": s["title"],
+                        "category": s["category"],
+                        "mood": s["mood"],
+                        "status": "ready" if ready else "missing",
+                        "source": "dynamic_pack" if ready else "none",
+                    }
+                )
+            return web.json_response(
+                {
+                    "ok": True,
+                    "entity": "nova",
+                    "motion_forge": True,
+                    "ltx_video": True,
+                    "standard": std,
+                    "missing_standard": missing,
+                    "bank": {"ok": True, "clips": []},
+                    "dynamic": {"ok": True, "clips": list(self.forged_clips.values())},
+                }
+            )
+
+        async def mock_forge(req):
+            body = await req.json()
+            self.glitter_requests.append(("/v1/live/forge_gesture", body))
+            cid = canon_motion_id(body.get("id") or body.get("gesture") or "")
+            if self.during_forge:
+                await self.during_forge()
+            mp4_out = body.get("export_mp4_path")
+            if mp4_out:
+                p = Path(mp4_out)
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(TINY_MP4)
+            self.forged_clips[cid] = {
+                "id": cid,
+                "entity": "nova",
+                "category": body.get("category", "gesture"),
+                "mood": body.get("mood", "warm"),
+                "one_shot": bool(body.get("one_shot", True)),
+                "duration_s": 2.88,
+                "prompt": body.get("prompt", ""),
+            }
+            frames = int(body.get("frames") or 72)
+            compiled = {}
+            if body.get("bank_latents") and self.engine_compiles:
+                self.forged_clips.pop(cid)  # compiled for the bank: the engine keeps no raw copy
+                compiled = {
+                    "latent_b64": base64.b64encode(_clip_latents(cid, frames)).decode("ascii"),
+                    "latent_shape": [128, 5 * (frames // 24), 16, 16],
+                    "latent_dtype": "BF16",
+                }
+            return web.json_response(
+                {
+                    "ok": True,
+                    "id": cid,
+                    "total_frames": frames,
+                    "duration_s": frames / 25,
+                    "bookend_psnr_db": 46.2,
+                    "mp4_path": mp4_out or "",
+                    "mp4_bytes": len(TINY_MP4),
+                    "b64_mp4": base64.b64encode(TINY_MP4).decode("ascii"),
+                    **compiled,
+                }
+            )
+
+        async def mock_direct(req):
+            body = await req.json()
+            self.glitter_requests.append(("/v1/live/direct", body))
+            if self.on_direct:
+                self.on_direct(body)
+            return web.json_response({"ok": True})
+
+        async def mock_render_avatar(req):
+            body = await req.json()
+            self.glitter_requests.append(("/v1/live/render_avatar_video", body))
+            return web.json_response(
+                {
+                    "ok": True,
+                    "engine": "glitter-flashhead-ltx25",
+                    "frames": 75,
+                    "duration_s": 3.0,
+                    "data": [{"b64_json": base64.b64encode(TINY_MP4).decode("ascii")}],
+                }
+            )
+
+        async def mock_images_edits(req):
+            body = await req.json()
+            self.glitter_requests.append(("/v1/images/edits", body))
+            return web.json_response(
+                {"ok": True, "data": [{"b64_json": base64.b64encode(EDITED_PNG).decode("ascii")}]}
+            )
+
+        async def mock_images_gen(req):
+            body = await req.json()
+            self.glitter_requests.append(("/v1/images/generations", body))
+            return web.json_response(
+                {"ok": True, "data": [{"b64_json": base64.b64encode(TINY_PNG).decode("ascii")}]}
+            )
+
+        async def mock_videos_gen(req):
+            body = await req.json()
+            self.glitter_requests.append(("/v1/videos/generations", body))
+            return web.json_response(
+                {
+                    "ok": True,
+                    "model": "ltx25",
+                    "frames": 120,
+                    "duration_s": 4.8,
+                    "data": [{"b64_json": base64.b64encode(TINY_MP4).decode("ascii")}],
+                }
+            )
+
+        self.registered: list[dict] = []
+
+        async def mock_encode_anchor(req):
+            assert len(await req.read()) == 512 * 512 * 3
+            lat = base64.b64encode(b"\x01" * (128 * 5 * 16 * 16 * 2)).decode("ascii")
+            return web.json_response({"ok": True, "latent_b64": lat, "shape": [128, 5, 16, 16], "dtype": "BF16"})
+
+        async def mock_register(req):
+            self.registered.append(await req.json())
+            return web.json_response({"ok": True})
+
+        async def mock_switch(req):
+            body = await req.json()
+            self.glitter_requests.append(("/v1/live/switch", body))
+            self.stage["entity"] = body["entity"]
+            return web.json_response({"ok": True})
+
+        mock_glitter.router.add_post("/v1/live/switch", mock_switch)
+        mock_glitter.router.add_post("/v1/live/encode_anchor", mock_encode_anchor)
+        mock_glitter.router.add_post("/v1/live/register_entity", mock_register)
+        mock_glitter.router.add_get("/health", mock_health)
+        mock_glitter.router.add_get("/v1/live/ltx_prompts", mock_ltx_prompts)
+        mock_glitter.router.add_post("/v1/live/encode_prompt", mock_encode_prompt)
+        mock_glitter.router.add_get("/v1/live/motion_clips", mock_motion_clips)
+        mock_glitter.router.add_post("/v1/live/forge_gesture", mock_forge)
+        mock_glitter.router.add_post("/v1/live/direct", mock_direct)
+        mock_glitter.router.add_post("/v1/live/render_avatar_video", mock_render_avatar)
+        mock_glitter.router.add_post("/v1/images/edits", mock_images_edits)
+        mock_glitter.router.add_post("/v1/images/generations", mock_images_gen)
+        mock_glitter.router.add_post("/v1/videos/generations", mock_videos_gen)
+
+        self.glitter_server = TestServer(mock_glitter)
+        await self.glitter_server.start_server()
+        self.engine_url = str(self.glitter_server.make_url("")).rstrip("/")
+
+        self.live_viewers_active = False
+        app = web.Application()
+        mount_studio_routes(
+            app,
+            engine_url=self.engine_url,
+            web_root=self.web_root,
+            packs_root=self.packs_dir,
+            banks_dir=self.banks_dir,
+            is_live_active=lambda: self.live_viewers_active,
+        )
+        return app
+
+    async def tearDownAsync(self):
+        await super().tearDownAsync()
+        await self.glitter_server.close()
+        self._tmp.cleanup()
+
+    async def test_an_idle_is_a_forward_performance_that_comes_home(self):
+        async with self.client.post(
+            "/v1/studio/motions/ensure",
+            json={"entity": "nova", "clips": ["idle-warm", "idle-curious", "nod"], "background": False},
+        ) as r:
+            self.assertTrue((await r.json())["ok"])
+        filmed = {b["id"]: b for path, b in self.glitter_requests if path == "/v1/live/forge_gesture"}
+        encoded = {b["prompt"] for path, b in self.glitter_requests if path == "/v1/live/encode_prompt"}
+
+        # a free performance, then a bridge back to the portrait and a landing on it; never a loop
+        for cid in ("idle-warm", "idle-curious"):
+            clip = filmed[cid]
+            self.assertEqual((clip["decoupled_return"], clip["bookend_home"], clip["bookend_settle"]), (True, True, False))
+            self.assertEqual(clip["tail_blend_frames"], 10)
+            self.assertFalse(clip["one_shot"])
+            # a mood is an excursion from the portrait, not a different still
+            self.assertTrue(clip["image_path"].endswith("identity/home.png"))
+        # an accent is 4.8 s. A clip to rest on is 7.7 s, so rest takes longer to come round again:
+        # one longer free pass (14 latent frames, 105 frames) and its bridge, never passes chained
+        accent, rest = filmed["idle-curious"], filmed["idle-warm"]
+        self.assertEqual((accent["frames"], accent["gesture_frames"]), (120, 73))
+        self.assertNotIn("pass_latents", accent)
+        self.assertEqual((rest["frames"], rest["gesture_frames"], rest["pass_latents"]), (192, 105, 14))
+        self.assertEqual([p for p, _ in self.glitter_requests if p == "/v1/images/edits"], [])
+        # each idle is directed in its own words; the camera is described, never a zoom to avoid
+        directions = [t for t in encoded if "Static camera" in t]
+        self.assertEqual(len(directions), 2)
+        self.assertFalse(any("zoom" in t.lower() for t in directions))
+        self.assertNotEqual(filmed["idle-warm"]["prompt"], filmed["idle-curious"]["prompt"])
+        self.assertTrue(filmed["idle-warm"]["prompt"].startswith("dyn_"))
+        # a gesture keeps the engine's own length, and lands on the portrait as an idle does
+        self.assertTrue(filmed["nod"]["bookend_home"])
+        self.assertNotIn("frames", filmed["nod"])
+        self.assertEqual(filmed["nod"]["tail_blend_frames"], 10)
+        # every clip is brought onto the portrait's tones, so the light does not change between clips
+        self.assertTrue(all(body["match_portrait_tone"] for body in filmed.values()))
+
+    async def test_every_mood_with_an_idle_is_one_the_bank_names(self):
+        from studio.builder import IDLE_MOODS, _read_safetensors
+        from studio.motions import STANDARD_MOTION_CATALOG
+
+        filmed = {c["mood"] for c in STANDARD_MOTION_CATALOG if c["category"] == "idle"}
+        self.assertEqual(filmed - {"warm"}, set(IDLE_MOODS))
+        # and every one of those faces is the portrait itself
+        bank, manifest = await self._build_nova_bank()
+        self.assertEqual(set(json.loads(manifest.read_text())["anchors"]), {"neutral", "warm", *IDLE_MOODS})
+        tensors = _read_safetensors(bank)
+        self.assertEqual({tensors[f"anchor.{m}"][2] for m in IDLE_MOODS}, {tensors["anchor.neutral"][2]})
+
+    async def _build_nova_bank(self):
+        from studio.builder import compile_minimal_bank_via_glitter
+
+        home = self.packs_dir / "nova-avatar" / "identity" / "home.png"
+        home.write_bytes(PORTRAIT_PNG)
+        return await asyncio.get_running_loop().run_in_executor(
+            None, compile_minimal_bank_via_glitter, self.engine_url, "nova", "Nova", home, self.banks_dir
+        )
+
+    async def _film(self, *clips):
+        async with self.client.post(
+            "/v1/studio/motions/ensure", json={"entity": "nova", "clips": list(clips), "background": False}
+        ) as r:
+            self.assertTrue((await r.json())["ok"])
+        return {b["id"]: b for path, b in self.glitter_requests if path == "/v1/live/forge_gesture"}
+
+    async def test_a_filmed_clip_is_compiled_into_the_avatars_bank(self):
+        from studio.builder import IDLE_MOODS, _read_safetensors
+
+        bank, manifest = await self._build_nova_bank()
+        filmed = await self._film(
+            "idle-warm", "idle-warm-b", "idle-breath", "idle-curious", "idle-think", "idle-smile", "nod", "smile"
+        )
+        # the smile gesture shares its name with the smile mood, which the bank must keep: it stays as filmed
+        self.assertEqual([cid for cid, body in filmed.items() if not body.get("bank_latents")], ["smile"])
+        self.assertIn("smile", self.forged_clips)
+
+        tensors = _read_safetensors(bank)
+        # the bank keeps its faces and gains each clip as latents, the form hand-made packs use
+        self.assertEqual(tensors["anchor.curious"][2], tensors["anchor.neutral"][2])
+        self.assertEqual(tensors["clip.idle-warm"], ("BF16", [128, 40, 16, 16], _clip_latents("idle-warm", 192)))
+        self.assertEqual(tensors["clip.idle-breath"], ("BF16", [128, 25, 16, 16], _clip_latents("idle-breath", 120)))
+        self.assertEqual(tensors["clip.nod"], ("BF16", [128, 15, 16, 16], _clip_latents("nod", 72)))
+        meta = json.loads(manifest.read_text())
+        clips = {c["id"]: c for c in meta["clips"]}
+        self.assertEqual({k for k in tensors if k.startswith("clip.")}, {f"clip.{cid}" for cid in clips})
+        warm = clips["idle-warm"]
+        self.assertEqual((warm["mood"], warm["one_shot"], warm["is_base_idle"], warm["bookended"]), ("warm", False, True, True))
+        self.assertEqual((warm["num_frames_25fps"], warm["num_latents"], warm["num_chunks"]), (192, 40, 8))
+        # a clip to rest on stays near the portrait, so the engine may leave it part-way for a
+        # gesture or a change of mood; a gesture is left as the engine plays gestures
+        self.assertEqual(warm["anchor_mood"], "neutral")
+        self.assertNotIn("playback_style", warm)
+        self.assertNotIn("playback_style", clips["nod"])
+        # an accent is a performance: the engine plays it to its end, where it comes home
+        self.assertEqual(clips["idle-breath"]["playback_style"], "performance")
+        # she rests on the quiet clips; a move a viewer would know again, a mood's own included, is an accent
+        self.assertEqual({cid for cid, c in clips.items() if c["is_base_idle"]}, {"idle-warm", "idle-warm-b"})
+        self.assertEqual((clips["idle-curious"]["mood"], clips["idle-curious"]["playback_style"]), ("curious", "performance"))
+        # a gesture is asked for by its own name
+        self.assertEqual((clips["nod"]["mood"], clips["nod"]["one_shot"], clips["nod"]["is_base_idle"]), ("nod", True, False))
+        # every mood rests on the warm clips
+        self.assertEqual(meta["idle_mood_families"], {"neutral": ["warm"], **{m: [m, "warm"] for m in IDLE_MOODS}})
+        # the engine is given the new bank once, when the filming is over, and nobody is moved off stage
+        self.assertEqual(len(self.registered), 1)
+        self.assertEqual((self.registered[0]["entity"], self.registered[0]["switch_to"]), ("nova", False))
+        self.assertTrue(self.registered[0]["bank_path"].endswith("nova_wander_bank.safetensors"))
+
+        # filming a clip again replaces it
+        self.forged_clips.clear()
+        async with self.client.post(
+            "/v1/studio/motions/ensure",
+            json={"entity": "nova", "clips": ["idle-warm"], "background": False, "force": True},
+        ) as r:
+            self.assertTrue((await r.json())["ok"])
+        again = json.loads(manifest.read_text())
+        self.assertEqual([c["id"] for c in again["clips"]].count("idle-warm"), 1)
+        self.assertEqual(sorted(c["id"] for c in again["clips"]), sorted(clips))
+
+    async def test_a_hand_made_pack_keeps_its_bank(self):
+        bank, manifest = await self._build_nova_bank()
+        manifest.write_text(json.dumps({**json.loads(manifest.read_text()), "pack_tier": "full"}))
+        before = bank.read_bytes(), manifest.read_bytes()
+        filmed = await self._film("idle-warm")
+        # the clip stays with the engine as filmed, as it always has for these packs
+        self.assertFalse(filmed["idle-warm"].get("bank_latents"))
+        self.assertEqual((bank.read_bytes(), manifest.read_bytes()), before)
+        self.assertEqual(self.registered, [])
+
+    async def test_an_engine_that_cannot_compile_keeps_the_clip_as_filmed(self):
+        bank, manifest = await self._build_nova_bank()
+        before = bank.read_bytes()
+        self.engine_compiles = False
+        await self._film("idle-warm")
+        self.assertEqual(bank.read_bytes(), before)
+        self.assertEqual(json.loads(manifest.read_text())["clips"], [])
+        self.assertIn("idle-warm", self.forged_clips)
+
+    async def _film_idle_with_takes(self, verdicts, expect_ok=True, clip="idle-warm"):
+        from unittest import mock
+
+        import studio.motions as motions
+
+        verdicts = iter(verdicts)
+        judge = lambda _path: {
+            "frames": 120, "reach": 0.2, "zoom": 0.01,
+            **dict(zip(("residual", "motion", "reach", "zoom"), next(verdicts))),
+        }
+        with mock.patch.object(motions, "clip_quality", judge):
+            async with self.client.post(
+                "/v1/studio/motions/ensure", json={"entity": "nova", "clips": [clip], "background": False}
+            ) as r:
+                self.filming = await r.json()
+                self.assertEqual(self.filming["ok"], expect_ok)
+        return [b["seed"] for path, b in self.glitter_requests if path == "/v1/live/forge_gesture"]
+
+    async def test_a_bank_goes_without_an_idle_that_never_comes_home(self):
+        bank, manifest = await self._build_nova_bank()
+        seeds = await self._film_idle_with_takes(
+            [(0.45, 0.015), (0.40, 0.015), (0.30, 0.015)], expect_ok=False, clip="idle-breath"
+        )
+        self.assertEqual(len(seeds), 3)  # no fourth filming: there is nothing to keep
+        self.assertEqual([e["id"] for e in self.filming["errors"]], ["idle-breath"])
+        # the studio says why, with the closest take's distance from the portrait
+        self.assertIn("came back to the portrait", self.filming["errors"][0]["error"])
+        self.assertIn("0.30", self.filming["errors"][0]["error"])
+        self.assertEqual(json.loads(manifest.read_text())["clips"], [])
+        self.assertNotIn("idle-breath", self.forged_clips)
+        async with self.client.get("/v1/studio/clip/nova/idle-breath.mp4") as r:
+            self.assertEqual(r.status, 404)
+
+    async def test_an_idle_that_does_not_come_home_is_filmed_again(self):
+        seeds = await self._film_idle_with_takes([(0.45, 0.015), (0.10, 0.015)])
+        self.assertEqual(len(seeds), 2)
+        self.assertNotEqual(seeds[0], seeds[1])
+
+    async def test_a_rest_clip_that_makes_a_move_of_its_own_is_filmed_again(self):
+        # it comes home and it moves, but it goes far from the portrait on the way: a viewer would know it again
+        seeds = await self._film_idle_with_takes([(0.10, 0.015, 0.40), (0.10, 0.015, 0.20)])
+        self.assertEqual(len(seeds), 2)
+
+    async def test_an_accent_may_make_its_move(self):
+        # a lean towards the camera reads as a little zoom (0.03): fine in an accent
+        seeds = await self._film_idle_with_takes([(0.10, 0.015, 0.40, 0.03)], clip="idle-breath")
+        self.assertEqual(len(seeds), 1)
+
+    async def test_a_take_whose_camera_pushes_in_is_filmed_again(self):
+        # the video model sometimes pushes its camera in, 6-7%, and pulls back as the clip comes
+        # home. The clips of hand-made packs stay under 3%; a clip to rest on is held to 2%.
+        seeds = await self._film_idle_with_takes([(0.10, 0.015, 0.20, 0.03), (0.10, 0.015, 0.20, 0.012)])
+        self.assertEqual(len(seeds), 2)
+        self.glitter_requests.clear()
+        seeds = await self._film_idle_with_takes(
+            [(0.10, 0.015, 0.40, 0.065), (0.10, 0.015, 0.40, 0.03)], clip="idle-breath"
+        )
+        self.assertEqual(len(seeds), 2)
+
+    async def test_the_studio_says_when_no_take_held_its_framing(self):
+        _, manifest = await self._build_nova_bank()
+        await self._film_idle_with_takes([(0.10, 0.015, 0.20, 0.06)] * 5, expect_ok=False, clip="idle-warm-c")
+        self.assertIn("held its framing", self.filming["errors"][0]["error"])
+
+    def test_clip_quality_measures_a_zoom_apart_from_a_move(self):
+        import av
+        import numpy as np
+
+        from studio.motions import clip_quality
+
+        yy, xx = np.mgrid[0:160, 0:160].astype(np.float32) - 79.5
+
+        def film(name, poses):  # each pose: (scale, shift in pixels)
+            path = Path(self.packs_dir) / name
+            with av.open(str(path), "w") as out:
+                stream = out.add_stream("mpeg4", rate=25)
+                stream.width = stream.height = 160
+                stream.pix_fmt = "yuv420p"
+                stream.bit_rate = 4_000_000
+                for scale, dx in poses:
+                    x, y = (xx - dx) / scale, yy / scale
+                    face = 110 * np.exp(-(x**2 + (y + 10) ** 2) / 900) + 60 * np.exp(-((x - 30) ** 2 + (y - 45) ** 2) / 500)
+                    img = np.clip(40 + face + 25 * np.sin(x / 9) * np.sin(y / 7), 0, 255).astype(np.uint8)
+                    out.mux(stream.encode(av.VideoFrame.from_ndarray(np.repeat(img[:, :, None], 3, axis=2), format="rgb24")))
+                out.mux(stream.encode())
+            return clip_quality(path)
+
+        ramp = [min(i, 59 - i) / 30 for i in range(60)]  # out and back
+        pushed = film("pushed.mp4", [(1 + 0.06 * r, 0.0) for r in ramp])
+        swayed = film("swayed.mp4", [(1.0, 4.0 * r) for r in ramp])
+        self.assertAlmostEqual(pushed["zoom"], 0.06, delta=0.012)
+        self.assertLess(swayed["zoom"], 0.008)
+
+    async def test_a_bank_goes_without_a_rest_clip_that_never_stays_quiet(self):
+        _, manifest = await self._build_nova_bank()
+        # about half of the longer takes stay quiet, so a rest clip gets five where an accent gets three
+        seeds = await self._film_idle_with_takes([(0.10, 0.015, 0.40)] * 5, expect_ok=False, clip="idle-warm-c")
+        self.assertEqual(len(seeds), 5)
+        self.assertIn("stayed quiet", self.filming["errors"][0]["error"])
+        self.assertEqual(json.loads(manifest.read_text())["clips"], [])
+
+    def test_an_avatar_rests_on_several_quiet_clips_filmed_from_one_direction(self):
+        from studio.motions import STANDARD_MOTION_CATALOG
+
+        idles = [c for c in STANDARD_MOTION_CATALOG if c["category"] == "idle"]
+        rest = [c for c in idles if c["is_base_idle"]]
+        self.assertGreaterEqual(len(rest), 4)
+        self.assertEqual({c["mood"] for c in rest}, {"warm"})
+        self.assertEqual(len({c["prompt"] for c in rest}), 1)
+        # the moves a viewer would know again are accents: three warm ones, and each mood's own
+        accents = {c["id"]: c["mood"] for c in idles if not c["is_base_idle"]}
+        self.assertEqual({cid for cid, mood in accents.items() if mood == "warm"}, {"idle-breath", "idle-shrug", "idle-fidget"})
+        self.assertEqual({mood for mood in accents.values()} - {"warm"}, {"curious", "think", "smug", "smile", "amped"})
+
+    async def test_a_gesture_that_ends_with_its_hands_up_is_filmed_again(self):
+        # a gesture is still settling when its landing starts (0.3 is fine), and need not move much;
+        # one that is nowhere near the portrait would land as a dissolve
+        _, manifest = await self._build_nova_bank()
+        seeds = await self._film_idle_with_takes([(0.70, 0.05), (0.30, 0.004)], clip="nod")
+        self.assertEqual(len(seeds), 2)
+        self.assertEqual([c["id"] for c in json.loads(manifest.read_text())["clips"]], ["nod"])
+
+    async def test_a_bank_goes_without_a_gesture_that_never_comes_home(self):
+        _, manifest = await self._build_nova_bank()
+        await self._film_idle_with_takes([(0.70, 0.05), (0.75, 0.05), (0.60, 0.05)], expect_ok=False, clip="wave")
+        self.assertEqual(json.loads(manifest.read_text())["clips"], [])
+
+    async def test_when_no_take_is_natural_the_best_one_is_kept(self):
+        # an engine that keeps clips as filmed has the last take whatever the studio thinks of it:
+        # far from home, then a held photograph, then closer: the third is the best, and is what the engine holds
+        seeds = await self._film_idle_with_takes([(0.45, 0.015), (0.05, 0.001), (0.30, 0.015)], clip="idle-breath")
+        self.assertEqual(len(seeds), 3)
+
+    async def test_an_earlier_best_take_is_filmed_once_more(self):
+        # the engine holds the last take, so the best one has to be the last one filmed
+        seeds = await self._film_idle_with_takes(
+            [(0.25, 0.015), (0.45, 0.015), (0.30, 0.015), (0.25, 0.015)], clip="idle-breath"
+        )
+        self.assertEqual(len(seeds), 4)
+        self.assertEqual(seeds[3], seeds[0])
+
+    def test_clip_quality_tells_a_clip_that_comes_home_from_one_that_does_not(self):
+        import av
+        import numpy as np
+
+        from studio.motions import clip_is_natural, clip_quality
+
+        def film(path, offsets):
+            with av.open(str(path), "w") as out:
+                stream = out.add_stream("mpeg4", rate=25)
+                stream.width = stream.height = 160
+                stream.pix_fmt = "yuv420p"
+                for dx in offsets:
+                    img = np.full((160, 160, 3), 40, np.uint8)
+                    img[50:110, 50 + dx : 110 + dx] = 220
+                    out.mux(stream.encode(av.VideoFrame.from_ndarray(img, format="rgb24")))
+                out.mux(stream.encode())
+            return clip_quality(path)
+
+        out_and_back = film(self.packs_dir / "home.mp4", [round(20 * np.sin(np.pi * min(i, 30) / 30)) for i in range(40)])
+        never_back = film(self.packs_dir / "away.mp4", [i for i in range(40)])
+        held = film(self.packs_dir / "held.mp4", [0] * 40)
+        self.assertEqual(out_and_back["frames"], 40)
+        self.assertTrue(clip_is_natural(out_and_back))
+        self.assertFalse(clip_is_natural(never_back))
+        self.assertFalse(clip_is_natural(held))
+        self.assertIsNone(clip_quality(self.packs_dir / "missing.mp4"))
+
+    async def _clip_rows(self):
+        inv = await (await self.client.get("/v1/studio/motions/nova")).json()
+        return {c["id"]: c for c in inv["standard"] + inv["custom"]}
+
+    async def test_a_deleted_gesture_leaves_the_bank_and_the_folder_and_can_be_made_again(self):
+        from studio.builder import _read_safetensors
+
+        bank, manifest = await self._build_nova_bank()
+        await self._film("idle-warm", "nod", "wave")
+        pack = self.packs_dir / "nova-avatar"
+        meta = json.loads((pack / "manifest.json").read_text())
+        (pack / "manifest.json").write_text(json.dumps({**meta, "clips": [{"id": "nod"}, {"id": "wave"}]}))
+        rows = await self._clip_rows()
+        # a gesture can go; a clip the avatar rests on stays, and so does one that was never made
+        self.assertEqual([rows[c]["removable"] for c in ("nod", "wave", "idle-warm", "laugh")], [True, True, False, False])
+
+        r = await self.client.delete("/v1/studio/motions/nova/nod")
+        self.assertEqual((r.status, (await r.json())["ok"]), (200, True))
+        self.assertNotIn("clip.nod", _read_safetensors(bank))
+        self.assertIn("clip.wave", _read_safetensors(bank))
+        self.assertEqual(sorted(c["id"] for c in json.loads(manifest.read_text())["clips"]), ["idle-warm", "wave"])
+        self.assertFalse((pack / "clips" / "nod.mp4").exists())
+        self.assertEqual([c["id"] for c in json.loads((pack / "manifest.json").read_text())["clips"]], ["wave"])
+        # the engine is given the bank without it, and nobody is moved off stage
+        self.assertEqual([(g["entity"], g["switch_to"]) for g in self.registered], [("nova", False)] * 2)
+        rows = await self._clip_rows()
+        self.assertEqual((rows["nod"]["status"], rows["nod"]["removable"]), ("missing", False))
+
+        again = await self.client.delete("/v1/studio/motions/nova/nod")
+        self.assertEqual(again.status, 404)
+        rest = await self.client.delete("/v1/studio/motions/nova/idle-warm")
+        self.assertEqual(rest.status, 409)
+        self.assertIn("rests on", (await rest.json())["error"])
+        self.assertIn("clip.idle-warm", _read_safetensors(bank))
+
+        await self._film("nod")
+        self.assertEqual((await self._clip_rows())["nod"]["status"], "ready")
+        self.assertIn("clip.nod", _read_safetensors(bank))
+
+    async def test_a_clip_the_engine_kept_as_filmed_goes_with_its_files(self):
+        """The engine holds such a clip in memory until the avatar next comes on stage: the studio
+        stops listing it at once, and a starter avatar's own copy does not bring it back."""
+        from studio.builder import adopt_shipped_avatars
+
+        assets = self.tmp_root / "assets"
+        pack = self.packs_dir / "nova-avatar"
+        shipped = pack / "dynamic_pack" / "gestures" / "salute.glitclip"
+        shipped.parent.mkdir(parents=True)
+        shipped.write_bytes(b"GCLP")
+        (pack / "bank").mkdir()  # an avatar that arrived whole, as the starter does
+        (pack / "clips").mkdir()
+        (pack / "clips" / "salute.mp4").write_bytes(TINY_MP4)
+        with unittest.mock.patch.dict(os.environ, {"SPARKLIVE_ASSETS_DIR": str(assets)}):
+            adopt_shipped_avatars(self.packs_dir, self.banks_dir)
+            kept = assets / "scene_cache" / "dynamic_pack" / "nova" / "gestures" / "salute.glitclip"
+            self.assertTrue(kept.is_file())
+            self.forged_clips["salute"] = {"id": "salute", "entity": "nova", "category": "gesture", "one_shot": True}
+            self.assertTrue((await self._clip_rows())["salute"]["removable"])
+
+            r = await self.client.delete("/v1/studio/motions/nova/salute")
+            self.assertEqual(r.status, 200)
+            self.assertFalse(kept.exists() or shipped.exists() or (pack / "clips" / "salute.mp4").exists())
+            adopt_shipped_avatars(self.packs_dir, self.banks_dir)
+            self.assertFalse(kept.exists())
+            self.assertIn("salute", self.forged_clips)  # the engine has no way to forget it
+            self.assertNotIn("salute", await self._clip_rows())
+            self.assertEqual(self.registered, [])  # no bank changed: nothing to give the engine
+
+            # made again, it is listed again
+            async with self.client.post(
+                "/v1/studio/motions/ensure", json={"entity": "nova", "clips": ["salute"], "background": False}
+            ) as made:
+                self.assertTrue((await made.json())["ok"])
+            self.assertEqual((await self._clip_rows())["salute"]["status"], "ready")
+
+    async def test_a_clip_of_a_hand_made_pack_is_not_the_studios_to_delete(self):
+        bank, manifest = await self._build_nova_bank()
+        await self._film("nod")
+        manifest.write_text(json.dumps({**json.loads(manifest.read_text()), "pack_tier": "full"}))
+        film = self.packs_dir / "nova-avatar" / "clips" / "nod.mp4"
+        self.forged_clips["nod"] = {"id": "nod", "entity": "nova"}  # the engine plays it from the pack
+        before = bank.read_bytes(), manifest.read_bytes()
+        self.assertFalse((await self._clip_rows())["nod"]["removable"])
+        r = await self.client.delete("/v1/studio/motions/nova/nod")
+        self.assertEqual(r.status, 404)
+        self.assertEqual((bank.read_bytes(), manifest.read_bytes()), before)
+        self.assertTrue(film.is_file(), "the pack's own film of the clip stays too")
+        self.assertFalse((await self._avatars())["nova"]["removable"])
+
+    async def test_a_clip_filmed_by_the_fallback_video_model_is_recorded(self):
+        from studio.api import MOTION_MANAGER_KEY
+
+        home = self.packs_dir / "nova-avatar" / "identity" / "home.png"
+        home.write_bytes(PORTRAIT_PNG)
+
+        def engine(url, body=None, timeout=0.0):
+            if url.endswith("/health"):
+                return {"capabilities": {"video_gen": True}}
+            Path(body["output_path"]).write_bytes(b"film")
+            return {"ok": True}
+
+        with unittest.mock.patch("studio.motions._http_json", engine):
+            meta = self.app[MOTION_MANAGER_KEY]._film("nova", {"id": "nod", "title": "Nod", "category": "gesture"}, engine="wan")
+        self.assertTrue(meta["ok"])
+        pack = json.loads((self.packs_dir / "nova-avatar" / "manifest.json").read_text())
+        self.assertEqual([c["id"] for c in pack["clips"]], ["nod"])
+
+    async def test_a_clip_is_not_deleted_while_one_is_being_made(self):
+        bank, _ = await self._build_nova_bank()
+        await self._film("nod")
+        answers = []
+
+        async def meanwhile():
+            answers.append(await self.client.delete("/v1/studio/motions/nova/nod"))
+            answers.append(await self.client.delete("/v1/studio/avatars/nova"))
+
+        self.during_forge = meanwhile
+        await self._film("wave")
+        self.assertEqual([a.status for a in answers], [409, 409])
+        self.assertIn("being made", (await answers[0].json())["error"])
+        self.assertTrue(bank.is_file())
+
+    async def _two_avatars(self):
+        """Nova, built here with a clip of each kind, and Nova_two, whose name begins with hers."""
+        bank, manifest = await self._build_nova_bank()
+        await self._film("nod")
+        (self.banks_dir / "nova_voice_ref.json").write_text("{}")
+        other = self.packs_dir / "nova_two-avatar"
+        other.mkdir()
+        (other / "manifest.json").write_text(json.dumps({"slug": "nova_two", "name": "Nova Two", "pack_tier": "core"}))
+        for name in ("nova_two_wander_bank.safetensors", "nova_two_wander_manifest.json", "nova_two_voice_ref.json"):
+            (self.banks_dir / name).write_text(json.dumps({"pack_tier": "core"}))
+        self.stage["available_entities"] = ["nova", "nova_two"]
+        return bank, manifest
+
+    async def _avatars(self):
+        return {a["slug"]: a for a in (await (await self.client.get("/v1/studio/avatars")).json())["avatars"]}
+
+    async def test_a_deleted_avatar_leaves_nothing_behind(self):
+        from studio.api import AVATARS_GONE_KEY
+
+        assets = self.tmp_root / "assets"
+        raw = assets / "scene_cache" / "dynamic_pack" / "nova" / "gestures" / "smile.glitclip"
+        raw.parent.mkdir(parents=True)
+        raw.write_bytes(b"GCLP")
+        bank, manifest = await self._two_avatars()
+        self.assertEqual({s: a["removable"] for s, a in (await self._avatars()).items()}, {"nova": True, "nova_two": True})
+        with unittest.mock.patch.dict(os.environ, {"SPARKLIVE_ASSETS_DIR": str(assets)}):
+            r = await self.client.delete("/v1/studio/avatars/nova")
+        self.assertEqual((r.status, await r.json()), (200, {"ok": True, "deleted": "nova", "on_stage": "nova_two"}))
+        self.assertFalse((self.packs_dir / "nova-avatar").exists() or raw.parent.parent.exists())
+        # every file of hers is gone, and none of the avatar whose name begins with hers
+        self.assertEqual(
+            sorted(p.name for p in self.banks_dir.iterdir()),
+            ["nova_two_voice_ref.json", "nova_two_wander_bank.safetensors", "nova_two_wander_manifest.json"],
+        )
+        self.assertTrue((self.packs_dir / "nova_two-avatar" / "manifest.json").is_file())
+        # she was on stage with nobody watching: the stage goes to an avatar who is still here
+        self.assertEqual([b for path, b in self.glitter_requests if path == "/v1/live/switch"], [{"entity": "nova_two"}])
+        self.assertEqual(sorted(await self._avatars()), ["nova_two"])
+        # the engine cannot forget an avatar, so this box stops offering her until it restarts
+        self.assertEqual(self.app[AVATARS_GONE_KEY](), {"nova"})
+        self.assertEqual((await self.client.delete("/v1/studio/avatars/nova")).status, 404)
+
+        # an avatar built again under the name is offered again
+        pack = self.packs_dir / "nova-avatar"
+        (pack / "identity").mkdir(parents=True)
+        (pack / "manifest.json").write_text(json.dumps({"slug": "nova", "name": "Nova", "pack_tier": "minimal"}))
+        await self._build_nova_bank()
+        self.assertEqual(self.app[AVATARS_GONE_KEY](), set())
+        self.assertEqual((await self._clip_rows())["nod"]["status"], "missing")  # and starts with no clips of the old one
+
+    async def test_an_avatar_in_a_call_is_not_deleted(self):
+        bank, _ = await self._two_avatars()
+        self.live_viewers_active = True
+        r = await self.client.delete("/v1/studio/avatars/nova")
+        self.assertEqual(r.status, 409)
+        self.assertIn("in a call", (await r.json())["error"])
+        self.assertTrue(bank.is_file() and (self.packs_dir / "nova-avatar").is_dir())
+        # the call is with her; another avatar may go
+        self.assertEqual((await self.client.delete("/v1/studio/avatars/nova_two")).status, 200)
+        self.assertEqual([path for path, _ in self.glitter_requests if path == "/v1/live/switch"], [])
+
+    async def test_an_avatar_is_not_deleted_while_it_is_built_or_the_engine_is_silent(self):
+        import threading
+        import types
+
+        bank, _ = await self._two_avatars()
+        entered, finish = threading.Event(), threading.Event()
+
+        def slow_build(**_):
+            entered.set()
+            finish.wait(10)
+            return types.SimpleNamespace(slug="nova")
+
+        with unittest.mock.patch("studio.api.build_avatar_pack", slow_build):
+            build = asyncio.ensure_future(
+                self.client.post("/v1/studio/build", json={"name": "Nova", "auto_forge_motions": False})
+            )
+            await asyncio.get_running_loop().run_in_executor(None, entered.wait, 10)
+            r = await self.client.delete("/v1/studio/avatars/nova")
+            self.assertEqual(r.status, 409)
+            self.assertIn("still being built", (await r.json())["error"])
+            finish.set()
+            self.assertEqual((await build).status, 200)
+
+        with unittest.mock.patch("studio.api._http_json", side_effect=OSError("timed out")):
+            r = await self.client.delete("/v1/studio/avatars/nova")
+        self.assertEqual(r.status, 503)  # it may be busy with her in a call
+        self.assertTrue(bank.is_file() and (self.packs_dir / "nova-avatar").is_dir())
+        self.assertEqual((await self.client.delete("/v1/studio/avatars/nova")).status, 200)
+
+    def test_only_a_folder_under_the_avatars_own_name_is_the_studios(self):
+        from studio.builder import removed_avatars, studio_made
+
+        made = self.packs_dir / "ada-avatar"
+        other = self.packs_dir / "ada-by-hand"
+        for folder, tier in ((made, {"pack_tier": "minimal"}), (other, {"pack_tier": "core"})):
+            folder.mkdir()
+            (folder / "manifest.json").write_text(json.dumps({"slug": "ada", **tier}))
+        self.assertTrue(studio_made(made, self.banks_dir, "ada"))
+        self.assertFalse(studio_made(other, self.banks_dir, "ada"))  # delete would not find this folder
+        (made / "manifest.json").write_text(json.dumps({"slug": "ada"}))  # compiled by hand: no tier
+        self.assertFalse(studio_made(made, self.banks_dir, "ada"))
+        (made / "manifest.json").write_text(json.dumps({"slug": "ada", "pack_tier": "core"}))
+        (self.banks_dir / "ada_wander_bank.safetensors").write_bytes(b"x")
+        (self.banks_dir / "ada_wander_manifest.json").write_text(json.dumps({"pack_tier": "full"}))
+        self.assertFalse(studio_made(made, self.banks_dir, "ada"))  # a bank compiled by hand under her folder
+        for damaged in ("null", "{}", "[1, null]", "not json"):
+            (self.packs_dir / ".removed.json").write_text(damaged)
+            self.assertEqual(removed_avatars(self.packs_dir, self.banks_dir), set())
+
+    async def test_an_avatar_the_studio_did_not_make_is_not_deleted(self):
+        await self._two_avatars()
+        hand_made = self.packs_dir / "nova_two-avatar" / "manifest.json"
+        hand_made.write_text(json.dumps({"slug": "nova_two", "name": "Nova Two", "pack_tier": "full"}))
+        (self.banks_dir / "orin_wander_bank.safetensors").write_bytes(b"{}")  # a bank somebody put here themselves
+        self.assertEqual(
+            {s: a["removable"] for s, a in (await self._avatars()).items()},
+            {"nova": True, "nova_two": False, "orin": False},
+        )
+        for slug in ("nova_two", "orin"):
+            r = await self.client.delete(f"/v1/studio/avatars/{slug}")
+            self.assertEqual(r.status, 403, slug)
+        self.assertEqual((await self.client.delete("/v1/studio/avatars/nobody")).status, 404)
+        self.assertTrue(hand_made.is_file() and (self.banks_dir / "orin_wander_bank.safetensors").is_file())
+
+    async def test_another_avatars_clips_are_not_counted_as_this_ones(self):
+        # The engine's inventory describes whoever is on its stage ("nova" here), not the avatar asked about.
+        self.forged_clips["wave"] = {}
+        pack = self.packs_dir / "orin-avatar"
+        (pack / "identity").mkdir(parents=True)
+        (pack / "identity" / "home.png").write_bytes(TINY_PNG)
+        async with self.client.get("/v1/studio/motions/nova") as r:
+            self.assertNotIn("wave", (await r.json())["missing_core_ids"])
+        async with self.client.get("/v1/studio/motions/orin") as r:
+            self.assertIn("wave", (await r.json())["missing_core_ids"])
+
+    async def test_auto_ensure_missing_motions_and_preview(self):
+        async with self.client.get("/v1/studio/motions/nova") as r:
+            self.assertEqual(r.status, 200)
+            inv = await r.json()
+        self.assertTrue(inv["motion_forge"])
+        self.assertIn("idle-warm", inv["missing_core_ids"])
+        self.assertIn("wave", inv["missing_core_ids"])
+
+        # Auto-ensure two standard clips synchronously
+        async with self.client.post(
+            "/v1/studio/motions/ensure",
+            json={"entity": "nova", "clips": ["idle-warm", "wave"], "background": False},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            res = await r.json()
+        self.assertTrue(res["ok"])
+        self.assertEqual(len(res["forged"]), 2)
+
+        # Verify manifest upgraded from minimal -> core and MP4 preview served cleanly
+        man = json.loads((self.packs_dir / "nova-avatar" / "manifest.json").read_text())
+        self.assertEqual(man["pack_tier"], "core")
+        self.assertEqual({c["id"] for c in man["clips"]}, {"idle-warm", "wave"})
+
+        async with self.client.get("/v1/studio/clip/nova/wave.mp4") as r:
+            self.assertEqual(r.status, 200)
+            self.assertEqual(await r.read(), TINY_MP4)
+
+        # Verify second ensure is a clean no-op
+        async with self.client.post(
+            "/v1/studio/motions/ensure",
+            json={"entity": "nova", "clips": ["idle-warm", "wave"], "background": False},
+        ) as r:
+            res2 = await r.json()
+        self.assertTrue(res2.get("already_complete"))
+
+        # Verify preview-live directs Glitter
+        async with self.client.post(
+            "/v1/studio/motions/preview-live",
+            json={"id": "wave", "category": "gesture"},
+        ) as r:
+            self.assertEqual(r.status, 200)
+        direct_calls = [b for p, b in self.glitter_requests if p == "/v1/live/direct"]
+        self.assertEqual(direct_calls[-1]["gesture"], "wave")
+
+    def _directions(self) -> list[dict]:
+        return [b for p, b in self.glitter_requests if p == "/v1/live/direct"]
+
+    async def _play(self, **body) -> dict:
+        async with self.client.post("/v1/studio/motions/preview-live", json=body) as r:
+            self.assertEqual(r.status, 200)
+            return await r.json()
+
+    async def test_play_plays_the_clip_that_was_asked_for_whatever_its_kind(self):
+        # A clip to rest on is played by name like a gesture. It used to set the avatar's mood to the
+        # clip's mood instead: nothing to see for a warm clip, and a mood changed for good for the rest.
+        await self._play(id="idle-shrug", category="idle", mood="warm")
+        await self._play(id="idle-think", category="idle", mood="think")
+        self.assertEqual([d.get("gesture") for d in self._directions()], ["idle-shrug", "idle-think"])
+        self.assertFalse(any("mood" in d for d in self._directions()))
+        # a mood alone is still a mood
+        await self._play(category="idle", mood="think")
+        self.assertEqual(self._directions()[-1].get("mood"), "think")
+        self.assertNotIn("gesture", self._directions()[-1])
+
+    async def test_play_says_whether_the_clip_started(self):
+        from unittest import mock
+
+        import studio.api as api
+
+        # an engine that does not say what is on its stage: the answer is the one it always was
+        res = await self._play(id="wave", category="gesture", wait=True)
+        self.assertTrue(res["ok"])
+        self.assertNotIn("playing", res)
+
+        # the engine shows the clip: under the name asked for, or its own name for a clip it filmed
+        self.stage.update(active_clip="idle-warm", state="idle")
+        self.on_direct = lambda body: self.stage.update(active_clip=body["gesture"])
+        res = await self._play(id="wave", category="gesture", wait=True)
+        self.assertEqual((res["ok"], res["playing"]), (True, True))
+        self.on_direct = lambda body: self.stage.update(active_clip="forged_" + body["gesture"])
+        self.assertTrue((await self._play(id="smile", category="emotion", wait=True))["playing"])
+
+        with mock.patch.object(api, "PLAY_ASK_EVERY", 0.05), mock.patch.object(api, "PLAY_WAIT", 0.6):
+            # The engine drops, without a word, a repeat of the clip it has just played. Play asks
+            # again until the engine takes it.
+            self.stage.update(active_clip="idle-warm")
+            asks: list[dict] = []
+            self.on_direct = lambda body: (asks.append(body), len(asks) >= 3 and self.stage.update(active_clip="nod"))
+            res = await self._play(id="nod", category="gesture", wait=True)
+            self.assertTrue(res["playing"])
+            self.assertEqual(len(asks), 3)
+
+            # while the avatar speaks the clip waits its turn: said at once, and not asked for twice
+            self.stage.update(active_clip="speech_live", state="speaking")
+            asks.clear()
+            self.on_direct = asks.append
+            res = await self._play(id="nod", category="gesture", wait=True)
+            self.assertEqual((res["ok"], res.get("playing"), res["waiting"]), (True, None, "speaking"))
+            self.assertEqual(len(asks), 1)
+
+            # a clip the engine never plays is not reported as played
+            self.stage.update(active_clip="idle-warm", state="idle")
+            res = await self._play(id="nod", category="gesture", wait=True)
+            self.assertFalse(res["ok"])
+            self.assertIn("Nod did not start", res["error"])
+
+    async def test_play_of_a_clip_still_on_stage_waits_for_that_showing_to_end(self):
+        # The engine leaves out a clip that is on its stage. Seeing it there is no proof the press
+        # played it: the clip is asked for when the showing before it is over.
+        self.stage.update(active_clip="nod", state="idle")
+        on_stage_when_asked: list[str] = []
+        self.on_direct = lambda body: (on_stage_when_asked.append(self.stage["active_clip"]), self.stage.update(active_clip="nod"))
+        asyncio.get_running_loop().call_later(0.3, lambda: self.stage.update(active_clip="idle-warm"))
+        res = await self._play(id="nod", category="gesture", wait=True)
+        self.assertTrue(res["playing"])
+        self.assertEqual(on_stage_when_asked, ["idle-warm"])
+
+    async def _stream(self, **body) -> list[dict]:
+        async with self.client.post("/v1/studio/motions/generate-stream", json={"entity": "nova", **body}) as r:
+            self.assertEqual(r.status, 200)
+            text = await r.text()
+        return [json.loads(line[6:]) for line in text.splitlines() if line.startswith("data: ")]
+
+    def test_no_clip_of_the_warm_mood_is_directed_to_smile(self):
+        # The video model performs what a direction names. A smile named in the clips an avatar rests
+        # on is held through its whole rest, and on a portrait that already smiles it turns strained.
+        warm = [s for s in STANDARD_MOTION_CATALOG if s["category"] == "idle" and s["mood"] == "warm"]
+        self.assertGreaterEqual(len(warm), 6)
+        for spec in warm:
+            self.assertNotRegex(spec["prompt"].lower(), r"smil|grin", spec["id"])
+
+    async def test_a_clip_is_made_again_with_the_users_own_direction(self):
+        from studio.motions import _CAMERA, find_standard_motion
+
+        await self._build_nova_bank()
+        await self._film("nod", "idle-curious")
+        encoded = lambda: [b["prompt"] for path, b in self.glitter_requests if path == "/v1/live/encode_prompt"]
+        rows = await self._clip_rows()
+        standard = find_standard_motion("idle-curious")["prompt"].removesuffix(_CAMERA)
+        # what the box shows before anybody directs a clip: the standard direction, without the camera line
+        self.assertEqual((rows["idle-curious"]["direction"], rows["idle-curious"]["default_direction"]), (standard, standard))
+        self.assertEqual(rows["nod"]["direction"], find_standard_motion("nod")["prompt"])
+
+        own = {"nod": "  Nods twice, slowly, with the eyes closed.  ", "idle-curious": "Looks down at notes, then back up."}
+        events = await self._stream(clips=["nod", "idle-curious"], force=True, directions=own)
+        self.assertEqual([e["ok"] for e in events if e["type"] == "clip_done"], [True, True])
+        # a gesture is filmed from the words as written; an idle keeps the line that holds its camera still
+        self.assertEqual(encoded()[-2:], ["Nods twice, slowly, with the eyes closed.", "Looks down at notes, then back up." + _CAMERA])
+        rows = await self._clip_rows()
+        self.assertEqual(rows["nod"]["direction"], "Nods twice, slowly, with the eyes closed.")
+        self.assertEqual((rows["idle-curious"]["direction"], rows["idle-curious"]["default_direction"]), (own["idle-curious"], standard))
+
+        # made again with nothing written, or with the standard words, a clip is the standard one again
+        before = len(encoded())
+        await self._stream(clips=["nod", "idle-curious"], force=True, directions={"nod": "", "idle-curious": standard})
+        rows = await self._clip_rows()
+        self.assertEqual(rows["nod"]["direction"], find_standard_motion("nod")["prompt"])
+        self.assertEqual(rows["idle-curious"]["direction"], standard)
+        self.assertFalse([text for text in encoded()[before:] if "eyes closed" in text or "notes" in text])
+
+    async def test_a_move_of_the_users_own_keeps_its_direction_when_made_again(self):
+        await self._build_nova_bank()
+        move = {"id": "salute", "title": "Salute", "category": "gesture", "prompt": "Two fingers to the brow."}
+        await self._stream(custom_clips=[move], force=True)
+        self.assertEqual((await self._clip_rows())["salute"]["direction"], "Two fingers to the brow.")
+        await self._stream(clips=["salute"], force=True, directions={"salute": "Two fingers to the brow, then a wink."})
+        row = (await self._clip_rows())["salute"]
+        self.assertEqual((row["direction"], row["default_direction"]), ("Two fingers to the brow, then a wink.", ""))
+        long = await self._stream(clips=["salute"], force=True, directions={"salute": "x" * 5000})
+        self.assertEqual(len((await self._clip_rows())["salute"]["direction"]), 600, long)
+
+    async def test_the_stream_says_which_take_is_being_filmed_and_why_it_films_again(self):
+        from unittest import mock
+
+        import studio.motions as motions
+
+        move = {"id": "salute", "title": "Salute", "category": "gesture", "prompt": "Two fingers to the brow."}
+        verdicts = iter([0.60, 0.50, 0.10])  # a gesture has to come home: twice it does not
+        judge = lambda _path: {"frames": 120, "reach": 0.2, "zoom": 0.01, "motion": 0.015, "residual": next(verdicts)}
+        with mock.patch.object(motions, "clip_quality", judge):
+            events = await self._stream(custom_clips=[move], force=True)
+        takes = [(e["take"], e["of"], e["missed"]) for e in events if e["type"] == "clip_take"]
+        self.assertEqual(takes, [(1, 3, ""), (2, 3, "came back to the portrait"), (3, 3, "came back to the portrait")])
+        self.assertTrue(all(e["id"] == "salute" for e in events if e["type"] == "clip_take"))
+        types = [e["type"] for e in events]
+        self.assertLess(types.index("clip_start"), types.index("clip_take"))
+        self.assertTrue([e for e in events if e["type"] == "clip_done"][0]["ok"])
+
+        # no take worth keeping, for a bank that takes only clips that come home: the stream says so, and why
+        await self._build_nova_bank()
+        never_home = lambda _path: {"frames": 120, "reach": 0.2, "zoom": 0.01, "residual": 0.6, "motion": 0.015}
+        with mock.patch.object(motions, "clip_quality", never_home):
+            events = await self._stream(custom_clips=[{**move, "id": "bow", "title": "Bow"}], force=True)
+        done = [e for e in events if e["type"] == "clip_done"][0]
+        self.assertFalse(done["ok"])
+        self.assertIn("no take of 'Bow' came back to the portrait", done["error"])
+        self.assertEqual(events[-1]["type"], "done")
+
+    async def test_a_stream_dropped_while_a_clip_is_filmed_leaves_nothing_half_done(self):
+        # The page is closed, or the request is cancelled, in the middle of a take. The filming goes on:
+        # when it ends the clip is ready, not "being made" for ever, and the engine is given the bank.
+        from studio.api import MOTION_MANAGER_KEY
+
+        await self._build_nova_bank()
+        filming, go_on = asyncio.Event(), asyncio.Event()
+
+        filmed: list[int] = []
+
+        async def hold():  # the second clip is held while it is filmed; the first is in the bank by then
+            filmed.append(1)
+            if len(filmed) == 2:
+                filming.set()
+                await go_on.wait()
+
+        manager = self.app[MOTION_MANAGER_KEY]
+        # dropped before a clip is filmed at all: nothing is left looking as if it were being made
+        stream = manager.stream_generate_motions("nova", clip_ids=["wave"], force=True)
+        async for ev in stream:
+            if ev["type"] == "clip_start":
+                break
+        await stream.aclose()
+        self.assertNotEqual(manager._clip_state.get("nova", {}).get("wave"), "generating")
+
+        self.during_forge = hold
+        stream = manager.stream_generate_motions("nova", clip_ids=["nod", "wave"], force=True)
+        async for ev in stream:
+            if ev["type"] == "clip_take" and ev["id"] == "wave":
+                break
+        await filming.wait()
+        await stream.aclose()
+        shown = len(self.registered)
+
+        async def wave() -> dict:
+            async with self.client.get("/v1/studio/motions/nova") as r:
+                return next(c for c in (await r.json())["standard"] if c["id"] == "wave")
+
+        self.assertEqual((await wave())["status"], "generating")
+        self.assertEqual(len(self.registered), shown)  # not given a bank that is still being written
+        go_on.set()
+        for _ in range(100):
+            if (await wave())["status"] != "generating" and len(self.registered) > shown:
+                break
+            await asyncio.sleep(0.05)
+        self.assertEqual((await wave())["status"], "ready")
+        self.assertEqual(len(self.registered), shown + 1)
+
+    async def test_a_new_move_is_listed_as_being_made_while_it_is_filmed(self):
+        # a page opened, or opened again, while a new move is filmed shows it being made
+        seen: list[dict] = []
+
+        async def look():
+            async with self.client.get("/v1/studio/motions/nova") as r:
+                seen.append(await r.json())
+
+        self.during_forge = look
+        await self._stream(
+            custom_clips=[{"id": "salute", "title": "Salute", "category": "gesture", "prompt": "Two fingers to the brow."}],
+            force=True,
+        )
+        self.assertEqual([(c["id"], c["status"]) for c in seen[0]["custom"]], [("salute", "generating")])
+        async with self.client.get("/v1/studio/motions/nova") as r:
+            after = await r.json()
+        self.assertEqual([(c["id"], c["status"]) for c in after["custom"]], [("salute", "ready")])
+
+    async def test_studio_sse_streams_custom_and_regen_clips(self):
+        async with self.client.post(
+            "/v1/studio/motions/generate-stream",
+            json={
+                "entity": "nova",
+                "custom_clips": [
+                    {"id": "heart-hands", "title": "Heart Hands", "category": "gesture", "prompt": "Form a heart with hands"}
+                ],
+                "force": True,
+            },
+        ) as r:
+            self.assertEqual(r.status, 200)
+            text = await r.text()
+        events = [
+            json.loads(line[6:])
+            for line in text.splitlines()
+            if line.startswith("data: ")
+        ]
+        types = [e["type"] for e in events]
+        self.assertIn("start", types)
+        self.assertIn("clip_start", types)
+        self.assertIn("clip_done", types)
+        self.assertEqual(types[-1], "done")
+        done_clip = [e for e in events if e["type"] == "clip_done"][0]
+        self.assertEqual(done_clip["id"], "heart-hands")
+        self.assertTrue(done_clip["ok"])
+        self.assertEqual(done_clip["url"], "/v1/studio/clip/nova/heart-hands.mp4")
+
+    async def test_integrated_avatar_video_and_multi_ref_open_compose(self):
+        # 1. Integrated FlashHead + LTX-2.5 avatar video in "home"
+        async with self.client.post(
+            "/v1/videos/avatar",
+            json={"entity": "nova", "script": "[waves] Hey from home!", "scene": "home", "bookend": True},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            av = await r.json()
+        self.assertTrue(av["ok"])
+        av_req = [b for p, b in self.glitter_requests if p == "/v1/live/render_avatar_video"][-1]
+        self.assertIn("home", av_req["scene_prompt"].lower())
+
+        # 2. Open-ended multi-reference video (Qwen-Image keyframe stage -> LTX-2.5 video)
+        ref_uri = "data:image/png;base64," + base64.b64encode(TINY_PNG).decode("ascii")
+        async with self.client.post(
+            "/v1/videos/compose",
+            json={
+                "entity": "nova",
+                "prompt": "Full-body shot spinning on a neon rooftop",
+                "references": [ref_uri],
+                "aspect_ratio": "9:16",
+                "script": "Look at this view!",
+                "duration": 5,
+            },
+        ) as r:
+            self.assertEqual(r.status, 200)
+            cv = await r.json()
+        self.assertTrue(cv["ok"])
+        self.assertTrue(cv.get("staged_keyframe"))
+        edit_req = [b for p, b in self.glitter_requests if p == "/v1/images/edits"][-1]
+        self.assertEqual(edit_req["width"], 480)
+        self.assertEqual(edit_req["height"], 832)
+        vg_req = [b for p, b in self.glitter_requests if p == "/v1/videos/generations"][-1]
+        self.assertEqual(vg_req["script"], "Look at this view!")
+        self.assertTrue(vg_req["image"].startswith("data:image/png;base64,"))
+
+        # 3. Pure text-to-video (no references, no firstFrame -> Qwen-Image T2I keyframe -> LTX-2.5 I2V)
+        async with self.client.post(
+            "/v1/videos/compose",
+            json={
+                "entity": "nova",
+                "prompt": "A retro arcade cabinet in a dark room, camera slowly pushing in",
+                "duration": 4,
+            },
+        ) as r:
+            self.assertEqual(r.status, 200)
+            t2v = await r.json()
+        self.assertTrue(t2v["ok"])
+        self.assertTrue(t2v.get("staged_keyframe"))
+        gen_req = [b for p, b in self.glitter_requests if p == "/v1/images/generations"][-1]
+        self.assertIn("retro arcade cabinet", gen_req["prompt"])
+        vg_t2v = [b for p, b in self.glitter_requests if p == "/v1/videos/generations"][-1]
+        self.assertTrue(vg_t2v["image"].startswith("data:image/png;base64,"))
+
+    async def test_a_clip_is_served_by_its_own_name_and_nothing_else_on_disk(self):
+        (self.packs_dir / "nova-avatar" / "clips").mkdir(parents=True, exist_ok=True)
+        (self.tmp_root / "outside.mp4").write_bytes(b"not a clip of hers")
+        up = "..%2F" * 6 + str(self.tmp_root / "outside").lstrip("/").replace("/", "%2F")
+        for clip in (up, "..%2F..%2F..%2Foutside"):
+            async with self.client.get(f"/v1/studio/clip/nova/{clip}.mp4") as r:
+                self.assertIn(r.status, (400, 404), clip)
+                self.assertNotIn(b"not a clip", await r.read())
+
+    async def test_two_requests_for_one_clip_film_it_once(self):
+        from studio.motions import MotionForgeManager
+        import threading
+
+        mgr = MotionForgeManager(engine_url=self.engine_url, packs_root=self.packs_dir, banks_dir=self.banks_dir)
+        started, release, filmings = threading.Event(), threading.Event(), []
+
+        def film(slug, spec, **how):
+            filmings.append(spec["id"])
+            started.set()
+            release.wait(5)
+            return {"ok": True, "id": spec["id"], "compiled": True}
+
+        with unittest.mock.patch.object(mgr, "_film", film):
+            loop = asyncio.get_running_loop()
+            first = loop.run_in_executor(None, mgr.forge_single_motion_sync, "nova", {"id": "wave"})
+            await loop.run_in_executor(None, started.wait, 5)
+            second = loop.run_in_executor(None, mgr.forge_single_motion_sync, "nova", {"id": "wave"})
+            await asyncio.sleep(0.05)
+            release.set()
+            self.assertEqual(await first, await second)
+            self.assertEqual(filmings, ["wave"])
+            await loop.run_in_executor(None, mgr.forge_single_motion_sync, "nova", {"id": "wave"})
+            self.assertEqual(filmings, ["wave", "wave"])  # asked for afresh, filmed afresh
+
+    async def test_auto_forge_opt_in_default_and_standby_gate(self):
+        from studio.api import MOTION_MANAGER_KEY
+        from studio.motions import MotionForgeManager
+
+        # 1. Auto-forge is strictly opt-in by default (SPARKLIVE_AUTO_FORGE_MOTIONS defaults to "0")
+        old_env = os.environ.pop("SPARKLIVE_AUTO_FORGE_MOTIONS", None)
+        try:
+            mgr_default = MotionForgeManager(
+                engine_url=self.engine_url, packs_root=self.packs_dir, banks_dir=self.banks_dir
+            )
+            self.assertFalse(mgr_default.auto_forge_enabled)
+
+            os.environ["SPARKLIVE_AUTO_FORGE_MOTIONS"] = "1"
+            mgr_optin = MotionForgeManager(
+                engine_url=self.engine_url, packs_root=self.packs_dir, banks_dir=self.banks_dir
+            )
+            self.assertTrue(mgr_optin.auto_forge_enabled)
+        finally:
+            if old_env is not None:
+                os.environ["SPARKLIVE_AUTO_FORGE_MOTIONS"] = old_env
+            else:
+                os.environ.pop("SPARKLIVE_AUTO_FORGE_MOTIONS", None)
+
+        # 2. Background auto-forge MUST pause while any live viewer is connected and resume on standby
+        mgr = self.app[MOTION_MANAGER_KEY]
+        mgr.standby_poll_s = 0.03
+        self.live_viewers_active = True
+        try:
+            async with self.client.get("/v1/studio/motions/nova") as r:
+                inv = await r.json()
+            self.assertFalse(inv["auto_forge_enabled"])
+            self.assertTrue(inv["live_active"])
+
+            before_forges = sum(1 for p, _ in self.glitter_requests if p == "/v1/live/forge_gesture")
+            res = await mgr.ensure_standard_motions("nova", clip_ids=["nod"], background=True)
+            self.assertTrue(res["ok"])
+            self.assertTrue(res["background"])
+            await asyncio.sleep(0.16)
+            during_forges = sum(1 for p, _ in self.glitter_requests if p == "/v1/live/forge_gesture")
+            self.assertEqual(during_forges, before_forges, "Must NOT forge while live viewer is active!")
+
+            # End live call -> standby -> queued background clip forges immediately
+            self.live_viewers_active = False
+            task = mgr._tasks.get("nova")
+            self.assertIsNotNone(task)
+            out = await asyncio.wait_for(task, timeout=3.0)
+            self.assertTrue(out["ok"])
+            self.assertEqual(len(out["forged"]), 1)
+            self.assertEqual(out["forged"][0]["id"], "nod")
+        finally:
+            self.live_viewers_active = False
+            mgr.close()
+
+    async def test_generate_local_motion_clips_prefers_local_ltx25(self):
+        from studio.builder import generate_local_motion_clips
+
+        home_png = self.packs_dir / "nova-avatar" / "identity" / "home.png"
+        clips_dir = self.packs_dir / "nova-avatar" / "clips"
+        loop = asyncio.get_running_loop()
+        res = await loop.run_in_executor(
+            None,
+            lambda: generate_local_motion_clips(
+                self.engine_url,
+                home_png,
+                clips_dir,
+                slug="nova",
+                clip_ids=["idle-warm", "wave"],
+                packs_root=self.packs_dir,
+                banks_dir=self.banks_dir,
+            ),
+        )
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["engine"], "ltx25")
+        self.assertEqual(set(res["clips"].keys()), {"idle-warm", "wave"})
+
+    async def test_gateway_media_hub_chunk_cushion_scales_for_ltx25(self):
+        from gateway.webrtc_gateway import (
+            GlitterMediaHub,
+            IDLE_TARGET_FRAMES,
+            PreparedFrame,
+            SPEAK_TARGET_FRAMES,
+        )
+        import numpy as np
+
+        hub = GlitterMediaHub("http://127.0.0.1:8791")
+        self.assertGreaterEqual(hub.frame_q.maxlen or 0, 180)
+        self.assertEqual(hub._speak_target_frames(), SPEAK_TARGET_FRAMES)
+        self.assertEqual(hub._idle_target_frames(), IDLE_TARGET_FRAMES)
+
+        hub.note_engine_chunk_frames(48, live_world=True)
+        self.assertEqual(hub._speak_target_frames(), 72)
+        self.assertEqual(hub._idle_target_frames(), 68)
+        self.assertEqual(hub._idle_low_water(), 52)
+
+        hub.note_engine_chunk_frames(56, live_world=False)
+        self.assertEqual(hub._speak_target_frames(), 80)
+        self.assertEqual(hub._idle_target_frames(), 76)
+        self.assertEqual(hub._idle_low_water(), 60)
+
+        hub.note_engine_chunk_frames(64, live_world=True)
+        self.assertEqual(hub._speak_target_frames(), 88)
+        self.assertEqual(hub._idle_target_frames(), 84)
+        self.assertEqual(hub._idle_low_water(), 68)
+
+        # Scene transition arms deferred zero-freeze crossfade WITHOUT prematurely emptying frame_q!
+        z48 = np.zeros(960, dtype=np.int16)
+        hub.last_rgb = np.full((512, 512, 3), 120, dtype=np.uint8)
+        hub.has_live_rgb = True
+        for i in range(20):
+            hub.frame_q.append(PreparedFrame(None, b"jpg", b"", (z48, z48), is_speaking=(i < 3)))
+        hub.begin_scene_transition(fade_ms=320, live_world=False)
+        self.assertEqual(len(hub.frame_q), 20)
+        self.assertTrue(hub._trans_pending_cut)
+        self.assertTrue(hub._force_scene_pull)
+        self.assertAlmostEqual(hub._trans_dur, 0.32, places=3)
+
+        # LTX speech onset keeps smooth idle frames playing until Speech Chunk 0 arrives,
+        # arming deferred silent-frame drop so there is ZERO freeze AND ZERO onset lag!
+        hub.frame_q.clear()
+        for _ in range(40):
+            hub.frame_q.append(PreparedFrame(None, b"jpg", b"", (z48, z48), is_speaking=False))
+        hub.trim_idle_for_speech_onset()
+        self.assertEqual(len(hub.frame_q), 40)
+        self.assertTrue(hub._drop_silent_on_next_speech)
+
+        hub.note_engine_chunk_frames(24)
+        self.assertEqual(hub._speak_target_frames(), SPEAK_TARGET_FRAMES)
+        self.assertEqual(hub._idle_target_frames(), IDLE_TARGET_FRAMES)
+
+
+if __name__ == "__main__":
+    unittest.main()

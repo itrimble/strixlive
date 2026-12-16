@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 420" width="1200" height="420" role="img" aria-label="StrixLive — Local Real-Time AI Talking Avatar for AMD Strix Halo">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#090d16"/>
+      <stop offset="55%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <radialGradient id="cyanGlow" cx="25%" cy="35%" r="48%">
+      <stop offset="0%" stop-color="#22d3ee" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#22d3ee" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="violetGlow" cx="78%" cy="62%" r="45%">
+      <stop offset="0%" stop-color="#8b5cf6" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#8b5cf6" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="accentLine" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#22d3ee"/>
+      <stop offset="50%" stop-color="#60a5fa"/>
+      <stop offset="100%" stop-color="#a78bfa"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1200" height="420" rx="20" fill="url(#bgGrad)"/>
+  <rect width="1200" height="420" rx="20" fill="url(#cyanGlow)"/>
+  <rect width="1200" height="420" rx="20" fill="url(#violetGlow)"/>
+  <rect x="1" y="1" width="1198" height="418" rx="19" fill="none" stroke="#334155" stroke-width="1.5"/>
+
+  <!-- Top bar pill -->
+  <rect x="52" y="38" width="446" height="32" rx="16" fill="#0f172a" stroke="#22d3ee" stroke-opacity="0.45"/>
+  <circle cx="72" cy="54" r="5" fill="#34d399"/>
+  <text x="86" y="59" fill="#cbd5e1" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="600">
+    AMD Strix Halo · Ryzen AI Max+ 395 · gfx1151 · ROCm 10.2
+  </text>
+
+  <!-- Title -->
+  <text x="52" y="130" fill="#f8fafc" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="56" font-weight="800" letter-spacing="-1.2">
+    StrixLive
+  </text>
+  <rect x="52" y="148" width="220" height="4" rx="2" fill="url(#accentLine)"/>
+
+  <text x="52" y="190" fill="#94a3b8" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="21" font-weight="500">
+    Single-box local real-time AI talking avatar on 128 GB unified memory
+  </text>
+  <text x="52" y="220" fill="#64748b" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="16">
+    Zero cloud dependencies · Apache-2.0 SparkLive gateway · AvatarForcing + Kokoro + Parakeet + 35B MoE + LTX-Video
+  </text>
+
+  <!-- Metric strip -->
+  <g font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
+    <!-- Card 1 -->
+    <rect x="52" y="256" width="208" height="114" rx="14" fill="#0f172a" fill-opacity="0.85" stroke="#1e293b"/>
+    <text x="72" y="286" fill="#64748b" font-size="12" font-weight="700" letter-spacing="1">FACE RENDER</text>
+    <text x="72" y="324" fill="#22d3ee" font-size="30" font-weight="800">~51 FPS</text>
+    <text x="72" y="350" fill="#94a3b8" font-size="12.5">195 ms / 10-frame chunk</text>
+
+    <!-- Card 2 -->
+    <rect x="276" y="256" width="208" height="114" rx="14" fill="#0f172a" fill-opacity="0.85" stroke="#1e293b"/>
+    <text x="296" y="286" fill="#64748b" font-size="12" font-weight="700" letter-spacing="1">KOKORO TTS</text>
+    <text x="296" y="324" fill="#34d399" font-size="30" font-weight="800">132–246 ms</text>
+    <text x="296" y="350" fill="#94a3b8" font-size="12.5">0.03–0.04x RTF · per-persona</text>
+
+    <!-- Card 3 -->
+    <rect x="500" y="256" width="208" height="114" rx="14" fill="#0f172a" fill-opacity="0.85" stroke="#1e293b"/>
+    <text x="520" y="286" fill="#64748b" font-size="12" font-weight="700" letter-spacing="1">LOCAL 35B LLM</text>
+    <text x="520" y="324" fill="#a78bfa" font-size="30" font-weight="800">102–136 t/s</text>
+    <text x="520" y="350" fill="#94a3b8" font-size="12.5">~58–95 ms warm TTFT</text>
+
+    <!-- Card 4 -->
+    <rect x="724" y="256" width="208" height="114" rx="14" fill="#0f172a" fill-opacity="0.85" stroke="#1e293b"/>
+    <text x="744" y="286" fill="#64748b" font-size="12" font-weight="700" letter-spacing="1">PROJECTS FTS5</text>
+    <text x="744" y="324" fill="#60a5fa" font-size="30" font-weight="800">0.4–5 ms</text>
+    <text x="744" y="350" fill="#94a3b8" font-size="12.5">5,452 docs · 325 repos</text>
+
+    <!-- Card 5 -->
+    <rect x="948" y="256" width="200" height="114" rx="14" fill="#0f172a" fill-opacity="0.85" stroke="#1e293b"/>
+    <text x="968" y="286" fill="#64748b" font-size="12" font-weight="700" letter-spacing="1">CHIP BUDGET</text>
+    <text x="968" y="324" fill="#f8fafc" font-size="30" font-weight="800">21 W idle</text>
+    <text x="968" y="350" fill="#94a3b8" font-size="12.5">31.3 / 116.4 GiB (85.1 free)</text>
+  </g>
+</svg>

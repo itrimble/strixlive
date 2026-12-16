@@ -1,0 +1,191 @@
+# Complete AMD Strix Halo Setup Guide
+
+End-to-end instructions to build and run **StrixLive** on a single **AMD Strix Halo** machine (Ryzen AI Max+ 395, Radeon 8060S, `gfx1151`, 128 GB unified LPDDR5x memory).
+
+> **No model weights or personal persona portraits are included in this repository.** You download open-weight checkpoints locally into `weights/` and place any custom persona assets in `~/.config/halolive/entities/<slug>/`.
+
+---
+
+## 1. Hardware & OS Prerequisites
+
+- **Hardware tested:** Bosgame M5 / AMD Ryzen AI Max+ 395 · Radeon 8060S (`gfx1151`, 40 CU) · 128 GB unified memory (`~116.4 GiB` GTT visible to Linux).
+- **ROCm:** ROCm `10.2.0` (`amdgpu` kernel driver loaded, `/opt/rocm/bin/rocminfo` reports `gfx1151`).
+- **System packages (Ubuntu / Debian):**
+
+```bash
+sudo apt-get update
+sudo apt-get install -y \
+  python3.12 python3.12-venv python3-dev build-essential git \
+  ffmpeg libavformat-dev libavcodec-dev libavdevice-dev libavutil-dev \
+  libswscale-dev libswresample-dev pkg-config \
+  v4l-utils alsa-utils ripgrep
+```
+
+> **Important (`gfx1151`):** Leave `HSA_OVERRIDE_GFX_VERSION` **unset**. Do **not** export `11.0.0` or `11.5.1` overrides; native `gfx1151` ROCm PyTorch wheels run directly on Strix Halo, and setting an override can break hipBLASLt / AOTriton kernels. `bin/run-strix.sh` unsets it automatically.
+
+---
+
+## 2. Clone & Install the ROCm Virtual Environment
+
+```bash
+git clone https://github.com/itrimble/strixlive.git
+cd strixlive
+
+PYTHON=python3.12 HALOLIVE_INSTALL_ROCM_TORCH=1 bash bin/install-strix.sh
+source .venv/bin/activate
+```
+
+`bin/install-strix.sh` installs the pinned `gfx1151` ROCm PyTorch wheel (`torch[device-gfx1151]==2.15.0+rocm10.2.0` from AMD's `whl-next` index) alongside `kokoro==0.9.4`, `nemo_toolkit[asr]==3.0.0`, `numpy>=2`, and optional WebRTC/vision packages (`aiortc`, `av`, `pillow`, `silero-vad`, `onnxruntime`).
+
+Verify the test suite (safe on CPU too):
+
+```bash
+.venv/bin/pytest -v
+```
+
+*(Should report `77 passed`.)*
+
+---
+
+## 3. Download Local Model Weights
+
+All weights live under `weights/` (gitignored):
+
+| Component | Default Model / Checkpoint | License | Expected Path / Auto-Download |
+|---|---|---|---|
+| **Face** | AvatarForcing (`taekyungi/avatar` / LivePortrait + DiT flow, NFE=12) + `wav2vec2-base-960h` | Check upstream repo | `weights/avatarforcing/` & `weights/avatarforcing/wav2vec2-base-960h/` |
+| **Ears (ASR)** | `nvidia/parakeet-tdt-0.6b-v3` | CC-BY-4.0 | Auto-cached by NeMo/HF on first load or `weights/parakeet-tdt-0.6b-v3/` |
+| **VAD** | Silero VAD (ONNX) | MIT | Bundled with `silero-vad` pip package |
+| **Voice (Default)** | `hexgrad/Kokoro-82M` (`0.9.4`) | Apache-2.0 | Auto-downloaded by `kokoro` on first warmup |
+| **Voice (Optional)** | `ResembleAI/chatterbox-turbo` | MIT | `weights/chatterbox-turbo/` |
+| **Voice (Optional)** | `Qwen/Qwen3-TTS-12Hz-0.6B-Base` | Apache-2.0 | `weights/qwen3-tts/Qwen3-TTS-12Hz-0.6B-Base/` |
+| **Motion (Optional)** | `Lightricks/LTX-Video` (`ltxv-2b-0.9.8-distilled`) | LTX Community | `weights/ltx-video/` |
+
+Example download helper using `huggingface-cli` / `hf`:
+
+```bash
+source .venv/bin/activate
+pip install -U "huggingface_hub[cli]"
+
+# 1) Required Audio-Driven Face Encoder
+hf download facebook/wav2vec2-base-960h --local-dir weights/avatarforcing/wav2vec2-base-960h
+
+# 2) Optional Motion Forge (LTX-Video 0.9.8 distilled)
+hf download Lightricks/LTX-Video --local-dir weights/ltx-video
+
+# 3) Optional Zero-Shot Cloning TTS Backends
+hf download ResembleAI/chatterbox-turbo --local-dir weights/chatterbox-turbo
+hf download Qwen/Qwen3-TTS-12Hz-0.6B-Base --local-dir weights/qwen3-tts/Qwen3-TTS-12Hz-0.6B-Base
+```
+
+*(Kokoro-82M and Parakeet-TDT-0.6B-v3 fetch automatically on first startup unless pre-cached offline.)*
+
+---
+
+## 4. Connect a Local LLM (`HALOLIVE_MIND_URL`)
+
+StrixLive talks to **any OpenAI-compatible `/v1/chat/completions` server** that supports streaming (`stream: true`), multimodal vision snapshots, and OpenAI function/tool calling.
+
+On `strix1`, we run a 35B MoE (`halogen-qwen4-35b-a3b`) inside a separate ROCm container on port `18102` (~`24.8 GiB` memory, `102–136 tok/s`, leaving `~85 GiB` free for StrixLive):
+
+```bash
+export HALOLIVE_MIND_URL=http://127.0.0.1:18102/v1
+export HALOLIVE_MIND_MODEL=halogen-qwen4-35b-a3b
+```
+
+You can equally point `HALOLIVE_MIND_URL` at `llama-server`, `vLLM`, `LM Studio`, or `Ollama` (`http://127.0.0.1:11434/v1`).
+
+---
+
+## 5. Set Up Personas & Custom Portraits
+
+StrixLive ships with no baked personal images. Put your base user profile at `~/.config/halolive/persona.md` and one or more avatar personas under `~/.config/halolive/entities/<slug>/`:
+
+```text
+~/.config/halolive/
+├── persona.md                    # About YOU (name, location, preferences)
+├── voice_ref.wav                 # Optional 5-10s cloning ref for default avatar
+└── entities/
+    └── amanda/
+        ├── portrait.png          # 512x512 studio headshot (recommended)
+        ├── persona.md            # Amanda's speaking style & instructions
+        ├── kokoro_voice.txt      # Optional blend, e.g. af_heart:0.65+af_bella:0.35
+        └── voice_ref.wav         # Optional WAV ref if switching to Chatterbox/Qwen3
+```
+
+**Portrait tips for best AvatarForcing + LTX-Video quality:**
+- Use a **512×512+** front-facing studio portrait with soft, even key lighting.
+- Keep **shoulders and upper chest visible** (`15–20%` headroom above hair) against a clean neutral dark studio backdrop.
+- **Closed mouth, relaxed slight neutral-warm expression, clear eyes** — avoid sunglasses, hats, harsh shadows, or hands near the face.
+
+Saved persistent facts and the SQLite FTS5 project index live cleanly under `~/.cache/halolive-sparklive/` (separate from the Git repo).
+
+---
+
+## 6. Configure USB Camera, Microphone & Remote Browser Tunnel
+
+### Host USB Camera (e.g., Logitech C922 Pro Stream Webcam)
+
+Plug your UVC webcam directly into a USB Type-A port on the Strix Halo host and verify:
+
+```bash
+v4l2-ctl --list-devices
+v4l2-ctl -d /dev/video0 --list-formats-ext | grep -A 8 MJPG
+arecord -l
+```
+
+When `/dev/video0` exists, `HALOLIVE_LOCAL_CAM=auto` automatically serves a zero-reencode hardware MJPEG stream (`GET /v1/local/camera.mjpg` at **20–30 fps**, `~3.5%` CPU) inside the draggable/resizable PiP box and feeds AI vision every `1.5 s`. In the browser UI, open the **Engine** drawer tab (`⚙`) to:
+- Switch **Video feed** between `Off`, any host V4L2 camera (`/dev/video0`, ...), or your client browser webcam.
+- Switch **Mic feed** between browser WebRTC microphones (with hardware AEC) or any host ALSA capture device (`plughw:1,0`, `plughw:2,0`, ...).
+- Switch **AI Vision** routing (`Auto`, `Host camera`, or `Browser camera`).
+- Toggle **Mirror** (`⇄` in the PiP overlay or **Mirror** dropdown in Engine).
+
+### Read-Only Projects Access
+
+Point `HALOLIVE_PROJECTS_DIR` at your workspace root (defaults to `/mnt/nas/projects`, else `~/projects`):
+- Automatically builds an incremental SQLite FTS5 index at `~/.cache/halolive-sparklive/projects_fts.sqlite` in the background (`~0.4–5 ms` search latency).
+- Enforces strict path traversal blocking, read-only access, and denies dotfiles, `.env`, `.pem`/`.key`, `*secret*`, `*password*`, `*tax*`, and `weights/`.
+
+---
+
+## 7. One-Command Launch & Browser Access
+
+Start the engine (`:8791`) and gateway (`:8790`) together with all recommended `gfx1151` interrupt/thread settings (`OMP_WAIT_POLICY=PASSIVE`, `HSA_ENABLE_INTERRUPT=1`, keeping idle chip power around `21 W`):
+
+```bash
+MIND_URL=http://127.0.0.1:18102/v1 \
+MIND_MODEL=halogen-qwen4-35b-a3b \
+HALOLIVE_AVATAR_IMAGE=/path/to/your/portrait.png \
+bash bin/run-strix.sh
+```
+
+Wait until you see `[gateway] http://0.0.0.0:8790`.
+
+**From a MacBook / desktop over SSH (required for browser WebRTC mic on `localhost`):**
+
+```bash
+ssh -N -L 8795:127.0.0.1:8790 -L 8791:127.0.0.1:8791 <your-strix-host>
+```
+
+Then open **`http://localhost:8795`** in Chrome/Comet/Safari.
+
+---
+
+## 8. Run the Automated Benchmarks (`bench50_v2`, `v3`, `v4`)
+
+With `run-strix.sh` running on the Strix Halo host:
+
+```bash
+source .venv/bin/activate
+
+# Baseline regression suite (44 automated + 6 manual)
+python -m halolive.eval.benchmark_50 --url http://127.0.0.1:8790 --engine-url http://127.0.0.1:8791 --suite auto --out ./bench50_v2
+
+# Hard strict-constraint & tool-boundary suite (44 auto + 6 instrumented live)
+python -m halolive.eval.benchmark_50_v3 --url http://127.0.0.1:8790 --engine-url http://127.0.0.1:8791 --suite full --out ./bench50_v3
+
+# Full StrixLive integration suite (tools, SSRF, FTS5, personas, memory, VAD, acoustic pauses)
+python -m halolive.eval.benchmark_50_v4 --url http://127.0.0.1:8790 --engine-url http://127.0.0.1:8791 --out ./bench50_v4
+```
+
+Results write to both Markdown and JSON reports with separated `TTFT`, `ASR`, `TTS` (with RTF), `barge_in_stop_ms`, `premature_commit`, and full tool-call traces.

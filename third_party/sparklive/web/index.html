@@ -1,0 +1,1727 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="color-scheme" content="dark" />
+<title>SparkLive</title>
+<style>
+:root {
+  --bg: #06080f; --ink: #f4f6fb; --soft: #c9cfdb; --mute: #8d95a8; --faint: #5d6578;
+  --cyan: #22d3ee; --violet: #8b70f6; --green: #34d399; --red: #f04452; --amber: #fbbf24;
+  --line: rgba(255,255,255,.12); --line-2: rgba(255,255,255,.22);
+  --ease: cubic-bezier(.2,.75,.15,1);
+  --font: "Inter", "SF Pro Display", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --fig: min(100vh, 118vw);
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { background: var(--bg); color: var(--ink); font: 16px/1.45 var(--font); overflow: hidden;
+  -webkit-font-smoothing: antialiased; }
+button, input, textarea, select { font: inherit; color: inherit; }
+button { background: none; border: 0; padding: 0; cursor: pointer; }
+button:disabled { cursor: default; opacity: .45; }
+:focus-visible { outline: 2px solid var(--cyan); outline-offset: 3px; }
+[hidden] { display: none !important; }
+svg { display: block; }
+
+/* ---- the room: one avatar, one light ---- */
+#stage { position: fixed; left: 50%; bottom: 0; width: var(--fig); height: var(--fig); pointer-events: none;
+  transform: translate(calc(-50% + var(--fx, 0vw)), var(--fy, 0vh)) scale(var(--fs, 1)); transform-origin: 50% 100%;
+  transition: transform 1s var(--ease); }
+.aura { position: absolute; inset: -8% -38% -6%; filter: blur(64px); opacity: var(--ao, .9); transition: opacity .9s ease; }
+.aura i { position: absolute; border-radius: 50%; }
+.aura .c { left: 10%; bottom: -8%; width: 50%; height: 68%;
+  background: radial-gradient(closest-side, rgba(34,211,238,.8), rgba(34,211,238,0)); }
+.aura .v { right: 10%; bottom: -4%; width: 50%; height: 72%;
+  background: radial-gradient(closest-side, rgba(139,112,246,.85), rgba(139,112,246,0)); }
+body.speaking .aura { animation: breathe 1.6s ease-in-out infinite; }
+@keyframes breathe { 50% { opacity: 1; transform: scale(1.04); } }
+#figure { position: absolute; inset: 0; opacity: 0; transition: opacity .8s ease;
+  -webkit-mask-image: radial-gradient(ellipse 47% 76% at 50% 63%, #000 54%, transparent 100%);
+  mask-image: radial-gradient(ellipse 47% 76% at 50% 63%, #000 54%, transparent 100%); }
+#figure.has { opacity: var(--fo, 1); }
+#figure img, #figure video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+#figure video { opacity: 0; transition: opacity .7s ease; }
+#figure video.on { opacity: 1; }
+#still.form { animation: form 1.5s var(--ease); }
+@keyframes form { from { filter: blur(26px) brightness(1.7); opacity: 0; transform: scale(1.05); } }
+#motes { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+
+body[data-scene=home] { --fs: .5; --fo: 0; --ao: 0; }
+body[data-scene=face] { --fs: .56; --fy: -27vh; }
+body[data-scene=voice], body[data-scene=mind] { --fx: -15vw; }
+body[data-scene=build] { --fs: .7; --fy: -16vh; }
+body[data-scene=call].drawer { --fx: -13vw; }
+
+/* ---- chrome ---- */
+header { position: fixed; inset: 0 0 auto 0; display: flex; justify-content: space-between; align-items: center;
+  padding: 26px 32px; z-index: 30; pointer-events: none; }
+header > * { pointer-events: auto; }
+.brand { display: flex; align-items: center; gap: 10px; font-size: 21px; font-weight: 600; letter-spacing: -.01em; }
+.brand svg { width: 36px; height: 36px; }
+.dots { display: flex; gap: 6px; }
+.dots button { width: 22px; height: 22px; display: grid; place-items: center; }
+.dots button::after { content: ""; width: 8px; height: 8px; border-radius: 50%; background: rgba(255,255,255,.22);
+  transition: background .3s, transform .3s; }
+.dots button.done::after { background: rgba(255,255,255,.6); }
+.dots button.on::after { background: #fff; transform: scale(1.2); }
+.icon { width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; color: var(--soft);
+  transition: background .2s, color .2s; }
+.icon:hover { background: rgba(255,255,255,.1); color: #fff; }
+.icon svg { width: 22px; height: 22px; }
+.pill { display: flex; align-items: center; gap: 9px; padding: 8px 16px; border-radius: 22px; font-size: 15px;
+  background: rgba(28,32,44,.62); border: 1px solid var(--line); backdrop-filter: blur(20px); color: var(--soft); }
+.dot { width: 9px; height: 9px; border-radius: 50%; background: var(--faint); flex: none; }
+.dot.ok { background: var(--green); box-shadow: 0 0 10px rgba(52,211,153,.7); }
+.dot.warn { background: var(--amber); }
+.dot.bad { background: var(--red); }
+.dot.busy { background: var(--cyan); animation: blink 1s ease-in-out infinite; }
+@keyframes blink { 50% { opacity: .25; } }
+
+.scene { position: fixed; inset: 0; opacity: 0; visibility: hidden; transition: opacity .5s ease, visibility 0s .5s; }
+body[data-scene=home] #home, body[data-scene=face] #face, body[data-scene=build] #build, body[data-scene=call] #call {
+  opacity: 1; visibility: visible; transition: opacity .7s ease .15s; }
+h1 { margin: 0; font-size: clamp(19px, 2vw, 25px); font-weight: 400; color: var(--soft); letter-spacing: -.005em; }
+
+/* ---- home ---- */
+#home { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 26px; padding: 90px 0 40px; }
+.homeglow { position: absolute; left: 50%; top: 56%; width: min(1040px, 92vw); height: 280px; transform: translateX(-50%);
+  border-radius: 50%; filter: blur(72px); opacity: .95; pointer-events: none;
+  background: linear-gradient(90deg, rgba(34,211,238,.7), rgba(96,130,246,.4) 50%, rgba(139,112,246,.75)); }
+.cards { position: relative; display: flex; align-items: center; gap: 26px; max-width: 100vw; overflow-x: auto;
+  padding: 30px 48px 40px; scrollbar-width: none; }
+.cards::-webkit-scrollbar { display: none; }
+.card { position: relative; flex: none; width: 200px; text-align: center; }
+.card.lead { width: 296px; }
+.card .face { display: block; width: 100%; color: var(--soft); font-size: 18px; }
+.card .ph { display: block; aspect-ratio: 15/16; border-radius: 26px; overflow: hidden; margin-bottom: 14px;
+  background: linear-gradient(160deg, rgba(255,255,255,.10), rgba(255,255,255,.03)); border: 1px solid var(--line-2);
+  box-shadow: 0 24px 60px rgba(0,0,0,.55); transition: transform .5s var(--ease), border-color .3s; }
+.card .ph img { width: 100%; height: 100%; object-fit: cover; }
+.card .face:hover .ph, .card .face:focus-visible .ph { transform: translateY(-6px) scale(1.02); border-color: rgba(255,255,255,.6); }
+.card .ph.new { display: grid; place-items: center; color: var(--soft); backdrop-filter: blur(20px); }
+.card .ph.new svg { width: 34px; height: 34px; }
+.card .live { position: absolute; top: 18px; right: 18px; }
+.card .edit, .card .bin { position: absolute; top: 12px; left: 12px; opacity: 0; background: rgba(10,12,20,.6); backdrop-filter: blur(10px);
+  transition: opacity .25s; }
+.card .bin { left: 58px; }
+.card:hover .edit, .card .edit:focus-visible, .card:hover .bin, .card .bin:focus-visible { opacity: 1; }
+@media (hover: none) { .card .edit, .card .bin { opacity: 1; } }
+.icon.bin:hover { color: var(--red); }
+.card .need { display: block; margin-top: 5px; font-size: 13.5px; color: var(--mute); }
+.quiet { font-size: 15px; color: var(--mute); min-height: 22px; }
+
+/* ---- face ---- */
+#face { display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 18px; padding: 0 20px 5.5vh; }
+#face h1 { position: absolute; top: 13vh; }
+.thumbs { display: flex; gap: 14px; min-height: 66px; max-width: 92vw; overflow-x: auto; padding: 2px; scrollbar-width: none; }
+.thumb { flex: none; width: 62px; height: 62px; border-radius: 50%; overflow: hidden; padding: 0;
+  border: 2px solid transparent; box-shadow: 0 0 0 1px var(--line-2); background: rgba(255,255,255,.06); transition: border-color .25s; }
+.thumb img { width: 100%; height: 100%; object-fit: cover; border-radius: 50%; }
+.thumb.sel { border-color: #fff; box-shadow: 0 0 0 3px var(--bg) inset; }
+.thumb.wait { animation: blink 1.4s ease-in-out infinite; }
+.ask { display: flex; align-items: center; width: min(620px, 92vw); height: 62px; padding: 0 9px 0 26px; border-radius: 32px;
+  background: linear-gradient(90deg, rgba(255,255,255,.2), rgba(255,255,255,.09)); border: 1px solid var(--line-2);
+  backdrop-filter: blur(26px); box-shadow: 0 14px 50px rgba(0,0,0,.45), inset 0 1px 0 rgba(255,255,255,.16); }
+.ask input { flex: 1; min-width: 0; background: none; border: 0; outline: 0; font-size: 17px; }
+.ask input::placeholder { color: var(--mute); }
+.ask button { width: 44px; height: 44px; border-radius: 50%; background: rgba(255,255,255,.16); display: grid; place-items: center;
+  transition: background .2s, transform .2s; }
+.ask button:hover:not(:disabled) { background: rgba(255,255,255,.3); transform: scale(1.05); }
+.ask button svg { width: 20px; height: 20px; }
+.ask.busy button svg { animation: spin 1.6s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.link { color: var(--mute); font-size: 14.5px; text-decoration: none; }
+.link:hover { color: #fff; }
+.next { position: fixed; right: 5.5vw; bottom: 8vh; height: 50px; padding: 0 28px; border-radius: 26px; background: #fff;
+  color: #0b0f19; font-size: 17px; font-weight: 500; box-shadow: 0 10px 40px rgba(0,0,0,.4); transition: transform .2s, opacity .4s; }
+.next:hover:not(:disabled) { transform: scale(1.04); }
+
+/* ---- glass panel (voice, mind) and drawer ---- */
+.glass { background: linear-gradient(160deg, rgba(255,255,255,.14), rgba(255,255,255,.05) 60%); border: 1px solid var(--line-2);
+  backdrop-filter: blur(30px) saturate(1.3); box-shadow: 0 30px 80px rgba(0,0,0,.45), inset 0 1px 0 rgba(255,255,255,.14);
+  border-radius: 22px; }
+#panel { position: fixed; right: 4vw; top: 52%; width: min(400px, 92vw); max-height: calc(100vh - 140px); overflow-y: auto;
+  padding: 24px; transform: translate(30px, -50%); opacity: 0; visibility: hidden; z-index: 20;
+  transition: opacity .4s ease, transform .7s var(--ease), visibility 0s .4s; scrollbar-width: thin; }
+body[data-scene=voice] #panel, body[data-scene=mind] #panel { opacity: 1; visibility: visible; transform: translate(0, -50%);
+  transition: opacity .6s ease .2s, transform .8s var(--ease) .2s; }
+h2 { margin: 0 0 18px; font-size: 23px; font-weight: 500; letter-spacing: -.01em; }
+.voice { display: flex; align-items: center; gap: 14px; width: 100%; padding: 12px 14px; margin-bottom: 10px; border-radius: 14px;
+  background: rgba(0,0,0,.3); border: 1.5px solid transparent; text-align: left; font-size: 16.5px; transition: border-color .2s, background .2s; }
+.voice.sel { border-color: rgba(255,255,255,.92); background: rgba(0,0,0,.16); }
+.voice .pl { width: 40px; height: 40px; border-radius: 50%; background: rgba(255,255,255,.24); display: grid; place-items: center; flex: none; }
+.voice.sel .pl { background: #fff; color: #0b0f19; }
+.voice .pl svg { width: 16px; height: 16px; }
+.voice.wait { color: var(--mute); justify-content: center; min-height: 66px; animation: blink 1.6s ease-in-out infinite; }
+.wave { display: flex; align-items: center; gap: 2px; height: 28px; flex: none; }
+.wave i { width: 2px; border-radius: 1px; background: rgba(255,255,255,.4); }
+.wave i.on { background: #fff; }
+.row { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
+.chip { padding: 8px 14px; border-radius: 10px; background: rgba(255,255,255,.13); font-size: 15px; transition: background .2s; }
+.chip:hover:not(:disabled) { background: rgba(255,255,255,.24); }
+.chip.on { background: #fff; color: #0b0f19; }
+.styles { display: flex; justify-content: space-between; margin: 18px 0 20px; padding-top: 18px; border-top: 1px solid var(--line); }
+.styles button { display: flex; flex-direction: column; align-items: center; gap: 9px; font-size: 13.5px; color: var(--mute); }
+.styles button::before { content: ""; width: 11px; height: 11px; border-radius: 50%; background: rgba(255,255,255,.3); transition: background .2s; }
+.styles button.on { color: #fff; }
+.styles button.on::before { background: #fff; }
+.rec { padding: 16px; margin-bottom: 12px; border-radius: 14px; background: rgba(0,0,0,.3); font-size: 15px; color: var(--soft); }
+.rec q { display: block; margin: 8px 0 14px; color: #fff; font-size: 16.5px; quotes: none; }
+
+.field { display: block; margin-bottom: 14px; font-size: 14.5px; color: var(--soft); }
+.field input, .field textarea, .field select { display: block; width: 100%; margin-top: 7px; padding: 10px 12px; border-radius: 10px;
+  background: rgba(0,0,0,.26); border: 1px solid var(--line-2); font-size: 16px; color: var(--ink); outline: 0; resize: none;
+  transition: border-color .2s; }
+.field input:focus, .field textarea:focus, .field select:focus { border-color: rgba(255,255,255,.7); }
+.field select { appearance: none; }
+.field ::placeholder { color: var(--faint); }
+.seg { display: grid; grid-template-columns: 1fr 1fr; gap: 3px; padding: 3px; margin: 7px 0 14px; border-radius: 11px; background: rgba(255,255,255,.1); }
+.seg button { height: 38px; border-radius: 8px; font-size: 15.5px; color: var(--soft); transition: background .25s, color .25s; }
+.seg button.on { background: #fff; color: #0b0f19; font-weight: 500; }
+.modelrow { display: flex; align-items: center; gap: 10px; width: 100%; padding: 13px 14px; margin-bottom: 14px; border-radius: 10px;
+  background: rgba(0,0,0,.26); border: 1px solid var(--line-2); text-align: left; font-size: 16px; }
+.modelrow .mn { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.modelrow .ms { color: var(--mute); font-size: 14.5px; white-space: nowrap; }
+.pair { display: flex; gap: 8px; margin-top: 7px; }
+.pair input { margin-top: 0; }
+.mini { flex: none; padding: 0 16px; border-radius: 10px; border: 1px solid var(--line-2); font-size: 15px; color: var(--soft); }
+.mini:hover { background: rgba(255,255,255,.08); color: #fff; }
+.keyrow { display: flex; align-items: center; gap: 10px; padding: 11px 14px; margin: 0 0 14px; border-radius: 10px;
+  background: rgba(0,0,0,.26); border: 1px solid var(--line-2); font-size: 15px; color: var(--soft); }
+.keyrow span, .keyrow code { flex: 1; min-width: 0; }
+.link { font-size: 14px; color: var(--soft); text-decoration: underline; text-underline-offset: 3px; }
+.link:hover { color: #fff; }
+.field select[size] { padding: 6px; }
+.field select[size] option { padding: 7px 8px; border-radius: 6px; }
+.field .hint { display: block; margin-top: 7px; font-size: 13.5px; color: var(--mute); }
+.field .hint:empty { display: none; }
+.picks { display: grid; gap: 2px; margin-top: 7px; }
+.pick { padding: 9px 12px; border-radius: 8px; text-align: left; font: 13.5px var(--mono); color: var(--soft);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pick:hover, .pick.on { background: rgba(255,255,255,.1); color: #fff; }
+.check { display: flex; align-items: flex-start; gap: 10px; margin: 0 0 14px; font-size: 14px; line-height: 1.45; color: var(--soft); }
+.check:empty { display: none; }
+.check .dot { margin-top: 6px; }
+.note { margin: 0 0 14px; font-size: 13.5px; line-height: 1.5; color: var(--mute); }
+.note code, .kv code, .keyrow code { font: 12.5px var(--mono); color: var(--soft); word-break: break-all; }
+.keyrow code { user-select: all; word-break: normal; overflow-wrap: anywhere; }
+.go { width: 100%; height: 54px; border-radius: 12px; background: #fff; color: #0b0f19; font-size: 17px; font-weight: 500;
+  transition: transform .2s; }
+.go:hover:not(:disabled) { transform: scale(1.015); }
+.ghost { width: 100%; height: 42px; margin-bottom: 14px; border-radius: 10px; border: 1px solid var(--line-2); font-size: 15px; color: var(--soft); }
+.ghost:hover:not(:disabled) { background: rgba(255,255,255,.08); color: #fff; }
+.err { margin: 12px 0 0; font-size: 14px; color: #fda4af; min-height: 0; }
+
+/* ---- build ---- */
+#build { display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 14px; padding-bottom: 7vh; text-align: center; }
+#build h1 { color: #fff; font-size: clamp(22px, 2.6vw, 30px); }
+.bar { width: min(320px, 70vw); height: 2px; border-radius: 1px; background: rgba(255,255,255,.16); overflow: hidden; }
+.bar i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--cyan), var(--violet)); transition: width .8s ease; }
+
+/* ---- call ---- */
+#caption { position: fixed; left: 50%; bottom: 19.5vh; transform: translateX(-50%); width: max-content; max-width: min(840px, 88vw);
+  padding: 7px 16px; border-radius: 10px; background: rgba(8,10,18,.55); backdrop-filter: blur(12px); text-align: center;
+  font-size: clamp(20px, 2.5vw, 31px); line-height: 1.3; opacity: 0; transition: opacity .35s ease, bottom .4s var(--ease);
+  pointer-events: none; z-index: 15; }
+#caption.on { opacity: 1; }
+#caption.you { font-size: clamp(16px, 1.7vw, 20px); color: var(--soft); }
+body.nocc #caption { display: none; }
+body.typing #caption { bottom: 28vh; }
+body[data-scene=voice] #caption { left: 35vw; max-width: 44vw; bottom: 14vh; }
+body[data-scene=call].drawer #caption { left: 37vw; max-width: 52vw; }
+#dock { position: absolute; left: 50%; bottom: 4.5vh; transform: translateX(-50%); display: flex; gap: 12px; padding: 10px;
+  border-radius: 40px; background: rgba(28,32,44,.62); border: 1px solid var(--line); backdrop-filter: blur(24px); }
+.db { width: 52px; height: 52px; border-radius: 50%; background: rgba(255,255,255,.13); display: grid; place-items: center;
+  transition: background .2s, transform .2s; }
+.db:hover { background: rgba(255,255,255,.24); transform: scale(1.05); }
+.db svg { width: 23px; height: 23px; }
+.db.on { background: #fff; color: #0b0f19; }
+.db.end { background: var(--red); }
+.db.end:hover { background: #ff5a67; }
+#say { position: absolute; left: 50%; bottom: calc(4.5vh + 88px); transform: translateX(-50%); width: min(520px, 88vw); height: 50px;
+  padding: 0 22px; border-radius: 26px; background: rgba(28,32,44,.7); border: 1px solid var(--line-2); backdrop-filter: blur(24px);
+  outline: 0; font-size: 16.5px; opacity: 0; visibility: hidden; }
+body.typing #say { opacity: 1; visibility: visible; }
+#tag { position: absolute; left: 34px; bottom: 30px; font-size: 17px; color: var(--mute); }
+#pip { position: absolute; right: 32px; bottom: 30px; width: 124px; aspect-ratio: 1; border-radius: 16px; overflow: hidden;
+  border: 1px solid var(--line-2); box-shadow: 0 16px 40px rgba(0,0,0,.5); transition: right .6s var(--ease); }
+#pip video { width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); }
+body.drawer #pip { right: calc(min(400px, 94vw) + 48px); }
+#dock, #say { transition: left .9s var(--ease), opacity .3s; }
+body.drawer #dock, body.drawer #say { left: 37vw; }
+
+#drawer { position: fixed; top: 88px; right: 24px; bottom: 24px; width: min(400px, 94vw); display: flex; flex-direction: column;
+  transform: translateX(calc(100% + 48px)); transition: transform .65s var(--ease); z-index: 25; }
+body.drawer #drawer { transform: none; }
+.tabs { display: flex; gap: 20px; padding: 20px 24px 0; border-bottom: 1px solid var(--line); }
+.tabs button { padding-bottom: 13px; font-size: 12.5px; letter-spacing: .09em; text-transform: uppercase; color: var(--mute);
+  border-bottom: 1.5px solid transparent; margin-bottom: -1px; }
+.tabs button.on { color: #fff; border-color: #fff; }
+.tabs .x { margin-left: auto; width: 26px; height: 26px; }
+.pane { flex: 1; overflow-y: auto; padding: 22px 24px 24px; scrollbar-width: thin; }
+.cap { margin: 0 0 12px; font-size: 12px; letter-spacing: .09em; text-transform: uppercase; color: var(--mute); }
+.pane .row { justify-content: flex-start; margin-bottom: 24px; }
+.clip { display: grid; grid-template-columns: 1fr auto auto auto auto; align-items: center; gap: 8px; padding: 9px 0;
+  border-bottom: 1px solid rgba(255,255,255,.07); font-size: 15px; }
+.clip small { font: 11.5px var(--mono); color: var(--mute); text-transform: uppercase; letter-spacing: .05em; }
+.clip small.ok { color: var(--green); }
+.clip small.busy { color: var(--cyan); }
+.clip .icon { width: 30px; height: 30px; }
+.clip .icon svg { width: 15px; height: 15px; }
+.clip .icon.on { color: var(--green); }
+.clip .icon.busy, .chip.busy { animation: blink 1s ease-in-out infinite; }
+.tabs button.busy::after { content: ""; display: inline-block; width: 6px; height: 6px; margin: 0 0 1px 7px; border-radius: 50%;
+  background: var(--cyan); animation: blink 1s ease-in-out infinite; }
+.making { position: sticky; top: -22px; z-index: 1; display: flex; align-items: flex-start; gap: 11px; margin: -6px -10px 18px; padding: 12px;
+  border-radius: 12px; border: 1px solid var(--line); background: rgba(16,20,33,.95); }
+.making[hidden] { display: none; }
+.making .dot { margin-top: 6px; }
+.making b { display: block; font-size: 15px; font-weight: 500; }
+.making small { display: block; margin-top: 3px; font-size: 13px; line-height: 1.45; color: var(--mute); }
+.kv { display: grid; grid-template-columns: auto 1fr; gap: 10px 18px; margin: 0 0 24px; font-size: 14.5px; }
+.kv dt { color: var(--mute); }
+.kv dd { margin: 0; text-align: right; font: 13.5px var(--mono); color: var(--ink); overflow-wrap: anywhere; }
+
+dialog { width: min(430px, 88vw); padding: 26px; border: 1px solid var(--line-2); border-radius: 18px; background: rgba(14,17,27,.97);
+  color: var(--ink); }
+dialog::backdrop { background: rgba(4,6,12,.62); backdrop-filter: blur(6px); }
+dialog h2 { margin: 0 0 8px; font-size: 19px; font-weight: 500; }
+dialog p { margin: 0 0 22px; font-size: 15px; color: var(--soft); }
+dialog div { display: flex; gap: 12px; }
+dialog .ghost { margin: 0; }
+#direct { width: min(520px, 92vw); }
+#direct h2 { margin-bottom: 16px; }
+#direct .go { height: 42px; font-size: 15px; color: #0b0f19; }
+#sure .danger { border-color: rgba(240,68,82,.6); color: #ffc2c8; }
+#sure .danger:hover { background: rgba(240,68,82,.2); color: #fff; }
+#toast { position: fixed; left: 50%; top: 92px; transform: translate(-50%, -12px); max-width: min(560px, 90vw); padding: 11px 18px;
+  border-radius: 12px; background: rgba(40,16,22,.86); border: 1px solid rgba(240,68,82,.5); backdrop-filter: blur(20px);
+  font-size: 15px; opacity: 0; visibility: hidden; transition: opacity .3s, transform .3s, visibility 0s .3s; z-index: 60; }
+#toast.on { opacity: 1; visibility: visible; transform: translate(-50%, 0); transition: opacity .3s, transform .3s; }
+#veil { position: fixed; inset: 0; display: none; place-items: center; background: rgba(34,211,238,.08);
+  border: 2px dashed rgba(255,255,255,.5); font-size: 22px; z-index: 50; pointer-events: none; }
+body.dragging #veil { display: grid; }
+
+@media (max-width: 860px) {
+  header { padding: 18px 18px; }
+  body[data-scene=voice], body[data-scene=mind] { --fx: 0vw; --fs: .6; --fy: -44vh; }
+  body[data-scene=call].drawer { --fx: 0vw; }
+  body[data-scene=voice] #caption, body[data-scene=call].drawer #caption, body.drawer #dock, body.drawer #say { left: 50%; }
+  body[data-scene=voice] #caption, body[data-scene=call].drawer #caption { max-width: 88vw; }
+  body[data-scene=voice] #caption { bottom: 60vh; }
+  #panel { right: 4vw; left: 4vw; width: auto; top: auto; bottom: 3vh; max-height: 56vh; transform: translateY(30px); }
+  body[data-scene=voice] #panel, body[data-scene=mind] #panel { transform: none; }
+  #drawer { top: auto; right: 2vw; left: 2vw; width: auto; height: 62vh; bottom: 2vh; transform: translateY(calc(100% + 40px)); }
+  .card.lead { width: 230px; } .card { width: 160px; }
+  :root { --fig: min(80vh, 150vw); }
+  body[data-scene=call] { --fy: -13vh; }
+  #dock { gap: 8px; padding: 8px; } .db { width: 46px; height: 46px; } .db svg { width: 20px; height: 20px; }
+  #tag { display: none; } #pip { width: 86px; bottom: 16vh; }
+  .next { right: 50%; transform: translateX(50%); bottom: 1.5vh; height: 44px; }
+  #face { padding-bottom: 9vh; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
+}
+</style>
+</head>
+<body data-scene="home">
+
+<div id="stage" aria-hidden="true">
+  <div class="aura"><i class="c"></i><i class="v"></i></div>
+  <div id="figure"><img id="still" alt="" /><video id="clip" playsinline muted loop></video><video id="live" playsinline autoplay muted></video></div>
+</div>
+<canvas id="motes" aria-hidden="true"></canvas>
+
+<header>
+  <button class="brand" id="brand" title="All avatars">
+    <svg viewBox="0 0 36 36" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M18 3.5a14.5 14.5 0 1 1-7.6 26.9L4.6 32l1.7-5.6A14.5 14.5 0 0 1 18 3.5Z" />
+      <circle cx="18" cy="14.5" r="4.4" />
+      <path d="M9.9 26.4c1.4-3.7 4.4-5.6 8.1-5.6s6.7 1.9 8.1 5.6" />
+    </svg>
+    SparkLive
+  </button>
+  <div id="topRight">
+    <button class="icon" id="gear" title="Engine" aria-label="Engine"></button>
+    <nav class="dots" id="dots" aria-label="Steps" hidden>
+      <button data-step="face" aria-label="Face" title="Face"></button>
+      <button data-step="voice" aria-label="Voice" title="Voice"></button>
+      <button data-step="mind" aria-label="Mind" title="Mind"></button>
+      <button data-step="call" aria-label="Meet" title="Meet" disabled></button>
+    </nav>
+    <div class="pill" id="livePill" hidden><i class="dot busy" id="liveDot"></i><span id="liveText">Connecting</span></div>
+  </div>
+</header>
+
+<section class="scene" id="home">
+  <div class="homeglow"></div>
+  <h1 id="homeTitle">Who are you calling?</h1>
+  <div class="cards" id="cards"></div>
+  <div class="quiet" id="homeNote"></div>
+</section>
+
+<section class="scene" id="face">
+  <h1>What do they look like?</h1>
+  <div class="thumbs" id="thumbs"></div>
+  <form class="ask" id="ask">
+    <input id="askInput" autocomplete="off" maxlength="400" aria-label="Describe a face"
+      placeholder="A calm woman in her late twenties, short dark bob, charcoal knit" />
+    <button type="submit" id="askGo" aria-label="Create faces" title="Create faces"></button>
+  </form>
+  <button class="link" id="photoLink">or drop a photo</button>
+  <input type="file" id="photoFile" accept="image/*" hidden />
+  <button class="next" id="faceNext" hidden>Continue</button>
+</section>
+
+<aside class="glass" id="panel" aria-live="polite"></aside>
+
+<section class="scene" id="build">
+  <h1 id="buildTitle"></h1>
+  <div class="quiet" id="buildLabel"></div>
+  <div class="bar"><i id="buildBar"></i></div>
+  <div class="err" id="buildErr"></div>
+  <button class="chip" id="buildBack" hidden>Back</button>
+  <button class="link" id="buildSkip" hidden>Meet now and finish the rest later</button>
+</section>
+
+<section class="scene" id="call">
+  <div id="tag"></div>
+  <div id="pip" hidden><video id="selfCam" playsinline autoplay muted></video></div>
+  <input id="say" autocomplete="off" maxlength="2000" placeholder="Write to them" aria-label="Write a message" />
+  <div id="dock">
+    <button class="db" id="bMic" aria-label="Microphone" title="Microphone"></button>
+    <button class="db" id="bCam" aria-label="Camera" title="Let them see you"></button>
+    <button class="db on" id="bCc" aria-label="Captions" title="Captions"></button>
+    <button class="db" id="bKey" aria-label="Write a message" title="Write a message"></button>
+    <button class="db" id="bMore" aria-label="Expression, motion, mind" title="Expression, motion, mind"></button>
+    <button class="db end" id="bEnd" aria-label="End call" title="End call"></button>
+  </div>
+</section>
+<div id="caption" aria-live="polite"></div>
+
+<aside class="glass" id="drawer">
+  <div class="tabs" id="tabs">
+    <button data-tab="express">Express</button>
+    <button data-tab="motion">Motion</button>
+    <button data-tab="mind">Mind</button>
+    <button data-tab="engine">Engine</button>
+    <button class="icon x" id="drawerX" aria-label="Close"></button>
+  </div>
+  <div class="pane" id="pane"></div>
+</aside>
+
+<dialog id="sure" aria-labelledby="sureAsk">
+  <h2 id="sureAsk"></h2>
+  <p id="sureNote"></p>
+  <div><button class="ghost" id="sureNo">Keep</button><button class="ghost danger" id="sureYes">Delete</button></div>
+</dialog>
+<dialog id="direct" aria-labelledby="directAsk">
+  <h2 id="directAsk"></h2>
+  <label class="field">What happens<textarea id="directText" rows="4" maxlength="600"></textarea></label>
+  <p id="directNote"></p>
+  <div><button class="ghost" id="directNo">Cancel</button><button class="ghost" id="directStd">Standard words</button><button class="ghost go" id="directYes">Make it</button></div>
+</dialog>
+<div id="toast" role="alert"></div>
+<div id="veil">Drop a photo to use this face</div>
+
+<script type="module">
+import { SparkLiveClient } from "/sdk/web/spark-live.js";
+
+const ORIGIN = window.location.origin;
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]));
+const cap = (s) => String(s || "").replace(/^./, (c) => c.toUpperCase());
+const svg = (d, fill) => `<svg viewBox="0 0 24 24" fill="${fill ? "currentColor" : "none"}" stroke="${fill ? "none" : "currentColor"}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+const I = {
+  gear: svg('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-2.8 1.2V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-2.9-1.2l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0-1.2-2.9H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.2-2.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 2.9 1.2l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/>'),
+  plus: svg('<path d="M12 5v14M5 12h14"/>'),
+  spark: svg('<path d="M12 2.5c.6 5 2.5 6.9 7.5 7.5-5 .6-6.9 2.5-7.5 7.5-.6-5-2.5-6.9-7.5-7.5 5-.6 6.9-2.5 7.5-7.5Z"/><path d="M19 16.5c.2 1.7.8 2.3 2.5 2.5-1.7.2-2.3.8-2.5 2.5-.2-1.7-.8-2.3-2.5-2.5 1.7-.2 2.3-.8 2.5-2.5Z"/>', true),
+  play: svg('<path d="M7 4.5v15l13-7.5Z"/>', true),
+  pause: svg('<path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/>', true),
+  mic: svg('<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/>'),
+  micOff: svg('<path d="M9 9v2a3 3 0 0 0 4.7 2.5M15 10.5V6a3 3 0 0 0-5.7-1.3M5.5 11a6.5 6.5 0 0 0 10.3 5.3M18.5 11a6.5 6.5 0 0 1-.4 2.2M12 17.5V21M4 4l16 16"/>'),
+  cam: svg('<rect x="3" y="6.5" width="12.5" height="11" rx="2.5"/><path d="m15.5 10.5 5.5-3v9l-5.5-3"/>'),
+  cc: svg('<rect x="3" y="5.5" width="18" height="13" rx="3"/><path d="M10.5 10.2a2.2 2.2 0 1 0 0 3.6M17 10.2a2.2 2.2 0 1 0 0 3.6"/>'),
+  key: svg('<rect x="2.5" y="6" width="19" height="12" rx="2.5"/><path d="M6.5 10h.01M10 10h.01M13.5 10h.01M17 10h.01M7.5 14h9"/>'),
+  end: svg('<path d="M3.5 14.5c-.7-1.3-.7-2.7.3-3.7 4.5-4.3 11.9-4.3 16.4 0 1 1 1 2.4.3 3.7l-.5.9c-.3.5-.9.7-1.4.5l-2.7-1c-.5-.2-.8-.7-.8-1.2v-1.5a9.5 9.5 0 0 0-6.2 0v1.5c0 .5-.3 1-.8 1.2l-2.7 1c-.5.2-1.1 0-1.4-.5Z"/>', true),
+  pencil: svg('<path d="M4 20h4L19.5 8.5a2.1 2.1 0 0 0-3-3L5 17v3ZM14.5 7.5l3 3"/>'),
+  redo: svg('<path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/>'),
+  x: svg('<path d="M6 6l12 12M18 6 6 18"/>'),
+  bin: svg('<path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l1 12.5h9l1-12.5M10 10.5v6M14 10.5v6"/>'),
+};
+// The engine paints a head-and-shoulders portrait; this keeps it sitting in the dark room.
+const ROOM_LOOK = " Deep charcoal studio backdrop, soft rim light.";
+const STEPS = ["face", "voice", "mind", "call"];
+
+const S = {
+  scene: "home", health: null, avatars: [], styles: {}, minds: {}, needs: {}, providers: [], moods: [], runtime: {}, agent: {},
+  draft: null, edit: "", slug: "", client: null, mic: false, cam: false, tab: "express",
+  audio: null, tested: {}, models: {}, motion: null, fps: 0, mood: "",
+  forge: null, made: null, move: { name: "", prompt: "" }, playing: {},
+};
+
+const j = async (url, opts) => {
+  try {
+    const r = await fetch(url, opts);
+    const d = await r.json().catch(() => ({}));
+    return r.ok || d.error ? d : { ...d, ok: false, error: `HTTP ${r.status}` };
+  } catch (e) { return { ok: false, error: e.message || "network error" }; }
+};
+const send = (url, body, method = "POST") =>
+  j(url, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+
+async function readSSE(url, body, onEvent, signal) {
+  const resp = await fetch(url, {
+    method: "POST", headers: { "Content-Type": "application/json", Accept: "text/event-stream" }, body: JSON.stringify(body), signal,
+  });
+  if (!resp.ok) throw new Error((await resp.json().catch(() => ({}))).error || `HTTP ${resp.status}`);
+  const reader = resp.body.getReader();
+  const dec = new TextDecoder();
+  let buf = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    let cut;
+    while ((cut = buf.indexOf("\n\n")) !== -1) {
+      const frame = buf.slice(0, cut);
+      buf = buf.slice(cut + 2);
+      for (const line of frame.split("\n")) {
+        if (!line.startsWith("data:")) continue;
+        let ev;
+        try { ev = JSON.parse(line.slice(5)); } catch { continue; }
+        onEvent(ev);
+      }
+    }
+  }
+}
+
+let toastTimer;
+function toast(msg) {
+  $("toast").textContent = String(msg || "Something went wrong.");
+  $("toast").classList.add("on");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => $("toast").classList.remove("on"), 5200);
+}
+
+// Nothing deleted here can be brought back, so it is asked first. Keep is where the focus starts.
+function sure(ask, note) {
+  const d = $("sure");
+  $("sureAsk").textContent = ask;
+  $("sureNote").textContent = note;
+  d.returnValue = "";
+  d.showModal();
+  $("sureNo").focus();
+  return new Promise((done) => d.addEventListener("close", () => done(d.returnValue === "yes"), { once: true }));
+}
+$("sureYes").addEventListener("click", () => $("sure").close("yes"));
+$("sureNo").addEventListener("click", () => $("sure").close());
+
+// A clip is filmed from a sentence. Making one shows the sentence, to keep or to rewrite: the words
+// are how its maker says what the avatar does. Answers the words, or null when it is called off.
+function direct(c) {
+  const d = $("direct"), box = $("directText"), std = c.default_direction || "";
+  const offerStd = () => { $("directStd").hidden = !std || box.value.trim() === std; };
+  $("directAsk").textContent = `Make ${c.title}${c.status === "ready" ? " again" : ""}`;
+  $("directNote").textContent = c.category === "idle"
+    ? "Say what they do, small and quiet. The clip starts and ends on the portrait, and the camera stays still."
+    : "Say what they do. The clip starts and ends on the portrait.";
+  box.value = c.direction || std;
+  box.oninput = offerStd;
+  $("directStd").onclick = () => { box.value = std; offerStd(); box.focus(); };
+  offerStd();
+  d.returnValue = "";
+  d.showModal();
+  box.focus();
+  return new Promise((done) => d.addEventListener("close", () => done(d.returnValue === "yes" ? box.value.trim() : null), { once: true }));
+}
+$("directYes").addEventListener("click", () => $("direct").close("yes"));
+$("directNo").addEventListener("click", () => $("direct").close());
+
+/* ---------- data ---------- */
+const entities = () => S.health?.available_entities || [];
+const nameOf = (slug) => S.minds[slug]?.name || S.avatars.find((a) => a.slug === slug)?.name?.replace(/^./, (c) => c.toUpperCase()) || cap(slug);
+const portraitOf = (slug) => S.health?.portraits?.[slug]?.url || "";
+const provider = (id) => S.providers.find((p) => p.id === id) || S.providers[0] || { id: "local", label: "This Spark" };
+
+async function loadHealth() {
+  const h = await j("/health");
+  S.health = h && h.ok !== false ? h : null;
+  return S.health;
+}
+async function loadAll() {
+  const [a, p] = await Promise.all([j("/v1/studio/avatars"), j("/v1/mind/providers")]);
+  await loadHealth(); // after the avatars: listing them is what tells a newly started engine who is here
+  S.avatars = a.avatars || [];
+  S.styles = a.voice_styles || {};
+  S.canRecord = Boolean(a.can_record_voice);
+  S.providers = p.providers || [];
+  S.moods = p.moods || [];
+  S.runtime = p.runtime || {};
+  S.agent = p.agent || {};
+  await loadMinds();
+}
+async function loadMinds() {
+  await Promise.all(entities().map(async (slug) => {
+    const r = await j(`/v1/mind/${encodeURIComponent(slug)}`);
+    S.minds[slug] = r.mind || null;
+    S.needs[slug] = r.needs || ""; // what a call still lacks: "mind" (nothing to think with), "key" or "agent"
+  }));
+}
+// A first run has two things to learn: an avatar needs a mind, and the microphone needs https.
+const NEED = {
+  mind: { label: "Needs a mind", why: (n) => `${n} has a face and a voice, and nothing to think with yet. Choose a provider, add your key and pick a model.` },
+  key: { label: "Needs a key", why: (n) => `${n}'s provider has no key on this box. Add it below to call.` },
+  agent: { label: "Agent not attached", why: (n) => `${n} thinks with an agent of your own, and it is not attached right now. Run the command below where it is signed in.` },
+};
+const canTalk = () => Boolean(navigator.mediaDevices?.getUserMedia);
+const talkHere = () => (S.health?.https_port ? `https://${window.location.hostname}:${S.health.https_port}/` : "");
+function blankMind() {
+  const hasLocal = Boolean(S.health?.capabilities?.llm);
+  const keyed = S.providers.find((p) => p.needs_key && p.has_key);
+  return { name: "", persona: "", brain: { mode: "direct", provider: hasLocal ? "local" : keyed?.id || "anthropic", model: "", base_url: "", runtime_url: "" } };
+}
+
+/* ---------- the room ---------- */
+function go(scene) {
+  S.scene = scene;
+  document.body.dataset.scene = scene;
+  const creating = Boolean(S.draft) && STEPS.includes(scene) && scene !== "call";
+  $("dots").hidden = !creating;
+  $("gear").hidden = scene !== "home";
+  $("livePill").hidden = scene !== "call";
+  if (creating) {
+    const at = STEPS.indexOf(scene);
+    S.draft.reached = Math.max(S.draft.reached, at);
+    $("dots").querySelectorAll("button").forEach((b, i) => {
+      b.classList.toggle("on", i === at);
+      b.classList.toggle("done", i < at);
+      b.disabled = i > S.draft.reached || i === 3;
+    });
+  }
+  if (scene !== "call") closeDrawer();
+  if (scene !== "voice") stopVoice();
+}
+function setStill(url, forming = false) {
+  const img = $("still");
+  $("figure").classList.toggle("has", Boolean(url));
+  if (!url) return;
+  if (img.getAttribute("src") !== url) img.src = url;
+  img.classList.remove("form");
+  if (forming) { void img.offsetWidth; img.classList.add("form"); }
+}
+
+const motes = (() => {
+  const cv = $("motes"), ctx = cv.getContext("2d");
+  let pts = [], raf = 0, on = false, last = 0;
+  const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const spawn = () => ({ a: Math.random() * 6.283, r: 0.75 + Math.random() * 0.55, v: 0.002 + Math.random() * 0.005, s: 0.6 + Math.random() * 1.6, w: (Math.random() - 0.5) * 0.012 });
+  function frame(now) {
+    const dt = Math.min(6, (now - (last || now)) / 16.7) || 1; // paced by the clock, not the frame rate
+    last = now;
+    const w = (cv.width = cv.clientWidth * devicePixelRatio), h = (cv.height = cv.clientHeight * devicePixelRatio);
+    const box = $("stage").getBoundingClientRect();
+    const cx = (box.left + box.width / 2) * devicePixelRatio, cy = (box.top + box.height * 0.5) * devicePixelRatio;
+    const rx = box.width * 0.36 * devicePixelRatio, ry = box.height * 0.46 * devicePixelRatio;
+    ctx.clearRect(0, 0, w, h);
+    if (on && pts.length < 220) for (let i = 0; i < 5 * dt; i++) pts.push(spawn());
+    pts = pts.filter((p) => p.r > 0.12);
+    for (const p of pts) {
+      p.r -= p.v * dt * (on ? 1 : 2.4); p.a += p.w * dt;
+      const x = cx + Math.cos(p.a) * rx * p.r, y = cy + Math.sin(p.a) * ry * p.r;
+      ctx.fillStyle = `rgba(${Math.cos(p.a) < 0 ? "140,232,255" : "196,178,255"},${Math.min(1, (p.r - 0.12) * 1.5)})`;
+      ctx.beginPath(); ctx.arc(x, y, p.s * devicePixelRatio, 0, 6.283); ctx.fill();
+    }
+    raf = pts.length || on ? requestAnimationFrame(frame) : (ctx.clearRect(0, 0, w, h), (last = 0));
+  }
+  return {
+    start() { if (still) return; on = true; if (!raf) raf = requestAnimationFrame(frame); },
+    stop() { on = false; },
+  };
+})();
+
+/* ---------- home ---------- */
+function renderHome() {
+  const ents = entities();
+  const active = S.health?.entity;
+  const order = [...ents].sort((a, b) => (b === active) - (a === active));
+  $("homeTitle").textContent = S.health ? (ents.length ? "Who are you calling?" : "Give a mind a face.") : "Waking the engine";
+  $("homeNote").innerHTML = !S.health ? "SparkLive is waiting for Glitter to come up on this box."
+    : canTalk() ? ""
+    : talkHere() ? `Here you can type. To talk, open <a class="link" href="${esc(talkHere())}">${esc(talkHere())}</a>: browsers allow the microphone only over https.`
+    : "Here you can type. Browsers allow the microphone only over https or on localhost: the README has two ways to talk from another computer.";
+  $("cards").innerHTML = order.map((slug, i) => `
+    <div class="card${i === 0 ? " lead" : ""}">
+      <button class="face" data-call="${esc(slug)}">
+        <span class="ph">${portraitOf(slug) ? `<img src="${esc(portraitOf(slug))}" alt="" />` : ""}</span>${esc(nameOf(slug))}
+        ${NEED[S.needs[slug]] ? `<small class="need">${NEED[S.needs[slug]].label}</small>` : ""}
+      </button>
+      ${slug === active ? '<i class="dot ok live" title="On stage"></i>' : ""}
+      <button class="icon edit" data-edit="${esc(slug)}" aria-label="Edit ${esc(nameOf(slug))}" title="Mind">${I.pencil}</button>
+      ${S.avatars.find((a) => a.slug === slug)?.removable ? `<button class="icon bin" data-bin="${esc(slug)}" aria-label="Delete ${esc(nameOf(slug))}" title="Delete">${I.bin}</button>` : ""}
+    </div>`).join("") + (S.health ? `
+    <div class="card"><button class="face" data-new="1"><span class="ph new">${I.plus}</span>New</button></div>` : "");
+}
+$("cards").addEventListener("click", (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  if (b.dataset.call) (S.needs[b.dataset.call] ? openEdit(b.dataset.call) : startCall(b.dataset.call));
+  else if (b.dataset.edit) openEdit(b.dataset.edit);
+  else if (b.dataset.bin) removeAvatar(b.dataset.bin);
+  else if (b.dataset.new) startNew();
+});
+async function removeAvatar(slug) {
+  const name = nameOf(slug);
+  if (!(await sure(`Delete ${name}?`, `${name}'s face, voice, clips and mind leave this box. This cannot be undone.`))) return;
+  const r = await j(`/v1/studio/avatars/${encodeURIComponent(slug)}`, { method: "DELETE" });
+  if (!r.ok) return toast(r.error);
+  const mind = await j(`/v1/mind/${encodeURIComponent(slug)}`, { method: "DELETE" });
+  if (!mind.ok) toast(`${name} is deleted, but its mind stayed: ${mind.error || "try again from a new avatar of that name"}`);
+  delete S.minds[slug]; delete S.needs[slug];
+  await loadAll();
+  renderHome();
+}
+async function goHome() {
+  S.draft = null; S.edit = "";
+  go("home");
+  setStill("");
+  await loadAll();
+  renderHome();
+}
+$("brand").addEventListener("click", () => (S.scene === "call" ? endCall() : goHome()));
+
+/* ---------- face ---------- */
+function startNew() {
+  S.draft = { portraits: [], pick: -1, voices: [], voice: -1, style: "warm", busyFace: false, busyVoice: false, reached: 0, mind: blankMind() };
+  S.edit = "";
+  setStill("");
+  renderThumbs();
+  go("face");
+  setTimeout(() => $("askInput").focus(), 400);
+}
+function renderThumbs() {
+  const d = S.draft;
+  if (!d) return;
+  $("thumbs").innerHTML = d.portraits.map((p, i) => p
+    ? `<button class="thumb${i === d.pick ? " sel" : ""}" data-i="${i}" aria-label="Face ${i + 1}"><img src="${p}" alt="" /></button>`
+    : `<span class="thumb wait"></span>`).join("");
+  $("faceNext").hidden = d.pick < 0;
+  $("ask").classList.toggle("busy", d.busyFace);
+  $("askGo").disabled = d.busyFace;
+}
+function pickFace(i, forming = false) {
+  S.draft.pick = i;
+  setStill(S.draft.portraits[i], forming);
+  renderThumbs();
+}
+$("thumbs").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-i]");
+  if (b) pickFace(Number(b.dataset.i));
+});
+$("ask").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const d = S.draft, prompt = $("askInput").value.trim();
+  if (!d || d.busyFace) return;
+  if (!prompt) return $("askInput").focus();
+  d.busyFace = true;
+  const base = d.portraits.length;
+  d.portraits.push(null, null, null);
+  renderThumbs();
+  motes.start();
+  let first = true;
+  try {
+    await readSSE("/v1/studio/generate-portraits-stream", { prompt: prompt + ROOM_LOOK, count: 3, size: "768x768" }, (ev) => {
+      if (ev.type === "portrait") {
+        d.portraits[base + ev.index] = `data:image/png;base64,${ev.image_b64}`;
+        if (first) { first = false; pickFace(base + ev.index, true); } else renderThumbs();
+      } else if (ev.type === "error") toast(ev.error);
+    });
+  } catch (err) { toast(err.message); }
+  d.portraits = d.portraits.filter(Boolean);
+  d.pick = Math.min(d.pick, d.portraits.length - 1);
+  d.busyFace = false;
+  motes.stop();
+  renderThumbs();
+});
+function usePhoto(file) {
+  if (!S.draft || !file || !file.type.startsWith("image/")) return;
+  const r = new FileReader();
+  r.onload = () => { S.draft.portraits.push(String(r.result)); pickFace(S.draft.portraits.length - 1, true); };
+  r.readAsDataURL(file);
+}
+$("photoLink").addEventListener("click", () => $("photoFile").click());
+$("photoFile").addEventListener("change", (e) => usePhoto(e.target.files?.[0]));
+window.addEventListener("dragover", (e) => { if (S.scene === "face") { e.preventDefault(); document.body.classList.add("dragging"); } });
+window.addEventListener("dragleave", (e) => { if (!e.relatedTarget) document.body.classList.remove("dragging"); });
+window.addEventListener("drop", (e) => {
+  document.body.classList.remove("dragging");
+  if (S.scene !== "face") return;
+  e.preventDefault();
+  usePhoto(e.dataTransfer.files?.[0]);
+});
+$("faceNext").addEventListener("click", () => showVoice());
+$("dots").addEventListener("click", (e) => {
+  const step = e.target.closest("button")?.dataset.step;
+  if (step === "face") go("face");
+  else if (step === "voice") showVoice();
+  else if (step === "mind") showMind();
+});
+
+/* ---------- voice ---------- */
+const spoken = (text) => String(text || "").replace(/\[[^\]]*\]\s*/g, "").trim();
+function peaks(wavB64, n = 26) {
+  try {
+    const bin = atob(wavB64), total = Math.floor((bin.length - 44) / 2), stride = Math.max(1, Math.floor(total / n));
+    const at = (k) => { const v = bin.charCodeAt(44 + k * 2) | (bin.charCodeAt(45 + k * 2) << 8); return Math.abs(v > 32767 ? v - 65536 : v) / 32768; };
+    return Array.from({ length: n }, (_, b) => {
+      let peak = 0;
+      for (let k = b * stride; k < (b + 1) * stride && k < total; k += 5) peak = Math.max(peak, at(k));
+      return Math.max(0.12, Math.min(1, peak * 1.7));
+    });
+  } catch { return Array.from({ length: n }, (_, k) => 0.25 + 0.5 * Math.abs(Math.sin(k * 0.6))); }
+}
+function showVoice() {
+  if (!S.draft || S.draft.pick < 0) return;
+  go("voice");
+  renderVoice();
+  if (!S.draft.voices.length && !S.draft.busyVoice) rollVoices();
+}
+function renderVoice() {
+  const d = S.draft;
+  if (!d || S.scene !== "voice") return;
+  const keys = Object.keys(S.styles).length ? Object.keys(S.styles) : ["warm"];
+  $("panel").innerHTML = `
+    <h2>Voice</h2>
+    <div id="voices">${d.voices.map((v, i) => v ? `
+      <button class="voice${i === d.voice ? " sel" : ""}" data-v="${i}">
+        <span class="pl">${S.audio?.i === i ? I.pause : I.play}</span>
+        <span class="wave">${v.peaks.map((p) => `<i style="height:${Math.round(p * 100)}%"></i>`).join("")}</span>
+        <span>${esc(v.label)}</span>
+      </button>` : `<div class="voice wait">Finding a voice</div>`).join("")}</div>
+    ${d.recording ? `<div class="rec">Read this aloud, then stop.<q>${esc(spoken(S.styles[d.style]?.text) || "Hey there, nice to meet you. Take your time and tell me what we are making today.")}</q>
+      <div class="row"><button class="chip on" id="recStop">Stop recording</button></div></div>` : `
+    <div class="row">
+      <button class="chip" id="roll" ${d.busyVoice ? "disabled" : ""}>Roll again</button>
+      ${S.canRecord ? `<button class="chip" id="recGo" ${d.busyVoice ? "disabled" : ""}>Record your own</button>` : ""}
+    </div>`}
+    <div class="styles">${keys.map((k) => `<button data-style="${esc(k)}" class="${k === d.style ? "on" : ""}">${esc(k)}</button>`).join("")}</div>
+    <button class="go" id="voiceNext" ${d.voice < 0 ? "disabled" : ""}>Continue</button>`;
+}
+async function rollVoices() {
+  const d = S.draft;
+  if (!d || d.busyVoice) return;
+  stopVoice();
+  d.busyVoice = true;
+  d.voices = d.voices.filter((v) => v?.own);
+  const base = d.voices.length;
+  d.voices.push(null, null, null);
+  d.voice = d.voices.findIndex((v) => v?.own);
+  renderVoice();
+  try {
+    await readSSE("/v1/studio/roll-voices-stream", { count: 3, style: d.style, portrait_b64: d.portraits[d.pick] }, (ev) => {
+      if (ev.type === "voice") {
+        d.voices[base + ev.index] = { wav: ev.wav_b64, codes: ev.voice_codes || null, text: ev.text, peaks: peaks(ev.wav_b64),
+          label: `${cap(d.style)} ${base + ev.index + 1 - d.voices.filter((v) => v?.own).length}` };
+        if (d.voice < 0) d.voice = base + ev.index;
+        renderVoice();
+      } else if (ev.type === "error") toast(ev.error);
+    });
+  } catch (err) { toast(err.message); }
+  d.voices = d.voices.filter(Boolean);
+  d.voice = Math.min(d.voice, d.voices.length - 1);
+  d.busyVoice = false;
+  renderVoice();
+}
+function stopVoice() {
+  if (!S.audio) return;
+  S.audio.el.pause();
+  S.audio = null;
+  document.body.classList.remove("speaking");
+  setCaption("");
+  renderVoice();
+}
+function playVoice(i) {
+  const v = S.draft?.voices[i];
+  if (!v) return;
+  const same = S.audio?.i === i;
+  stopVoice();
+  S.draft.voice = i;
+  if (same) return renderVoice();
+  const el = new Audio(`data:audio/wav;base64,${v.wav}`);
+  S.audio = { el, i };
+  renderVoice();
+  document.body.classList.add("speaking");
+  setCaption(spoken(v.text));
+  const tick = () => {
+    if (S.audio?.el !== el) return;
+    const bars = $("panel").querySelectorAll(`[data-v="${i}"] .wave i`);
+    const lit = el.duration ? (el.currentTime / el.duration) * bars.length : 0;
+    bars.forEach((b, k) => b.classList.toggle("on", k <= lit));
+    requestAnimationFrame(tick);
+  };
+  el.addEventListener("ended", stopVoice);
+  el.play().then(tick).catch(stopVoice);
+}
+
+let rec = null;
+const REC_MAX_S = 25;  // the voice model's audio encoder takes under 30 seconds
+function wavOf(chunks, rate) {
+  const n = chunks.reduce((a, c) => a + c.length, 0), buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf);
+  const str = (o, s) => [...s].forEach((c, k) => v.setUint8(o + k, c.charCodeAt(0)));
+  str(0, "RIFF"); v.setUint32(4, 36 + n * 2, true); str(8, "WAVEfmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true);
+  v.setUint16(22, 1, true); v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true);
+  v.setUint16(34, 16, true); str(36, "data"); v.setUint32(40, n * 2, true);
+  let o = 44;
+  for (const c of chunks) for (const x of c) { v.setInt16(o, Math.max(-32768, Math.min(32767, Math.round(x * 32767))), true); o += 2; }
+  let bin = "";
+  const bytes = new Uint8Array(buf);
+  for (let k = 0; k < bytes.length; k += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(k, k + 0x8000));
+  return { b64: btoa(bin), seconds: n / rate };
+}
+async function recordStart() {
+  const d = S.draft;
+  try {
+    if (!navigator.mediaDevices?.getUserMedia) throw new Error("the microphone needs https or localhost");
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const ctx = new AudioContext({ sampleRate: 44100 });  // the rate the voice is cloned at
+    const node = ctx.createScriptProcessor(4096, 1, 1);
+    const chunks = [];
+    let heard = 0;
+    node.onaudioprocess = (ev) => {
+      chunks.push(new Float32Array(ev.inputBuffer.getChannelData(0)));
+      heard += ev.inputBuffer.length;
+      if (heard >= REC_MAX_S * ctx.sampleRate) recordStop();
+    };
+    ctx.createMediaStreamSource(stream).connect(node);
+    node.connect(ctx.destination);
+    rec = { stream, ctx, chunks };
+    stopVoice();
+    d.recording = true;
+    renderVoice();
+  } catch (err) { toast(`Could not record: ${err.message}`); }
+}
+async function recordStop() {
+  if (!rec) return;
+  const { stream, ctx, chunks } = rec;
+  rec = null;  // the recorder keeps hearing until it is closed: stop only once
+  stream.getTracks().forEach((t) => t.stop());  // the microphone is let go even if the draft is gone
+  await ctx.close();
+  const d = S.draft;
+  if (!d) return;
+  const { b64, seconds } = wavOf(chunks, ctx.sampleRate);
+  d.recording = false;
+  if (seconds < 4) toast("That was short. Read the whole line so the voice has enough to learn from.");
+  else {
+    d.voices = d.voices.filter((v) => !v?.own);
+    d.voices.unshift({ wav: b64, codes: null, own: true, label: "Your recording", peaks: peaks(b64),
+      text: spoken(S.styles[d.style]?.text) || "Hey there, nice to meet you. Take your time and tell me what we are making today." });
+    d.voice = 0;
+  }
+  renderVoice();
+}
+
+/* ---------- mind ---------- */
+// One form, used while making an avatar (in the panel) and for one that exists (drawer or panel).
+function mindForm(root, mind, { action, onSubmit, title = true, why = "" }) {
+  const m = structuredClone(mind);
+  const b = m.brain;
+  let note = "", busy = false, key = "", rtKey = ""; // typed keys live here until saved, never in the mind
+  let replacing = false, typing = false, picking = false, savingKey = false, filter = "";
+  const q = (sel) => root.querySelector(sel);
+  // What a check's answer belongs to. An attached agent is checked once each time it attaches.
+  const sig = () => provider(b.provider).attach ? `${b.provider}|${S.agent.connected ? S.agent.since : ""}|${mind.name}` : `${b.provider}|${b.base_url}|${b.model}`;
+  const form = (root.form = {}); // the panel is reused: an answer that arrives late must not paint the next form
+
+  function draw() {
+    if (root.form !== form) return;
+    // Leaving a field redraws the form. Under a button that is being pressed that would swallow its click.
+    if (root.querySelector("button:active")) return void setTimeout(draw, 40);
+    const p = provider(b.provider), rt = S.runtime;
+    const direct = b.mode !== "runtime";
+    root.innerHTML = `
+      ${title ? "<h2>Mind</h2>" : ""}
+      ${why ? `<p class="note">${esc(why)}</p>` : ""}
+      <label class="field">Name<input class="f-name" maxlength="40" placeholder="Nova" value="${esc(m.name)}" /></label>
+      ${direct ? `<label class="field">How do they come across?<textarea class="f-persona" rows="3" maxlength="4000"
+        placeholder="Warm, curious, quick to laugh. Speaks plainly.">${esc(m.persona)}</textarea></label>` : ""}
+      <div class="field" style="margin-bottom:0">Brain</div>
+      <div class="seg"><button data-mode="direct" class="${direct ? "on" : ""}">Direct model</button><button data-mode="runtime" class="${direct ? "" : "on"}">Enntity Runtime</button></div>
+      ${direct ? `
+        <label class="field">Provider<select class="f-provider">${[["A model", false], ["An agent of your own", true]].map(([group, own]) => `<optgroup label="${group}">${
+          S.providers.filter((x) => Boolean(x.attach) === own).map((x) => `<option value="${esc(x.id)}" ${x.id === b.provider ? "selected" : ""}>${esc(x.label)}</option>`).join("")}</optgroup>`).join("")}</select></label>
+        ${p.attach ? `<p class="note" style="margin-bottom:9px">Run this where ${esc(p.label)} is signed in, in a SparkLive folder. With none there, <code>git clone https://github.com/Enntity/sparklive</code> first: it needs only Python.</p>
+          <div class="keyrow"><code class="f-cmd">${esc(attachCommand(p))}</code><button class="link f-copy">Copy</button></div>` : ""}
+        ${p.id === "custom" || p.id === "ollama" ? `<label class="field">Endpoint<input class="f-base" placeholder="${esc(p.base_url || "https://host/v1")}" value="${esc(b.base_url)}" /></label>` : ""}
+        ${!p.key_env ? "" : p.has_key && !replacing
+          ? `<div class="keyrow"><i class="dot ok"></i><span>Key saved on this box</span><button class="link f-replace">Replace</button></div>`
+          : `<label class="field">API key<input class="f-key" type="password" autocomplete="off" value="${esc(key)}"
+              placeholder="${p.needs_key ? "Paste your key. It stays on this box." : "Only if the endpoint asks for one"}" /></label>`}
+        ${p.id === "local" || p.attach ? "" : modelField(p)}
+        <div class="check f-check">${checkLine()}</div>
+        ${note || p.note ? `<p class="note">${esc(note || p.note)}</p>` : ""}` : `
+        <div class="modelrow"><i class="dot ${rt.connected ? "ok" : "warn"}"></i>
+          <span class="mn">${rt.connected ? esc(rt.entity || rt.name || "Connected") : "Not connected yet"}</span><span class="ms">${esc(rt.connected ? rt.runtime || "runtime" : "")}</span></div>
+        <label class="field">Runtime address<input class="f-rt" placeholder="ws:// or wss:// address of the runtime" value="${esc(b.runtime_url)}" /></label>
+        <label class="field">Access token<input class="f-rtkey" type="password" autocomplete="off" value="${esc(rtKey)}" placeholder="${rt.has_token ? "Saved on this box. Paste to replace." : "From the runtime's owner"}" /></label>
+        <p class="note">This avatar becomes the face and voice of an entity on an Enntity Runtime. Identity, memory and character stay with the runtime; SparkLive performs what it says and does. Leave the address empty to let a runtime or any agent attach from its side at <code>${esc(ORIGIN.replace(/^http/, "ws"))}/ws/agent</code>.</p>`}
+      <button class="go f-go" ${busy ? "disabled" : ""}>${esc(action(m.name.trim()))}</button>
+      <p class="err f-err"></p>`;
+    if (direct) { loadModels(); check(); watchAgent(); }
+  }
+  // The command that attaches an agent of your own to this box, from wherever it is signed in.
+  const attachCommand = (p) => `./bin/sparklive attach --url ${ORIGIN}${ORIGIN.startsWith("https:") ? " --insecure" : ""}${S.agent.needs_token ? " --token YOUR_AGENT_TOKEN" : ""} --no-auto-config ${p.attach}`;
+  const attached = (p) => Boolean(S.agent.connected && (!S.agent.adapter || S.agent.adapter === p.id));
+  // An agent attaches from outside this page: look for it while its command is on screen, and check it when it arrives.
+  let watching = 0;
+  const onScreen = () => (root.closest("#drawer") ? document.body.classList.contains("drawer") : getComputedStyle(root).visibility !== "hidden");
+  function watchAgent() {
+    if (watching || !provider(b.provider).attach) return;
+    watching = setInterval(async () => {
+      // a form that left the screen is drawn anew when it comes back, and watches again then
+      if (root.form !== form || !onScreen() || !q(".f-check") || !provider(b.provider).attach) { clearInterval(watching); watching = 0; return; }
+      const was = JSON.stringify(S.agent);
+      S.agent = (await j("/v1/mind/providers").catch(() => ({}))).agent || S.agent;
+      if (was === JSON.stringify(S.agent) || root.form !== form || !q(".f-check")) return;
+      q(".f-check").innerHTML = checkLine(); // only this line: someone may be typing above it
+      check();
+    }, 2000);
+  }
+  function read() {
+    m.name = q(".f-name")?.value ?? m.name;
+    m.persona = q(".f-persona")?.value ?? m.persona;
+    if (q(".f-base")) b.base_url = q(".f-base").value.trim();
+    if (q("input.f-model") || q(".f-model")?.value) b.model = q(".f-model").value.trim();
+    if (q(".f-rt")) b.runtime_url = q(".f-rt").value.trim();
+    if (q(".f-key")) key = q(".f-key").value.trim();
+    if (q(".f-rtkey")) rtKey = q(".f-rtkey").value.trim();
+    return m;
+  }
+  async function saveKeys() {
+    if (key && b.mode !== "runtime") {
+      const whose = b.provider; // the provider may be changed while the key is on its way
+      const r = await send("/v1/mind/keys", { provider: whose, api_key: key, base_url: b.base_url });
+      if (!r.ok) throw new Error(r.error);
+      provider(whose).has_key = true;
+      for (const was of Object.keys(S.tested)) if (was.startsWith(`${whose}|`)) delete S.tested[was]; // checked with the old key
+      key = "";
+      if (q(".f-key")) q(".f-key").value = "";
+    }
+    if (rtKey && b.mode === "runtime") {
+      const r = await send("/v1/mind/keys", { provider: "runtime", api_key: rtKey, base_url: b.runtime_url });
+      if (!r.ok) throw new Error(r.error);
+      S.runtime.has_token = true;
+      rtKey = "";
+      if (q(".f-rtkey")) q(".f-rtkey").value = "";
+    }
+  }
+  // The models an endpoint lists, kept per provider, address and key state: {busy} | {models} | {error}.
+  const listKey = () => `${b.provider}|${b.base_url}|${provider(b.provider).has_key}`;
+  // A long list opens on the quick models: an avatar that waits to answer is not live. Any other is a search away.
+  const QUICK = /(^|[-/_.:])(flash|mini|haiku|lite|fast|instant|nano|small)($|[-/_.:\d])/i;
+  const picks = (models) => {
+    const words = filter.toLowerCase().split(/\s+/).filter(Boolean);
+    // Unsearched, a long list shows the quick models of the makers most people know, without the special variants (":batch").
+    const known = (id) => (/^(google|anthropic|openai)\//.test(id) ? 0 : 1);
+    const quick = !words.length && models.length > 8 ? models.filter((id) => QUICK.test(id) && !id.includes(":")).sort((x, y) => known(x) - known(y)) : [];
+    const rows = words.length ? models.filter((id) => words.every((w) => id.toLowerCase().includes(w))) : quick.length ? quick : models;
+    return rows.slice(0, 8).map((id) => `<button class="pick ${id === b.model ? "on" : ""}" data-model="${esc(id)}">${esc(id)}</button>`).join("")
+      + `<span class="hint">${!rows.length ? "No model matches that." : rows.length > 8 ? `${rows.length - 8} more. ${words.length ? "Keep typing to narrow them." : "Search for any of them."}`
+        : quick.length ? "These are the quick ones. Search for any other." : ""}</span>`;
+  };
+  function modelField(p) {
+    const L = S.models[listKey()], n = L?.models?.length || 0;
+    const byHand = `<input class="f-model" placeholder="${esc(p.default_model || "the model's id")}" value="${esc(b.model)}" />`;
+    if (p.id === "custom" && !b.base_url) return `<div class="field">Model<span class="hint">Enter the endpoint to see its models.</span></div>`;
+    if (!L || L.busy) return `<div class="field">Model<span class="hint">Loading the models…</span></div>`;
+    if (!n && p.needs_key && !p.has_key) return `<div class="field">Model<span class="hint">Paste your key to see the models.</span></div>`;
+    if (!n) return `<div class="field">Model${byHand}<span class="hint">${esc(L.error)} <button class="link f-retry">Try again</button></span></div>`;
+    if (typing) return `<div class="field">Model${byHand}<span class="hint"><button class="link f-typing">Choose from the list</button></span></div>`;
+    if (b.model && !picking) return `<div class="field" style="margin-bottom:0">Model</div>
+      <button class="modelrow f-pick" style="margin-top:7px"><span class="mn">${esc(b.model)}</span><span class="ms">Change</span></button>`;
+    return `<div class="field">Model
+      ${n > 8 ? `<input class="f-filter" type="search" placeholder="Search ${n} models" value="${esc(filter)}" />` : ""}
+      <div class="picks">${picks(L.models)}</div>
+      <span class="hint"><button class="link f-typing">Type a model id instead</button></span></div>`;
+  }
+  function loadModels() {
+    const p = provider(b.provider), at = listKey();
+    if (p.id === "local" || p.attach || (p.id === "custom" && !b.base_url) || S.models[at]) return;
+    S.models[at] = { busy: true };
+    j(`/v1/mind/models?provider=${encodeURIComponent(p.id)}${b.base_url ? `&base_url=${encodeURIComponent(b.base_url)}` : ""}`)
+      .catch((err) => ({ error: err.message }))
+      .then((r) => {
+        S.models[at] = r.models?.length ? { models: r.models } : { error: r.error || "That endpoint lists no models." };
+        if (at !== listKey() || !root.isConnected) return;
+        read();
+        const ids = S.models[at].models;
+        // A short list starts on a fast one: an avatar that waits to answer is not live. A long one is theirs to choose from.
+        if (ids && !b.model) {
+          b.model = ids.includes(p.default_model) ? p.default_model : ids.length > 12 ? ""
+            : ids.find((id) => /(^|[-/_.:])(flash|mini|haiku|lite|fast|instant|nano|small)($|[-/_.:\d])/i.test(id)) || ids[0];
+        }
+        draw();
+      });
+  }
+  // A mind confirms itself: as soon as there is a provider, a key and a model, it is asked for one word.
+  const ready = () => {
+    const p = provider(b.provider);
+    if (b.mode === "runtime") return false;
+    // An agent is one session: it is asked once it attaches, never during a call, where that would cut across its reply.
+    if (p.attach) return attached(p) && S.scene !== "call";
+    if (p.id === "local") return Boolean(S.health?.capabilities?.llm);
+    const L = S.models[listKey()]; // a provider's usual model counts once its list has settled: one check, not two
+    return (!p.needs_key || p.has_key) && Boolean(b.model || (L && !L.busy && p.default_model)) && (p.id !== "custom" || Boolean(b.base_url));
+  };
+  const reason = (r) => /\b40[13]\b/.test(r.error) ? "The endpoint did not accept that key." : /\b404\b/.test(r.error) ? "That model or address was not found."
+    : String(r.error || "No answer from that model.").slice(0, 180);
+  function checkLine() {
+    const t = S.tested[sig()], p = provider(b.provider);
+    if (p.attach && b.mode !== "runtime") {
+      if (!S.agent.connected) return `<i class="dot busy"></i><span>Waiting for ${esc(p.label)} to attach. This turns green by itself.</span>`;
+      if (!attached(p)) return `<i class="dot warn"></i><span>Another agent is attached here: ${esc(S.agent.name || S.agent.adapter)}. Stop it, then run the command above.</span>`;
+      if (!t || !ready()) return `<i class="dot ok"></i><span>Attached: ${esc(S.agent.name)}</span>`;
+    }
+    if (!ready() || !t) return "";
+    if (t.busy) return `<i class="dot busy"></i><span>Checking that it answers…</span>`;
+    if (!t.ok) return `<i class="dot bad"></i><span>${esc(reason(t))} <button class="link f-test">Try again</button></span>`;
+    return `<i class="dot ok"></i><span>Answers in ${Math.round(t.first_token_ms)} ms: “${esc(String(t.reply || "").slice(0, 90))}”</span>`;
+  }
+  async function test() {
+    read();
+    const at = sig(), mine = (S.tested[at] = { busy: true });
+    // only this line is redrawn: someone may be typing above it
+    const show = () => { if (root.form === form && at === sig() && q(".f-check")) q(".f-check").innerHTML = checkLine(); };
+    show();
+    const answer = await send("/v1/mind/test", { slug: "test", name: m.name || "Nova", persona: m.persona, brain: b }).catch((err) => ({ ok: false, error: err.message }));
+    if (S.tested[at] === mine) S.tested[at] = answer; // unless the key changed or it was asked again meanwhile
+    show();
+  }
+  let checking = Promise.resolve(); // the check in flight, so that a call can wait for its answer
+  function check() {
+    read();
+    const at = sig(), t = S.tested[at];
+    if (!ready()) return;
+    if (!t) { checking = test(); if (S.tested[at]?.busy) S.tested[at].done = checking; }
+    // begun by this panel's last form: wait for the same answer, and show it here
+    else if (t.busy && t.done) checking = t.done.then(() => { if (root.form === form && at === sig() && q(".f-check")) q(".f-check").innerHTML = checkLine(); });
+  }
+  async function keepKey() {
+    read();
+    if (!key || savingKey) return;
+    savingKey = true;
+    try { await saveKeys(); replacing = false; note = ""; } catch (err) { note = err.message; }
+    savingKey = false;
+    draw();
+  }
+
+  root.onclick = async (e) => {
+    const t = e.target.closest("button");
+    if (!t) return;
+    read();
+    if (t.dataset.mode) { b.mode = t.dataset.mode; draw(); }
+    else if (t.dataset.model) { b.model = t.dataset.model; picking = false; filter = ""; draw(); }
+    else if (t.classList.contains("f-pick")) { picking = true; draw(); q(".f-filter")?.focus(); }
+    else if (t.classList.contains("f-replace")) { replacing = true; draw(); q(".f-key").focus(); }
+    else if (t.classList.contains("f-typing")) { typing = !typing; draw(); }
+    else if (t.classList.contains("f-retry")) { delete S.models[listKey()]; draw(); }
+    else if (t.classList.contains("f-test")) { delete S.tested[sig()]; check(); }
+    else if (t.classList.contains("f-copy")) {
+      getSelection().selectAllChildren(q(".f-cmd")); // selected either way, for a page the browser gives no clipboard
+      try { await navigator.clipboard.writeText(q(".f-cmd").textContent); } catch { document.execCommand("copy"); }
+      t.textContent = "Copied";
+    }
+    else if (t.classList.contains("f-go")) {
+      busy = true;
+      t.disabled = true;
+      try {
+        const p = provider(b.provider);
+        if (b.mode !== "runtime" && b.provider === "local" && S.health && !S.health.capabilities?.llm) throw new Error("This box runs no language model. Choose another provider.");
+        if (b.mode !== "runtime" && p.needs_key && !p.has_key && !key) throw new Error("Paste your key: without one they cannot answer.");
+        if (b.mode !== "runtime" && p.attach && !attached(p)) throw new Error(`${p.label} is not attached yet. Run the command above; the light turns green when it is.`);
+        if (b.mode !== "runtime" && b.provider !== "local" && !p.attach && !b.model && !p.default_model) throw new Error("Choose a model.");
+        await saveKeys();
+        check(); // a key or a model typed a moment ago has not been tried yet
+        await checking;
+        const tried = S.tested[sig()];
+        if (b.mode !== "runtime" && tried?.busy) throw new Error("Still checking that it answers. Try again in a moment.");
+        if (b.mode !== "runtime" && tried && !tried.ok) throw new Error(`This mind is not answering yet. ${reason(tried)}`);
+        await onSubmit(read());
+      }
+      catch (err) { busy = false; draw(); q(".f-err").textContent = err.message; }
+      busy = false;
+    }
+  };
+  root.onchange = (e) => {
+    if (e.target.classList.contains("f-provider")) {
+      read();
+      Object.assign(b, { provider: e.target.value, model: "", base_url: "" });
+      note = key = filter = ""; replacing = typing = picking = false;
+      draw();
+    }
+    else if (e.target.classList.contains("f-base")) { read(); b.model = ""; draw(); }
+    else if (e.target.classList.contains("f-key")) keepKey();
+    else if (e.target.matches("input.f-model")) { read(); check(); } // a model id typed by hand: check it once it is whole
+  };
+  root.oninput = (e) => {
+    if (e.target.classList.contains("f-name")) q(".f-go").textContent = action(e.target.value.trim());
+    else if (e.target.classList.contains("f-filter")) { filter = e.target.value; q(".picks").innerHTML = picks(S.models[listKey()].models); }
+    else if (e.target.classList.contains("f-key") && e.inputType === "insertFromPaste") keepKey(); // pasted is whole: no button to press
+  };
+  root.onkeydown = (e) => {
+    if (e.key !== "Enter") return;
+    if (e.target.classList.contains("f-key")) { e.preventDefault(); keepKey(); }
+    else if (e.target.classList.contains("f-filter")) { e.preventDefault(); q(".picks .pick")?.click(); }
+  };
+  draw();
+  return { read, redraw: () => { read(); draw(); } };
+}
+async function saveMind(slug, mind) {
+  const r = await send(`/v1/mind/${encodeURIComponent(slug)}`, { name: mind.name.trim(), persona: mind.persona, brain: mind.brain }, "PUT");
+  if (!r.ok) throw new Error(r.error || "Could not save.");
+  S.minds[slug] = r.mind;
+  return r.mind;
+}
+function showMind() {
+  const d = S.draft;
+  if (!d || d.voice < 0) return;
+  go("mind");
+  mindForm($("panel"), d.mind, {
+    action: (name) => `Meet ${name || "them"}`,
+    onSubmit: async (mind) => { d.mind = mind; await meet(); },
+  });
+  setTimeout(() => $("panel").querySelector(".f-name")?.focus(), 500);
+}
+function openEdit(slug) {
+  S.draft = null; S.edit = slug;
+  setStill(portraitOf(slug));
+  go("mind");
+  mindForm($("panel"), S.minds[slug] || { ...blankMind(), name: nameOf(slug) }, {
+    action: (name) => `Save and call ${name || nameOf(slug)}`,
+    why: NEED[S.needs[slug]]?.why(nameOf(slug)),
+    onSubmit: async (mind) => { await saveMind(slug, mind); S.needs[slug] = ""; await startCall(slug); },
+  });
+}
+$("panel").addEventListener("click", (e) => {
+  if (S.scene !== "voice") return;
+  const b = e.target.closest("button");
+  if (!b) return;
+  if (b.dataset.v) playVoice(Number(b.dataset.v));
+  else if (b.dataset.style) { S.draft.style = b.dataset.style; rollVoices(); }
+  else if (b.id === "roll") rollVoices();
+  else if (b.id === "recGo") recordStart();
+  else if (b.id === "recStop") recordStop();
+  else if (b.id === "voiceNext") showMind();
+});
+
+/* ---------- bringing them to life ---------- */
+async function meet() {
+  const d = S.draft, name = d.mind.name.trim();
+  const slug = name.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^[-_]+|[-_]+$/g, "");
+  if (slug.length < 2) throw new Error("Give them a name first.");
+  if (entities().includes(slug) || S.avatars.some((a) => a.slug === slug && a.compiled)) throw new Error(`There is already an avatar called ${name}.`);
+  await saveMind(slug, d.mind); // validates the mind before the long part
+  const voice = d.voices[d.voice];
+  go("build");
+  $("buildTitle").textContent = `Bringing ${name} to life`;
+  $("buildLabel").textContent = "";
+  $("buildErr").textContent = "";
+  $("buildBack").hidden = true;
+  $("buildBar").style.width = "4%";
+  motes.start();
+  const caps = S.health?.capabilities || {}, moves = Boolean(caps.motion_forge || caps.ltx_video || caps.video_gen);
+  let built = null, failure = "";
+  try {
+    await readSSE("/v1/studio/build-stream", {
+      name, portrait_b64: d.portraits[d.pick], voice_wav_b64: voice.wav, voice_ref_text: voice.text, voice_codes: voice.codes || undefined,
+      mint_registers: true, generate_motion: false, compile_bank: true, register_live: true, activate: true,
+    }, (ev) => {
+      if (ev.type === "progress") { $("buildLabel").textContent = String(ev.label || "").replace(/…$/, ""); $("buildBar").style.width = `${ev.pct * (moves ? 0.6 : 1)}%`; }
+      else if (ev.type === "done" && ev.ok) built = ev.avatar;
+      else if (ev.type === "error") failure = ev.error;
+    });
+  } catch (err) { failure = err.message; }
+  motes.stop();
+  if (!built) {
+    await j(`/v1/mind/${encodeURIComponent(slug)}`, { method: "DELETE" });
+    $("buildLabel").textContent = "";
+    $("buildErr").textContent = failure || "The build stopped before it finished.";
+    $("buildBack").hidden = false;
+    return;
+  }
+  if (built.slug && built.slug !== slug) {
+    await saveMind(built.slug, d.mind);
+    await j(`/v1/mind/${encodeURIComponent(slug)}`, { method: "DELETE" });
+  }
+  S.draft = null;
+  await loadAll();
+  if (moves) await learnToMove(built.slug || slug);
+  await startCall(built.slug || slug);
+}
+// The face is a still until the engine films it moving: idles first, then the core gestures.
+// Each finished clip plays in the room as it lands.
+let skipMoves = null;
+async function learnToMove(slug) {
+  const clip = $("clip");
+  skipMoves = new AbortController();
+  $("buildSkip").hidden = false;
+  $("buildLabel").textContent = "Filming how they move";
+  motes.start();
+  let failed = 0, why = "", label = "";
+  try {
+    await readSSE("/v1/studio/motions/generate-stream", { entity: slug, tier: "core", only_missing: true }, (ev) => {
+      if (ev.type === "clip_start") $("buildLabel").textContent = label = `${ev.title} · ${ev.index + 1} of ${ev.total}`;
+      else if (ev.type === "clip_take" && ev.take > 1) $("buildLabel").textContent = `${label} · take ${ev.take}`;
+      else if (ev.type === "clip_done") {
+        $("buildBar").style.width = `${60 + (40 * (ev.index + 1)) / ev.total}%`;
+        if (!ev.ok) { failed += 1; why ||= ev.error || ""; }
+        if (ev.ok && ev.url) { clip.onplaying = () => clip.classList.add("on"); clip.src = `${ev.url}?t=${Date.now()}`; clip.play().catch(() => {}); }
+      } else if (ev.type === "error") toast(ev.error);
+    }, skipMoves.signal);
+  } catch (err) {
+    if (err.name === "AbortError") send("/v1/studio/motions/ensure", { entity: slug, tier: "core", background: true });
+    else toast(err.message);
+  }
+  motes.stop();
+  $("buildSkip").hidden = true;
+  if (failed) toast(`${failed} motion clip${failed > 1 ? "s" : ""} could not be filmed. ${why}`);
+}
+$("buildSkip").addEventListener("click", () => skipMoves?.abort());
+$("buildBack").addEventListener("click", () => showMind());
+
+/* ---------- the call ---------- */
+let capTimer;
+function setCaption(text, { you = false, fade = 0 } = {}) {
+  const el = $("caption");
+  clearTimeout(capTimer);
+  if (!text) return el.classList.remove("on");
+  // Keep the caption to what is being said now, not the whole reply.
+  const tail = text.length > 150 ? text.slice(text.lastIndexOf(" ", text.length - 130) + 1) : text;
+  el.textContent = tail;
+  el.classList.toggle("you", you);
+  el.classList.add("on");
+  if (fade) capTimer = setTimeout(() => el.classList.remove("on"), fade);
+}
+function setLive(kind, text) {
+  $("liveDot").className = `dot ${kind}`;
+  $("liveText").textContent = text;
+}
+function wire(client) {
+  let said = "";
+  client.addEventListener("telemetry", (e) => {
+    const t = e.detail || {};
+    document.body.classList.toggle("speaking", t.state === "speaking");
+    if (t.mood && t.mood !== (ENGINE_MOOD[S.mood] || S.mood)) { S.mood = studioMood(t.mood); drawTag(); if (S.tab === "express") renderDrawer(); }
+  });
+  client.addEventListener("state", (e) => {
+    const st = e.detail?.state;
+    if (st === "failed" || st === "disconnected") setLive("bad", "Connection lost");
+  });
+  client.addEventListener("event", (e) => {
+    const ev = e.detail || {};
+    if (ev.type === "user.speech_start") setCaption("…", { you: true });
+    else if (ev.type === "user.transcript" && ev.text) { said = ""; setCaption(ev.text, { you: true }); }
+    else if (ev.type === "assistant.text_delta" && ev.text) { said += ev.text; setCaption(spoken(said)); }
+    else if (ev.type === "assistant.turn_end") { if (ev.text) setCaption(spoken(ev.text), { fade: 7000 }); said = ""; }
+    else if (ev.type === "call.error") toast(ev.error);
+    else if (ev.type === "bridge.agent_connected" || ev.type === "bridge.agent_disconnected") refreshRuntime();
+  });
+}
+async function refreshRuntime() {
+  const now = await j("/v1/mind/providers");
+  S.runtime = now.runtime || S.runtime;
+  S.agent = now.agent || S.agent;
+  if (document.body.classList.contains("drawer") && S.tab === "mind") return void S.drawerMind?.redraw(); // keeps what is being chosen there
+  if (document.body.classList.contains("drawer")) renderDrawer();
+}
+// The engine has its own words for some moods; the page keeps to the studio's.
+const ENGINE_MOOD = { thoughtful: "think", playful: "smug", excited: "amped", soft: "warm" };
+const studioMood = (m) => Object.keys(ENGINE_MOOD).find((k) => ENGINE_MOOD[k] === m && k !== "soft") || m;
+function drawTag() { $("tag").textContent = S.slug ? `${nameOf(S.slug)}${S.mood ? ` · ${S.mood}` : ""}` : ""; }
+function drawDock() {
+  $("bMic").innerHTML = S.mic ? I.mic : I.micOff;
+  $("bMic").classList.toggle("on", !S.mic);
+  $("bCam").classList.toggle("on", S.cam);
+  $("pip").hidden = !S.cam;
+}
+function countFrames(video) {
+  let n = 0, t0 = performance.now();
+  const step = (now) => {
+    if (S.scene !== "call" || !S.client) return;
+    n += 1;
+    if (now - t0 >= 1000) { S.fps = Math.round((n * 1000) / (now - t0)); n = 0; t0 = now; setLive("ok", `Live · ${S.fps} fps`); }
+    video.requestVideoFrameCallback(step);
+  };
+  if (video.requestVideoFrameCallback) video.requestVideoFrameCallback(step);
+}
+async function startCall(slug) {
+  S.slug = slug; S.mood = ""; S.edit = ""; S.draft = null; S.motion = null; S.made = null; S.fps = 0;
+  const video = $("live");
+  video.classList.remove("on");
+  $("clip").classList.remove("on");
+  $("clip").removeAttribute("src");
+  setStill(portraitOf(slug));
+  go("call");
+  drawTag();
+  setLive("busy", "Connecting");
+  setCaption("");
+  const client = (S.client = new SparkLiveClient({ url: ORIGIN, entity: slug }));
+  wire(client);
+  const show = () => { video.classList.add("on"); setLive("ok", "Live"); countFrames(video); };
+  let reached = true;
+  try {
+    await client.connect(video, { mic: true });
+  } catch (err) {
+    if (S.client !== client) return;
+    try { await client.connect(video, { mic: false }); }
+    catch (err2) { reached = false; setLive("bad", "Offline"); toast(`Could not reach the avatar: ${err2.message}`); }
+  }
+  if (S.client !== client) return;
+  // Never show one avatar's face under another's name: the engine must really be on this one.
+  const on = (await j("/health").catch(() => ({}))).entity;
+  if (S.client !== client) return;
+  if (on && on !== slug) {
+    await endCall();
+    return toast(`This engine does not have ${nameOf(slug)} loaded, so the call was ended.`);
+  }
+  video.onplaying = show;
+  if (!video.paused && video.readyState > 2) show();
+  S.mic = Boolean(client.localMicStream);
+  S.cam = false;
+  drawDock();
+  video.muted = false;
+  video.play().catch(() => { video.muted = true; video.play().catch(() => {}); setCaption("Click anywhere to hear them", { you: true }); });
+  if (!S.mic) openSay();
+  if (reached && !canTalk()) toast(talkHere() ? `To talk, open ${talkHere()}: browsers allow the microphone only over https. Here you can type.`
+    : "Browsers allow the microphone only over https or on localhost. Here you can type.");
+}
+async function endCall() {
+  const client = S.client;
+  S.client = null;
+  closeSay();
+  setCaption("");
+  document.body.classList.remove("speaking");
+  $("live").classList.remove("on");
+  await client?.disconnect().catch(() => {});
+  $("live").srcObject = null;
+  S.slug = "";
+  await goHome();
+}
+function openSay() { document.body.classList.add("typing"); $("bKey").classList.add("on"); $("say").focus(); }
+function closeSay() { document.body.classList.remove("typing"); $("bKey").classList.remove("on"); $("say").blur(); }
+
+$("call").addEventListener("click", () => {
+  const v = $("live");
+  if (S.client && v.muted) { v.muted = false; v.play().catch(() => {}); setCaption(""); }
+});
+$("bMic").addEventListener("click", async () => {
+  const c = S.client;
+  if (!c) return;
+  const track = c.localMicStream?.getAudioTracks()[0];
+  if (track) { S.mic = !S.mic; track.enabled = S.mic; return drawDock(); }
+  if (!canTalk()) return toast(talkHere() ? `To talk, open ${talkHere()}: browsers allow the microphone only over https.`
+    : "The microphone needs https or localhost. You can still write to them.");
+  try {
+    await c.connect($("live"), { mic: true });
+    S.mic = Boolean(c.localMicStream);
+    $("live").muted = false;
+    if (S.mic) closeSay();
+  } catch (err) {
+    toast("The microphone is blocked for this page. You can still write to them.");
+    await c.connect($("live"), { mic: false }).catch(() => {});
+  }
+  drawDock();
+});
+$("bCam").addEventListener("click", async () => {
+  const c = S.client;
+  if (!c) return;
+  try {
+    if (S.cam) await c.stopCamera();
+    else {
+      if (!navigator.mediaDevices?.getUserMedia) throw new Error("the camera needs https or localhost");
+      await c.startCamera({ intervalMs: 1500, width: 320, height: 240 });
+    }
+    S.cam = Boolean(c.localCamStream);
+    $("selfCam").srcObject = c.localCamStream || null;
+  } catch (err) { S.cam = false; toast(`Camera unavailable: ${err.message}`); }
+  drawDock();
+});
+$("bCc").addEventListener("click", () => $("bCc").classList.toggle("on", !document.body.classList.toggle("nocc")));
+$("bKey").addEventListener("click", () => (document.body.classList.contains("typing") ? closeSay() : openSay()));
+$("bEnd").addEventListener("click", endCall);
+$("say").addEventListener("keydown", (e) => {
+  if (e.key !== "Enter") return;
+  const text = $("say").value.trim();
+  if (!text || !S.client) return;
+  $("say").value = "";
+  $("live").muted = false;
+  S.client.bargeIn().catch(() => {});
+  S.client.sendText(text, { attachCamera: S.cam });
+  setCaption(text, { you: true });
+});
+
+/* ---------- drawer: expression, motion, mind, engine ---------- */
+function openDrawer(tab) {
+  S.tab = tab || S.tab;
+  document.body.classList.add("drawer");
+  $("bMore").classList.add("on");
+  $("tabs").querySelectorAll("[data-tab]").forEach((b) => (b.hidden = S.scene !== "call" && b.dataset.tab !== "engine"));
+  renderDrawer();
+}
+function closeDrawer() { document.body.classList.remove("drawer"); $("bMore").classList.remove("on"); }
+$("bMore").addEventListener("click", () => (document.body.classList.contains("drawer") ? closeDrawer() : openDrawer()));
+$("gear").addEventListener("click", () => (document.body.classList.contains("drawer") ? closeDrawer() : openDrawer("engine")));
+$("drawerX").addEventListener("click", closeDrawer);
+$("tabs").addEventListener("click", (e) => { const t = e.target.closest("[data-tab]")?.dataset.tab; if (t) { S.tab = t; renderDrawer(); } });
+
+async function loadMotion() {
+  const slug = S.slug;
+  if (!slug) return;
+  const r = await j(`/v1/studio/motions/${encodeURIComponent(slug)}`);
+  if (S.slug === slug) S.motion = r.ok ? r : null;  // an answer for the avatar before this one is dropped
+}
+const clips = () => [...(S.motion?.standard || []), ...(S.motion?.custom || [])];
+// What a clip's row says: being made, waiting its turn, ready to play, or the kind of clip it would be.
+const clipState = (c) => (c.status === "generating" ? ["busy", S.forge?.id === c.id && S.forge.take > 1 ? `take ${S.forge.take}/${S.forge.of}` : "making"]
+  : c.status === "queued" ? ["busy", "next"] : c.status === "ready" ? ["ok", "ready"] : ["", c.category]);
+// A clip the studio films by itself after the call ("next") is no reason to refuse one asked for by hand.
+const making = () => Boolean(S.forge) || clips().some((c) => c.status === "generating");
+const playCls = (id) => (S.playing[id] === "asking" ? " busy" : S.playing[id] ? " on" : "");
+function renderDrawer() {
+  $("tabs").querySelectorAll("[data-tab]").forEach((b) => b.classList.toggle("on", b.dataset.tab === S.tab));
+  const pane = $("pane");
+  if (S.tab === "express") {
+    const ready = clips().filter((c) => c.status === "ready" && c.category !== "idle");
+    pane.innerHTML = `
+      <p class="cap">Mood</p>
+      <div class="row">${S.moods.map((m) => `<button class="chip${m === S.mood ? " on" : ""}" data-mood="${m}">${m}</button>`).join("")}</div>
+      <p class="cap">Gestures</p>
+      ${ready.length ? `<div class="row">${ready.map((c) => `<button class="chip${playCls(c.id)}" data-play="${esc(c.id)}">${esc(c.title)}</button>`).join("")}</div>`
+        : `<p class="note">${S.motion ? "No gestures yet. Make some under Motion." : "Loading"}</p>`}`;
+    if (!S.motion) loadMotion().then(() => S.tab === "express" && S.motion && renderDrawer());
+  } else if (S.tab === "motion") {
+    const caps = S.health?.capabilities || {}, can = Boolean(caps.motion_forge || caps.ltx_video || caps.video_gen || S.motion?.motion_forge || S.motion?.video_gen);
+    const missing = (S.motion?.missing_ids || []).length, busy = making();
+    pane.innerHTML = `
+      <div class="making" id="forgeNow" hidden></div>
+      <p class="cap">Clips</p>
+      ${clips().map((c) => [c, ...clipState(c)]).map(([c, cls, says]) => `<div class="clip" data-clip="${esc(c.id)}"><span>${esc(c.title)}</span>
+        <small class="${cls}">${esc(says)}</small>
+        ${c.status === "ready" ? `<button class="icon${playCls(c.id)}" data-play="${esc(c.id)}" aria-label="Play ${esc(c.title)}" title="Play on the avatar">${I.play}</button>` : "<span></span>"}
+        <button class="icon" data-forge="${esc(c.id)}" aria-label="Make ${esc(c.title)}" title="Make this clip" ${can && !busy ? "" : "disabled"}>${I.redo}</button>
+        ${c.removable ? `<button class="icon bin" data-bin="${esc(c.id)}" aria-label="Delete ${esc(c.title)}" title="Delete this clip" ${busy ? "disabled" : ""}>${I.bin}</button>` : "<span></span>"}</div>`).join("") || `<p class="note">${S.motion ? "No clips." : "Loading"}</p>`}
+      <div style="height:18px"></div>
+      ${can ? `<button class="ghost" id="forgeMissing" ${missing && !busy ? "" : "disabled"}>${missing ? `Make the ${missing} missing ${missing > 1 ? "clips" : "clip"}` : "All standard clips are ready"}</button>
+        <p class="cap">A new move</p>
+        <label class="field">Name<input id="mvName" maxlength="40" placeholder="salute" value="${esc(S.move.name)}" /></label>
+        <label class="field">What happens<textarea id="mvPrompt" rows="2" placeholder="Raises two fingers to the brow, quick grin, hand drops.">${esc(S.move.prompt)}</textarea></label>
+        <button class="ghost" id="forgeNew" ${busy ? "disabled" : ""}>Make it</button>`
+        : `<p class="note">No motion model is loaded on this box, so new clips cannot be made here. The avatar still speaks with live lip sync.</p>`}`;
+    drawForge();
+    if (!S.motion) loadMotion().then(() => S.tab === "motion" && S.motion && renderDrawer());
+    else if (busy && !S.forge) watchMaking();
+  } else if (S.tab === "mind") {
+    const slug = S.slug;
+    S.drawerMind = mindForm(pane, S.minds[slug] || { ...blankMind(), name: nameOf(slug) }, {
+      title: false, action: () => "Save",
+      onSubmit: async (mind) => { await saveMind(slug, mind); drawTag(); pane.querySelector(".f-err").textContent = ""; pane.querySelector(".f-go").textContent = "Saved"; },
+    });
+  } else {
+    const h = S.health || {}, rt = S.runtime || {}, mind = S.minds[S.slug]?.brain;
+    const rows = [
+      ["Engine", h.state || "offline"], ["Device", h.device || ""], ["On stage", h.entity || ""],
+      ["Picture", S.scene === "call" && S.fps ? `${S.fps} fps` : ""],
+      ["Voice", h.voice_ms_per_frame ? `${Number(h.voice_ms_per_frame).toFixed(1)} ms / frame` : ""],
+      ["Video", h.chunk_ms ? `${Math.round(h.chunk_ms)} ms / chunk` : ""],
+      ["GPU", h.gb10_duty_pct != null ? `${Number(h.gb10_duty_pct).toFixed(0)} %` : ""],
+      ["Viewers", String((h.webrtc_peers || 0) + (h.ws_viewers || 0))],
+      ["Brain", mind ? (mind.mode === "runtime" ? "Enntity Runtime" : [provider(mind.provider).label, mind.model].filter(Boolean).join(" · ")) : S.scene === "call" ? "bridge default" : ""],
+      ["Runtime", rt.connected ? rt.entity || rt.name || "connected" : "not connected"],
+      ["Can do", Object.entries(h.capabilities || {}).filter(([, v]) => v).map(([k]) => k).join(" ")],
+    ].filter(([, v]) => v);
+    pane.innerHTML = `<p class="cap">Engine</p><dl class="kv">${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>
+      <p class="note">Other clients reach this avatar at <code>${esc(ORIGIN)}</code>.</p>`;
+  }
+}
+const motionShown = () => document.body.classList.contains("drawer") && S.tab === "motion";
+// What is being made, or how the last making ended, in a line that stays in view at the top of the
+// list; and each clip's row. Drawn in place, so the list keeps its scroll and a move being typed
+// keeps its words.
+function drawForge() {
+  $("tabs").querySelector('[data-tab="motion"]').classList.toggle("busy", Boolean(S.forge));
+  const box = $("pane").querySelector("#forgeNow"), f = S.forge;
+  if (!box) return;
+  const away = !f && clips().find((c) => c.status === "generating");  // made from another page, or behind the first call
+  const secs = f ? Math.floor((Date.now() - f.since) / 1000) : 0;
+  const [dot, head, ...lines] = f ? ["busy", `Making ${f.title}${f.slug === S.slug ? "" : ` for ${nameOf(f.slug)}`}`,
+    [f.total > 1 && `clip ${f.index + 1} of ${f.total}`, f.of > 1 && `take ${f.take} of up to ${f.of}`, `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`].filter(Boolean).join(" · "),
+    f.missed && `The last take never ${f.missed}, so it is filmed again.`]
+    : away ? ["busy", `Making ${away.title}`]
+    : S.made ? [S.made.ok ? "ok" : "warn", S.made.head, S.made.text] : [];
+  box.hidden = !head;
+  box.innerHTML = head ? `<i class="dot ${dot}"></i><div><b>${esc(head)}</b>${lines.filter(Boolean).map((l) => `<small>${esc(l)}</small>`).join("")}</div>` : "";
+  $("pane").querySelectorAll(".clip").forEach((row) => {
+    const c = clips().find((x) => x.id === row.dataset.clip), el = row.querySelector("small");
+    if (c) [el.className, el.textContent] = clipState(c);
+  });
+}
+let makingWatch = 0;
+function watchMaking() {
+  if (makingWatch) return;
+  makingWatch = setTimeout(async () => {
+    makingWatch = 0;
+    if (S.forge || !motionShown()) return;
+    await loadMotion();
+    if (!motionShown()) return;
+    if (making()) { drawForge(); watchMaking(); } else renderDrawer();  // in place while it lasts: a move being typed keeps its cursor
+  }, 3000);
+}
+// Make clips, saying all the way what is happening: which clip, which take and why it is filmed
+// again, how long it has been, and at the end that it is ready or why it could not be made.
+async function forge(payload, title) {
+  if (making()) return;
+  const slug = S.slug, made = [], failed = [];
+  const mine = () => (S.slug === slug && S.motion ? clips() : []);
+  S.made = null;
+  const asked = payload.custom_clips?.[0];
+  let heard = false, lost = false;
+  S.forge = { slug, id: "", title: title || "the missing clips", index: 0, total: 1, take: 1, of: 1, missed: "", since: Date.now() };
+  const clock = setInterval(drawForge, 1000);
+  renderDrawer();
+  try {
+    await readSSE("/v1/studio/motions/generate-stream", { entity: slug, ...payload }, (ev) => {
+      const c = mine().find((x) => x.id === ev.id);
+      heard = true;
+      if (ev.type === "start" && mine().length) {
+        for (const id of ev.clips) {  // a move that is new gets its row now
+          const row = mine().find((x) => x.id === id) || S.motion.custom[S.motion.custom.push({ id, title: title || id, category: "gesture" }) - 1];
+          Object.assign(row, { was: row.status, status: "queued" });
+        }
+        if (motionShown()) renderDrawer();
+      } else if (ev.type === "clip_start") {
+        Object.assign(S.forge, { id: ev.id, title: ev.title, index: ev.index, total: ev.total, take: 1, of: 1, missed: "" });
+        if (c) c.status = "generating";
+      } else if (ev.type === "clip_take") Object.assign(S.forge, { take: ev.take, of: ev.of, missed: ev.missed });
+      else if (ev.type === "clip_done") {
+        if (c) c.status = ev.ok ? "ready" : c.was || "missing";
+        (ev.ok ? made : failed).push({ id: ev.id, title: ev.title, why: String(ev.error || "").replace(/ of '.*?'/, ""), take: /^no take/.test(ev.error || "") });
+      } else if (ev.type === "error") failed.push({ title: S.forge.title, why: ev.error });
+      drawForge();
+    });
+  } catch (err) {  // a stream lost on the way is no failed clip: the studio films on, and the list shows how it ends
+    if (heard) lost = true; else failed.push({ title: S.forge.title, why: err.message });
+  }
+  clearInterval(clock);
+  S.forge = null;
+  const result = failed.length
+    ? { ok: false, head: failed.length > 1 ? `${failed.length} clips could not be made` : `${failed[0].title} could not be made`,
+        text: `${failed.length > 1 ? `${failed[0].title}: ` : ""}${failed[0].why}.${failed[0].take ? ` Try again${asked ? ", or describe a smaller move that ends as it began" : ""}.` : ""}` }
+    : made.length ? { ok: true, head: made.length > 1 ? `${made.length} clips are ready` : `${made[0].title} is ready`, text: "" }
+    : lost ? { ok: false, head: "Lost touch with the studio", text: "A clip that was being filmed is still being made, and shows here when it is ready." } : null;
+  // the words of a move are cleared once it is made, unless the next one is being typed already
+  if (asked && made.length && !failed.length && S.move.name.trim() === asked.title && S.move.prompt.trim() === asked.prompt) S.move = { name: "", prompt: "" };
+  if (S.slug !== slug) {  // on another avatar by now: say it in passing, and leave this one's list alone
+    drawForge();
+    if (result) toast(`${nameOf(slug)}: ${result.head}.`);
+    return;
+  }
+  S.made = result;
+  await loadMotion();
+  if (motionShown()) renderDrawer(); else { drawForge(); if (S.made) toast(S.made.ok ? `${S.made.head}.` : `${S.made.head}. ${S.made.text}`); }
+  if (made.length === 1 && !failed.length && S.slug === slug && S.scene === "call") play(made[0].id);  // show what was made
+}
+// Play a clip on the avatar. Its button pulses until the engine shows the clip, and is lit while it plays.
+async function play(id) {
+  const c = clips().find((x) => x.id === id);
+  if (!c || S.playing[id]) return;
+  const show = (state) => {
+    if (state) S.playing[id] = state; else delete S.playing[id];
+    $("pane").querySelectorAll(`[data-play="${CSS.escape(id)}"]`).forEach((b) => { b.classList.toggle("busy", state === "asking"); b.classList.toggle("on", state === "playing"); });
+  };
+  show("asking");
+  const r = await send("/v1/studio/motions/preview-live", { id, wait: true });
+  if (r.ok && !r.waiting) { show("playing"); setTimeout(show, 1000 * (c.duration_s || 5)); return; }
+  show();
+  toast(r.ok ? `${c.title} plays when ${nameOf(S.slug)} stops speaking.` : r.error);
+}
+$("pane").addEventListener("click", (e) => {
+  const b = e.target.closest("button");
+  if (!b || S.tab === "mind") return;
+  if (b.dataset.mood) { S.mood = b.dataset.mood; S.client?.direct({ mood: b.dataset.mood }); drawTag(); renderDrawer(); }
+  else if (b.dataset.play) play(b.dataset.play);
+  else if (b.dataset.forge) remake(b.dataset.forge);
+  else if (b.dataset.bin) removeClip(b.dataset.bin);
+  else if (b.id === "forgeMissing") forge({ tier: "all", only_missing: true });
+  else if (b.id === "forgeNew") {
+    const name = S.move.name.trim(), prompt = S.move.prompt.trim();
+    if (!name || !prompt) return toast("Give the move a name and say what happens.");
+    if (!/[a-z0-9]/i.test(name)) return toast("The name needs a letter or a digit.");
+    forge({ custom_clips: [{ id: name, title: name, category: "gesture", prompt }], force: true }, name);
+  }
+});
+async function remake(id) {
+  const c = clips().find((c) => c.id === id);
+  if (!c) return;
+  const words = await direct(c);
+  if (words === null) return;
+  if (!words && !c.default_direction) return toast("Say what happens in the move.");
+  forge({ clips: [id], force: true, directions: { [id]: words } }, c.title);
+}
+async function removeClip(id) {
+  const slug = S.slug, c = clips().find((c) => c.id === id);
+  if (!c) return;
+  const again = (S.motion?.standard || []).includes(c) ? "It can be made again." : "It is a move of your own: it cannot be brought back.";
+  if (!(await sure(`Delete ${c.title}?`, `${nameOf(slug)} loses this clip. ${again}`))) return;
+  const r = await j(`/v1/studio/motions/${encodeURIComponent(slug)}/${encodeURIComponent(id)}`, { method: "DELETE" });
+  if (!r.ok) toast(r.error);
+  await loadMotion();
+  if (S.slug === slug) renderDrawer();
+}
+$("pane").addEventListener("input", (e) => {  // a move being described outlives a redraw of the list
+  if (e.target.id === "mvName") S.move.name = e.target.value;
+  else if (e.target.id === "mvPrompt") S.move.prompt = e.target.value;
+});
+
+/* ---------- keys, boot ---------- */
+window.addEventListener("keydown", (e) => {
+  const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || "");
+  if (document.querySelector("dialog[open]")) return;  // Escape answers the question, and closes nothing behind it
+  if (e.key === "Escape") {
+    if (document.body.classList.contains("drawer")) closeDrawer();
+    else if (document.body.classList.contains("typing")) closeSay();
+    else if (S.scene === "mind" && S.draft) showVoice();
+    else if (S.scene === "voice") go("face");
+    else if (S.scene === "face" || (S.scene === "mind" && S.edit)) goHome();
+  } else if (S.scene === "call" && !typing && e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey) openSay();
+});
+
+$("gear").innerHTML = I.gear;
+$("askGo").innerHTML = I.spark;
+$("bCam").innerHTML = I.cam; $("bCc").innerHTML = I.cc; $("bKey").innerHTML = I.key; $("bMore").innerHTML = I.spark; $("bEnd").innerHTML = I.end;
+$("drawerX").innerHTML = I.x;
+drawDock();
+
+async function boot() {
+  await loadAll();
+  renderHome();
+  const hash = window.location.hash.toLowerCase();
+  if (S.health && (!entities().length || hash === "#studio" || window.location.pathname.startsWith("/studio"))) startNew();
+  else if ((hash === "#bot" || hash === "#agent" || hash === "#mind") && S.health?.entity) openEdit(S.health.entity);
+  setInterval(async () => {
+    const seen = () => JSON.stringify([entities(), S.health?.entity, Boolean(S.health), S.needs]);
+    const before = seen();
+    await loadHealth();
+    // What an avatar needs can be met from outside this page: a model finishing loading, a bot attached.
+    if (S.scene === "home" && (Object.values(S.needs).some(Boolean) || Object.values(S.minds).some((m) => m && provider(m.brain.provider).attach))) await loadMinds();
+    if (S.scene === "home" && before !== seen()) { await loadAll(); renderHome(); }
+    if (document.body.classList.contains("drawer") && S.tab === "engine") renderDrawer();
+  }, 4000);
+}
+boot();
+</script>
+</body>
+</html>

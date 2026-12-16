@@ -1,0 +1,100 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+# Avatar Studio — Cold-Start Avatar Pack Guide
+
+SparkLive builds a new live 25 fps voice + video avatar from a face and a voice, on the box, with no cloud service. In the browser studio a fresh build takes about 7 minutes on our test box, most of it the engine filming the avatar's idle and gesture clips.
+
+In the browser the studio is four steps in one room: **Face** (describe someone or drop a photo), **Voice** (pick, roll again, or record your own by reading a line aloud), **Mind** (the name, manner and brain this face is for; see `docs/CONNECTING_BOTS.md`), and **Meet**, which builds the avatar, films the core idle and gesture clips from the portrait when a motion model is loaded, and turns the page into the call. More clips can be made from the ✦ drawer during a call. Making a clip there shows the sentence it is filmed from, to keep or rewrite, and a clip the studio made can be deleted. Portraits are photorealistic unless the description names a style. The tiers below describe what is built and the command-line equivalents.
+
+---
+
+## Tier 0 — Face and voice (100% local)
+
+Provide either your own assets or let Glitter generate them on-demand:
+
+1. **Portrait (`identity/home.png`)**:
+   - Upload any clear, front-facing head-and-shoulders photo (PNG/JPG), **or**
+   - Enter a portrait description in **Avatar Studio (`/studio`)** to generate one locally with the engine's image model, loaded on demand (Qwen-Image-2.1-Turbo in our stack; a `flux2-klein-4b` pack works too).
+2. **Voice Seed (`voice/reference.wav`)**:
+   - Upload a clean 5–15 second WAV clip + its transcript, **or**
+   - Click **Roll New Voice Seed** to mint fresh synthetic 44.1 kHz voices locally via Drama 3 until you find one you like.
+3. **Auto-Mint 6 Expressive Voice Registers (~20 seconds)**:
+   - Enabled by default (`mint_registers: true`). From your single seed clip, Studio runs a validated 1st-gen Drama 3 pass to mint dedicated voice references for `warm`, `curious`, `playful`, `excited`, `soft`, and `thoughtful` and warms Glitter's prefix cache — giving brand-new avatars full conversational pitch range, rising questions, and unvoiced whispers without recording 6 separate takes.
+4. **Compile & Hot-Register**:
+   - Compiles `<slug>_wander_bank.safetensors`, `<slug>_wander_manifest.json`, and `<slug>_voice_ref.json` via `tools/compile_entity_pack.py` and hot-registers the avatar with `/v1/live/register_entity` — **zero server restart required**.
+
+**Idles.** An avatar at rest plays short filmed clips of itself, never a held photograph. Each clip runs forward only: it starts on the portrait and comes back to it, so one clip can follow another there with a plain cut. Nothing is played in reverse and nothing is looped. The video model films the performance with no end frame, so it moves freely, then films a bridge back to the portrait, and the last ten frames ease onto it exactly. An accent is 4.8 s. A clip to rest on is 7.7 s, so rest takes longer to come round again; it is still one free pass and one bridge, the free pass a longer one (`pass_latents: 14`, 4.2 s), because a bridge filmed after passes chained together does not bring the pose home. The studio then watches the result. A take that has not come home by the time its landing starts, an idle that barely moves, an idle whose camera zooms, or a rest clip that goes far from the portrait on the way, is filmed again from another seed, three takes at most, and five for a rest clip: about half of the longer takes stay quiet and come home. Gestures are held to the same rule with a looser bar, since a gesture is still settling when its landing starts; what it catches is a wave or thumbs-up whose hands never come down. If no take comes home the avatar goes without that clip, and the studio says so with the closest take's distance: its landing would be a dissolve between two poses. (An engine that keeps clips as raw frames holds its last take whatever the studio decides, so there the best take is kept.)
+
+**Rest and accents.** There are two kinds of idle, and the difference is whether a viewer would know the move again. A deep breath, a shrug, a shift of weight, a head tilt: seen twice in a minute, each one is a loop. So an avatar does not rest on them.
+
+- **Rest** is four clips of quiet presence: breathing, a blink, the slightest sway, a passing change in the face. They are all filmed from one plain direction, because the video model performs whatever a direction names, and the seed decides the motion far more than the words do. A rest take must move (a held photograph fails) and must stay near the portrait (a take that reaches further than the rest clips of hand-made packs do is a move, and fails). A rest take must also hold its framing. The video model sometimes pushes its camera in, 6 to 7%, and pulls back as the clip comes home, which reads as the picture zooming every few seconds. The studio measures each frame's scale against the first (a least-squares fit of scale and shift): takes come out either under 1.5% or pushed in, the rest clips of hand-made packs stay under 3%, and a rest clip is held to 2%, an accent, where a lean towards the camera is part of the move, to 4.5%. The engine plays them from a shuffled bag: each once per pass, a new order every pass, never the same clip twice running.
+- **Accents** are the moves: a deep breath, an easy shrug, a natural shift, and each mood's own performance. One follows each run of rest, never two back to back, taken from a shuffled bag of their own.
+
+**One light.** The video model's renders differ in exposure and contrast: a clip's return to the portrait comes out darker than its performance, and its first frames darker than the portrait. Played back, that is the light in the room changing every few seconds. Filming with `match_portrait_tone: true` brings every frame onto the portrait's tones: one gain and offset per colour channel, fitted over the parts of the frame that have not moved since the portrait, so a hand passing through does not dim the room.
+
+**Moods.** A mood is an excursion from the same face, not a different still. Curious, thoughtful, playful, smiling and excited have one performance each, filmed from the same portrait. A mood plays its performance as it arrives, then rests on the quiet clips like any other, and its accents alternate between its own performance and the warm ones. A gesture or a change of mood that arrives while she rests takes effect within about two seconds: the engine leaves the rest clip through a short bridge chunk. That chunk, like the first chunk of speech, continues from the last frames shown; nothing is crossfaded, because a blend there ghosts the eyes and mouth. One that arrives during an accent waits for it to come home. A full build, eighteen clips, takes about seven minutes on one Spark (six of them filming); "Meet now" skips ahead and the rest is filmed later.
+
+**Clips live in the avatar's bank.** A filmed clip is compiled into the avatar's bank as latents, the form a hand-made pack keeps its clips in, so idle, gesture and speech come out of one decoder and the engine keeps no raw frames (a raw 4.8 s clip is about 94 MB; in the bank it is 1.6 MB). The engine does the encoding as part of filming (`POST /v1/live/forge_gesture` with `bank_latents: true` returns `latent_b64` and `latent_shape`), the studio writes the bank, and the engine is given the new bank once when a round of filming ends. This needs the clip encoder, `ltx_vae_enc33_fp16.plan`, beside the engine's other TensorRT plans (`tools/export_trt_engines.py --only vae_enc33`). An engine without it keeps clips as raw frames, as before, and so does a hand-made pack: the studio writes only to banks it built. In the bank's manifest:
+
+- A rest clip is a base idle (`is_base_idle: true`, mood `warm`); every other idle is an accent. Every mood's family is itself and `warm`, so every mood rests on the same clips.
+- An accent is a performance (`playback_style: "performance"`): the engine plays it to its end, where it comes home, before a gesture or a new mood. A rest clip carries no style: it stays near the portrait, so the engine may leave it part-way, as it may a hand-made pack's calm presence clip.
+- The engine plays an accent after each 45 to 75 seconds of resting in one mood. That rest follows the moment's energy: the Voice-Call Bridge asks the scorer how lively things are with every turn and every look through the camera, and tells the engine (`energy` on `/v1/live/direct`). A lively moment brings accents in about 20 to 30 seconds; a quiet one, or an empty room, stretches the rest to two or three minutes. Without the scorer the energy stays even and the rest stays 45 to 75 seconds.
+- The smile gesture shares its name with the smile mood, so it stays as raw frames: in a bank its name would take the mood's.
+
+Speech still begins on the next chunk whatever the idle is doing. When that is mid-move there is a small step as the face returns to the portrait; a hand-made pack shows the same.
+
+**Voices that suit the face.** Left to itself the voice model gives a woman's voice most of the time. The studio shows the engine the chosen portrait, asks whose voice fits, and rolls voices of that kind, checking the pitch of each and rolling again when it comes out wrong. A face it cannot place (a robot, a creature) gets any voice. `POST /v1/studio/roll-voice` and `/v1/studio/roll-voices-stream` take `portrait_b64` for this, or `kind` (`man` / `woman`) to say it outright.
+
+The face is encoded by the engine itself (`POST /v1/live/encode_anchor`: a 512×512 portrait in, the bank's anchor latent out), so a build needs no Python model stack on the box. The engine keeps registered avatars in memory only; when it restarts, the gateway registers a studio-built avatar again the first time someone calls it. Filmed clips belong to one avatar: the engine loads an avatar's clips when it takes the stage and drops the previous avatar's.
+
+A recorded voice is encoded by the engine too (`POST /v1/audio/encode`: a WAV in, the ten codebooks of the voice out, the same codes a rolled voice comes with). The studio first cuts the dead air around the recording and brings it to the level a rolled voice speaks at, since a voice is cloned with its loudness and its pauses, and it keeps the words the engine's listener heard when they are not the line on the page. A recording with under three seconds of voice in it is refused. The encoder is a file of the voice pack (`dac_enc_plan` in its `sparkle.json`, in the published pack since its version 1.1.0, built with `tools/export_trt_engines.py --only dac_enc`); the engine reports it as `capabilities.voice_encode` in `/health`. On a box installed before that, update it ("Updating" in the README); until then the page does not offer a recording, and a build refuses one before anything is made. A recording can be up to 29 seconds; the page stops at 25.
+
+### CLI Equivalent
+
+```bash
+./bin/sparklive create \
+  --name "Nova" \
+  --image ./my_portrait.png \
+  --voice ./my_voice_8s.wav \
+  --ref-text "Hey there, nice to meet you..." \
+  --activate
+```
+
+Or mint 6 expressive registers for an already-registered avatar:
+
+```bash
+./bin/sparklive mint-voices \
+  --entity nova \
+  --seed-wav ./avatars/nova-avatar/voice/reference.wav \
+  --out-dir ./avatars/nova-avatar/voice/registers
+```
+
+---
+
+## Tier 1 — Local Motion Upgrade (~3–5 minutes, 100% local)
+
+Check **Generate local motion clips** in Avatar Studio (or pass `--local-motion` to `sparklive create`). Uses Glitter's on-demand `wan22-ti2v-5b` Sparkle to synthesize short bookended `idle_breathe`, `smile`, `nod`, `think`, and `curious` clips from `home.png` and packs them into `wander_bank.safetensors` for 0%-DiT natural idle breathing and reactions.
+
+---
+
+## Tier 2 — Studio Pack & Optional Identity LoRA (Power Users)
+
+If you have a full multi-clip bookended video pack (`.tar` or extracted directory with `manifest.json`):
+
+```bash
+# 1. Compile full 1.0x bookended wander bank + voice ref
+python3 tools/compile_entity_pack.py \
+  --pack /path/to/my-avatar-pack.tar \
+  --entity nova \
+  --out-dir ./banks
+
+# 2. (Optional) Train a lightweight rank-16 FlashHead identity LoRA (zero runtime cost)
+python3 tools/train_entity_lora.py --bank ./banks/nova_wander_bank.safetensors --out ./loras/nova_lora_r16.safetensors
+
+# 3. Hot-register live
+./bin/sparklive register \
+  --entity nova \
+  --voice-ref ./banks/nova_voice_ref.json \
+  --bank ./banks/nova_wander_bank.safetensors \
+  --manifest ./banks/nova_wander_manifest.json \
+  --activate
+```

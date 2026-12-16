@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 460" width="1200" height="460" role="img" aria-label="StrixLive Measured Component Latencies and Optimizations on strix1">
+  <rect width="1200" height="460" rx="18" fill="#0b101b"/>
+  <rect x="1" y="1" width="1198" height="458" rx="17" fill="none" stroke="#1e293b" stroke-width="1.5"/>
+
+  <text x="44" y="44" fill="#f8fafc" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="22" font-weight="700">
+    Measured Component Gains on AMD Strix Halo (strix1 · gfx1151)
+  </text>
+  <text x="44" y="68" fill="#94a3b8" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13.5">
+    Side-by-side comparison of baseline bottlenecks vs. current shipped defaults (all measured live on hardware)
+  </text>
+
+  <!-- Panel 1: Face FPS -->
+  <g font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
+    <rect x="44" y="92" width="540" height="162" rx="12" fill="#111827" stroke="#1e293b"/>
+    <text x="64" y="120" fill="#e2e8f0" font-size="15" font-weight="700">Avatar Video Generation Speed (Higher = Faster, 25 FPS real-time target)</text>
+
+    <text x="64" y="152" fill="#22d3ee" font-size="13" font-weight="600">AvatarForcing (NFE=12)</text>
+    <rect x="235" y="138" width="250" height="20" rx="6" fill="#22d3ee"/>
+    <text x="494" y="153" fill="#f8fafc" font-family="ui-monospace, monospace" font-size="13" font-weight="700">~51.0 FPS (195 ms chunk)</text>
+
+    <text x="64" y="188" fill="#94a3b8" font-size="13">Real-Time Target</text>
+    <rect x="235" y="174" width="122" height="20" rx="6" fill="#475569"/>
+    <text x="366" y="189" fill="#cbd5e1" font-family="ui-monospace, monospace" font-size="13">25.0 FPS (400 ms budget)</text>
+
+    <text x="64" y="224" fill="#64748b" font-size="13">SoulX-FlashHead Pro</text>
+    <rect x="235" y="210" width="14" height="20" rx="4" fill="#f43f5e"/>
+    <text x="258" y="225" fill="#fda4af" font-family="ui-monospace, monospace" font-size="13">2.26 FPS (memory-BW bound)</text>
+  </g>
+
+  <!-- Panel 2: TTS Latency -->
+  <g font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
+    <rect x="616" y="92" width="540" height="162" rx="12" fill="#111827" stroke="#1e293b"/>
+    <text x="636" y="120" fill="#e2e8f0" font-size="15" font-weight="700">Short-Turn Voice Synthesis Latency (Lower = Faster)</text>
+
+    <text x="636" y="152" fill="#34d399" font-size="13" font-weight="600">Kokoro-82M (default)</text>
+    <rect x="815" y="138" width="24" height="20" rx="6" fill="#34d399"/>
+    <text x="848" y="153" fill="#f8fafc" font-family="ui-monospace, monospace" font-size="13" font-weight="700">132–246 ms (0.03–0.04x RTF)</text>
+
+    <text x="636" y="188" fill="#fbbf24" font-size="13">Chatterbox Turbo</text>
+    <rect x="815" y="174" width="235" height="20" rx="6" fill="#f59e0b"/>
+    <text x="1058" y="189" fill="#fde68a" font-family="ui-monospace, monospace" font-size="13">~2,149 ms (0.55–0.76x)</text>
+
+    <text x="636" y="224" fill="#64748b" font-size="13">VoiceDesign / Slow Init</text>
+    <text x="815" y="225" fill="#94a3b8" font-size="12.5">Switched to Kokoro default + per-persona voice blends</text>
+  </g>
+
+  <!-- Panel 3: Project Search & Camera CPU -->
+  <g font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
+    <rect x="44" y="274" width="540" height="156" rx="12" fill="#111827" stroke="#1e293b"/>
+    <text x="64" y="302" fill="#e2e8f0" font-size="15" font-weight="700">Local Projects Search &amp; Camera Preview Overhead</text>
+
+    <text x="64" y="336" fill="#60a5fa" font-size="13" font-weight="600">SQLite FTS5 Search</text>
+    <rect x="235" y="322" width="8" height="20" rx="3" fill="#60a5fa"/>
+    <text x="252" y="337" fill="#f8fafc" font-family="ui-monospace, monospace" font-size="13" font-weight="700">0.4–5.0 ms (vs ~8,528 ms SMB walk)</text>
+
+    <text x="64" y="374" fill="#34d399" font-size="13" font-weight="600">C922 MJPEG Stream</text>
+    <rect x="235" y="360" width="22" height="20" rx="5" fill="#34d399"/>
+    <text x="266" y="375" fill="#f8fafc" font-family="ui-monospace, monospace" font-size="13" font-weight="700">20.3 fps · 3.5% CPU (vs 2.2 fps · 43.7%)</text>
+
+    <text x="64" y="408" fill="#94a3b8" font-size="12.5">Direct hardware MJPEG packet passthrough + conditional wake lock</text>
+  </g>
+
+  <!-- Panel 4: Idle Power & Thermals -->
+  <g font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
+    <rect x="616" y="274" width="540" height="156" rx="12" fill="#111827" stroke="#1e293b"/>
+    <text x="636" y="302" fill="#e2e8f0" font-size="15" font-weight="700">Chip Idle Power &amp; Spin-Wait Elimination (strix1)</text>
+
+    <text x="636" y="336" fill="#34d399" font-size="13" font-weight="600">Interrupt-Driven</text>
+    <rect x="815" y="322" width="98" height="20" rx="6" fill="#34d399"/>
+    <text x="922" y="337" fill="#f8fafc" font-family="ui-monospace, monospace" font-size="13" font-weight="700">21 W · 49–53°C GPU edge</text>
+
+    <text x="636" y="374" fill="#64748b" font-size="13">Prior Spin-Wait</text>
+    <rect x="815" y="360" width="238" height="20" rx="6" fill="#ef4444"/>
+    <text x="1062" y="375" fill="#fca5a5" font-family="ui-monospace, monospace" font-size="13">51 W · ~90°C</text>
+
+    <text x="636" y="408" fill="#94a3b8" font-size="12.5">HSA_ENABLE_INTERRUPT=1 + 0%-GPU ping-pong idle cache</text>
+  </g>
+</svg>

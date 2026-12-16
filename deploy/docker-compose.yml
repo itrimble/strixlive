@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: Apache-2.0
+# cpu profile: synthetic engine, no GPU.
+# rocm profile: gfx1151 skeleton. Inference returns 501 until a model loader exists.
+#
+#   docker compose -f deploy/docker-compose.yml --profile cpu up --build
+#   VIDEO_GID=$(getent group video | cut -d: -f3) \
+#   RENDER_GID=$(getent group render | cut -d: -f3) \
+#   docker compose -f deploy/docker-compose.yml --profile rocm up --build
+
+services:
+  engine-cpu:
+    profiles: ["cpu"]
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.cpu
+    ports:
+      - "8791:8791"
+
+  engine-rocm:
+    profiles: ["rocm"]
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.rocm
+      args:
+        ROCM_IMAGE: ${ROCM_IMAGE:-rocm/pytorch:rocm10.2.0_ubuntu24.04_py3.12_pytorch_release_2.15.0}
+    devices:
+      - /dev/kfd:/dev/kfd
+      - /dev/dri:/dev/dri
+    group_add:
+      - ${VIDEO_GID:-44}
+      - ${RENDER_GID:-992}
+    ipc: host
+    shm_size: "16gb"
+    cap_add:
+      - SYS_PTRACE
+    security_opt:
+      - seccomp:unconfined
+    environment:
+      HALOLIVE_BACKEND: rocm
+      # Empty on purpose. Set only for a ROCm build with no gfx1151 code objects.
+      HSA_OVERRIDE_GFX_VERSION: ${HSA_OVERRIDE_GFX_VERSION:-}
+      ROCBLAS_USE_HIPBLASLT: ${ROCBLAS_USE_HIPBLASLT:-1}
+      HSA_ENABLE_SDMA: ${HSA_ENABLE_SDMA:-0}
+      HSA_USE_SVM: ${HSA_USE_SVM:-0}
+      TORCH_ROCM_AOTRITON_ENABLE_CACHE: "1"
+    ports:
+      - "8791:8791"

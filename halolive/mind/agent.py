@@ -1,0 +1,237 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Streaming OpenAI tool-calling loop for local chat completions."""
+
+from __future__ import annotations
+
+import json
+import os
+import threading
+import time
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any, Callable, Iterator
+
+from halolive.mind.memory import maybe_auto_remember_turn
+from halolive.mind.tools import TOOL_SCHEMAS, execute_tool
+
+
+def _merge_tool_call_delta(
+    calls_by_idx: dict[int, dict[str, Any]],
+    deltas: list[dict[str, Any]],
+) -> None:
+    for item in deltas:
+        if not isinstance(item, dict):
+            continue
+        idx = int(item.get("index", 0) or 0)
+        entry = calls_by_idx.setdefault(
+            idx,
+            {
+                "id": "",
+                "type": "function",
+                "function": {"name": "", "arguments": ""},
+            },
+        )
+        cid = item.get("id")
+        if isinstance(cid, str) and cid:
+            entry["id"] = cid
+        ctype = item.get("type")
+        if isinstance(ctype, str) and ctype:
+            entry["type"] = ctype
+        fn = item.get("function")
+        if isinstance(fn, dict):
+            name = fn.get("name")
+            if isinstance(name, str) and name:
+                entry["function"]["name"] = name
+            args = fn.get("arguments")
+            if isinstance(args, str) and args:
+                entry["function"]["arguments"] += args
+
+
+def _run_tools_parallel(
+    tool_calls: list[dict[str, Any]],
+    executor: Callable[[str, str | dict[str, Any]], str],
+) -> list[dict[str, Any]]:
+    def _one(call: dict[str, Any]) -> tuple[dict[str, Any], str, float]:
+        fn = call.get("function") or {}
+        name = str(fn.get("name") or "")
+        args = str(fn.get("arguments") or "")
+        t0 = time.monotonic()
+        res = executor(name, args)
+        dt_ms = (time.monotonic() - t0) * 1000.0
+        print(f"[halolive-tool] {name}({args[:80]}) -> {dt_ms:.0f}ms", flush=True)
+        return call, res, dt_ms
+
+    if len(tool_calls) == 1:
+        outcomes = [_one(tool_calls[0])]
+    else:
+        with ThreadPoolExecutor(max_workers=min(4, len(tool_calls))) as pool:
+            outcomes = list(pool.map(_one, tool_calls))
+
+    tool_messages: list[dict[str, Any]] = []
+    for call, res, _dt in outcomes:
+        fn = call.get("function") or {}
+        tool_messages.append(
+            {
+                "role": "tool",
+                "tool_call_id": call.get("id") or f"call_{len(tool_messages)}",
+                "name": str(fn.get("name") or ""),
+                "content": res,
+            }
+        )
+    return tool_messages
+
+
+_SLOW_TOOL_ACKS = {
+    "get_weather": "Let me check the weather for you. ",
+    "web_search": "Give me a second to look that up. ",
+    "fetch_url": "Let me open that link and take a quick look. ",
+    "read_project_file": "Let me take a look in your projects folder. ",
+    "search_projects": "Let me search your projects folder. ",
+}
+
+
+def _slow_tool_ack(ordered_calls: list[dict[str, Any]]) -> str:
+    if os.environ.get("HALOLIVE_TOOL_ACK", "1").strip() == "0":
+        return ""
+    for call in ordered_calls:
+        name = str((call.get("function") or {}).get("name") or "")
+        ack = _SLOW_TOOL_ACKS.get(name)
+        if ack:
+            return ack
+    return ""
+
+
+def stream_chat_with_tools(
+    endpoint: str,
+    headers: dict[str, str],
+    payload: dict[str, Any],
+    *,
+    tools: list[dict[str, Any]] | None = None,
+    executor: Callable[[str, str | dict[str, Any]], str] | None = None,
+    max_rounds: int = 2,
+    timeout: float = 120.0,
+) -> Iterator[bytes]:
+    """Stream SSE chat completions, executing native OpenAI tool_calls if requested.
+
+    Non-tool turns pass ``delta.content`` chunks through immediately on the first
+    pass with zero extra round-trips. Note: opens the upstream HTTP request on
+    first iteration before yielding bytes so HTTP/URL errors surface cleanly.
+    """
+    active_tools = TOOL_SCHEMAS if tools is None else tools
+    run_tool = executor or execute_tool
+    messages = list(payload.get("messages") or [])
+
+    for round_idx in range(max_rounds + 1):
+        round_payload = dict(payload)
+        round_payload["messages"] = list(messages)
+        round_payload["stream"] = True
+        if active_tools and round_idx < max_rounds:
+            round_payload["tools"] = active_tools
+            round_payload["tool_choice"] = "auto"
+        else:
+            round_payload.pop("tools", None)
+            round_payload.pop("tool_choice", None)
+
+        req = urllib.request.Request(
+            endpoint,
+            data=json.dumps(round_payload).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+
+        calls_by_idx: dict[int, dict[str, Any]] = {}
+        content_parts: list[str] = []
+        in_raw_tool_xml = False
+
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            for raw_line in resp:
+                line = raw_line.decode("utf-8", errors="replace").strip()
+                if not line.startswith("data:"):
+                    continue
+                data_str = line[5:].strip()
+                if not data_str:
+                    continue
+                if data_str == "[DONE]":
+                    break
+                try:
+                    chunk = json.loads(data_str)
+                except json.JSONDecodeError:
+                    continue
+                choices = chunk.get("choices") or []
+                if not choices:
+                    continue
+                delta = choices[0].get("delta") or {}
+                tc_delta = delta.get("tool_calls")
+                if isinstance(tc_delta, list) and tc_delta:
+                    _merge_tool_call_delta(calls_by_idx, tc_delta)
+                    continue
+                content = delta.get("content")
+                if isinstance(content, str) and content and not calls_by_idx:
+                    if "<tool_call" in content:
+                        in_raw_tool_xml = True
+                        content = content.split("<tool_call", 1)[0]
+                    elif in_raw_tool_xml:
+                        if "</tool_call>" in content:
+                            in_raw_tool_xml = False
+                        continue
+                    clean_tok = content.replace("**", "").replace("`", "")
+                    if not clean_tok:
+                        continue
+                    content_parts.append(clean_tok)
+                    if clean_tok != delta.get("content"):
+                        out_chunk = dict(chunk)
+                        out_choices = [dict(choices[0])]
+                        out_delta = dict(delta)
+                        out_delta["content"] = clean_tok
+                        out_choices[0]["delta"] = out_delta
+                        out_chunk["choices"] = out_choices
+                        yield f"data: {json.dumps(out_chunk)}\n\n".encode("utf-8")
+                    else:
+                        yield f"{line}\n\n".encode("utf-8")
+
+        if calls_by_idx and round_idx < max_rounds:
+            ordered_calls = []
+            for idx in sorted(calls_by_idx):
+                entry = calls_by_idx[idx]
+                if not entry.get("id"):
+                    entry["id"] = f"call_{round_idx}_{idx}"
+                ordered_calls.append(entry)
+            prefill = "".join(content_parts)
+            if not prefill:
+                ack = _slow_tool_ack(ordered_calls)
+                if ack:
+                    prefill = ack
+                    ack_ev = {"choices": [{"index": 0, "delta": {"content": ack}}]}
+                    yield f"data: {json.dumps(ack_ev)}\n\n".encode("utf-8")
+            elif not prefill[-1].isspace():
+                sep = {"choices": [{"index": 0, "delta": {"content": " "}}]}
+                yield f"data: {json.dumps(sep)}\n\n".encode("utf-8")
+            messages.append({"role": "assistant", "content": prefill or None, "tool_calls": ordered_calls})
+            messages.extend(_run_tools_parallel(ordered_calls, run_tool))
+            continue
+
+        yield b"data: [DONE]\n\n"
+        if os.environ.get("HALOLIVE_AUTO_MEMORY", "1").strip() != "0":
+            last_user_text = ""
+            for msg in reversed(messages):
+                if isinstance(msg, dict) and msg.get("role") == "user":
+                    content = msg.get("content")
+                    if isinstance(content, str):
+                        last_user_text = content
+                    elif isinstance(content, list):
+                        last_user_text = " ".join(
+                            str(item.get("text") or "")
+                            for item in content
+                            if isinstance(item, dict) and item.get("type") == "text"
+                        ).strip()
+                    break
+            if last_user_text:
+                threading.Thread(
+                    target=maybe_auto_remember_turn,
+                    args=(last_user_text,),
+                    daemon=True,
+                    name="halolive-auto-mem",
+                ).start()
+        return
+
+    yield b"data: [DONE]\n\n"

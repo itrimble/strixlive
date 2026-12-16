@@ -1,0 +1,9 @@
+Halo Live
+Copyright 2026 Ian Trimble
+
+This product includes software developed by Enntity Labs (https://github.com/Enntity/sparklive),
+licensed under the Apache License, Version 2.0. The vendored tree is
+third_party/sparklive at SparkLive v0.4.1, commit d31b9269f606062ad4ede11b77c57d068ff067bc.
+Copyright 2026 Enntity Labs.
+
+Model weights are not included. Each model named in RESEARCH.md is under its own license.
