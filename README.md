@@ -93,10 +93,10 @@ Every clip below was generated end-to-end on a **single AMD Strix Halo machine (
     <td width="50%" valign="top">
       <h3>Local Intelligence, Camera I/O &amp; Live HUD</h3>
       <ul>
-        <li><strong>Tool-Calling 35B MoE Mind:</strong> Streams any local OpenAI endpoint (<code>halogen-qwen4-35b-a3b</code> at <code>102–136 tok/s</code>) with parallel tool execution and slow-tool voice acks.</li>
+        <li><strong>Tool-Calling 35B MoE Mind + MCP Bridge:</strong> Streams any local OpenAI endpoint (<code>halogen-qwen4-35b-a3b</code> at <code>102–136 tok/s</code>) across <strong>19 built-in tools</strong>—weather, places, web/YouTube readers, avatar self-control (<code>play_gesture</code>, <code>set_mood</code>, <code>switch_entity</code>), read-only host telemetry (<code>get_lab_status</code>), and local countdown timers—plus an optional read-only <strong>MCP Client Bridge</strong> (<code>mcp.py</code>, stdio &amp; HTTP/SSE) with ~4s timeouts.</li>
         <li><strong>Sub-5 ms Projects Search &amp; Persistent Memory v2:</strong> Incremental <strong>SQLite FTS5</strong> project index (<code>5,453</code> files in <code>0.4–5.0 ms</code>) plus durable <strong>Memory v2</strong> (<code>SQLite WAL + FTS5 + EmbeddingGemma-2 768d CPU</code> at <code>87.0 ms</code> warm / <code>0%</code> GPU, episodic call summaries, avatar-scoped facts, privacy mode, and Studio <strong>Memory</strong> tab).</li>
         <li><strong>Always-On 20–30 FPS USB Webcam + Switcher:</strong> Direct hardware MJPEG passthrough (<code>/v1/local/camera.mjpg</code>) at <code>3.5%</code> CPU, runtime host/browser camera &amp; mic switcher, draggable/resizable PiP box, and <strong>⇄ mirror toggle</strong>.</li>
-        <li><strong>Live Hostname, Latency &amp; Stack UI:</strong> Top-bar telemetry pill (<code>strix1 · 195 ms chunk</code>) and Engine drawer <strong>Stack</strong> readout synced live with <code>/health</code> and persona switches.</li>
+        <li><strong>Live Hostname, Latency &amp; Dynamic Stack UI:</strong> Top-bar telemetry pill (<code>strix1 · 195 ms chunk</code>) and Engine drawer <strong>Stack</strong> readout synced live with <code>/health</code> (active tool count + connected MCP servers) and persona switches.</li>
       </ul>
     </td>
   </tr>
@@ -201,7 +201,7 @@ python -m halolive.engine.server --backend mock --host 127.0.0.1 --port 8791
 |---|---|
 | [`halolive/engine/`](halolive/engine/) | ROCm/CPU/mock backends (`backends.py`), HTTP server (`server.py`), Kokoro/Chatterbox/Qwen3 TTS routing & acoustic pause splicing (`tts.py`), Parakeet ASR (`hip_nemo.py`), entity personas (`entities.py`). |
 | [`halolive/video/`](halolive/video/) | `AvatarForcing` streaming ROCm worker (`avatarforcing_worker.py`), **Motion Forge v2** `LivePortrait` human/animal renderer (`liveportrait_forge.py`, `_liveportrait_worker.py`), pose matching (`pose_match.py`), and `LTX-Video` forge (`motion_forge.py`). |
-| [`halolive/mind/`](halolive/mind/) | OpenAI tool-calling loop (`agent.py`), **Persistent Memory v2** SQLite+FTS5+episodic store (`memory.py`), **EmbeddingGemma-2 / Qwen3** CPU embedder (`embeddings.py`), **SQLite FTS5** project indexer (`projects_index.py`), and weather/web/places/YouTube/SSRF-guarded tools (`tools.py`). |
+| [`halolive/mind/`](halolive/mind/) | OpenAI tool-calling loop (`agent.py`), lightweight stdio/HTTP **MCP Client Bridge** (`mcp.py`), **Persistent Memory v2** SQLite+FTS5+episodic store (`memory.py`), **EmbeddingGemma-2 / Qwen3** CPU embedder (`embeddings.py`), **SQLite FTS5** project indexer (`projects_index.py`), and 19 built-in tools (`tools.py`). |
 | [`halolive/gateway_launcher.py`](halolive/gateway_launcher.py) | Middleware wrapper around SparkLive: UI branding, draggable/resizable/mirrored PiP, **Memory** & **Motion Forge v2** UI tabs, Engine Stack & AV Sources controls, MJPEG passthrough, incomplete-clause merge hook, and real-time latency telemetry. |
 | [`HANDOFF.md`](HANDOFF.md) | Complete engineering resume & operations guide for continuing development from any harness. |
 | [`halolive/local_av.py`](halolive/local_av.py) | Always-on V4L2 MJPEG camera passthrough (`30 fps` / zero-reencode), ALSA mic discovery, and runtime `LocalAVManager`. |

@@ -709,12 +709,17 @@ def test_mood_persistence_context_and_kokoro_voice_override(tmp_path, monkeypatc
         h_now = backend.health()
         st = h_now.get("stack")
         assert isinstance(st, dict)
-        for key in ("host", "face", "voice", "ears", "mind", "motion", "camera", "mic", "tools"):
+        for key in ("host", "face", "voice", "ears", "mind", "memory", "motion", "camera", "mic", "tools", "mcp"):
             assert key in st and st[key]
+        from halolive.mind.tools import TOOL_SCHEMAS
+
+        assert h_now["tools"]["builtin"] == len(TOOL_SCHEMAS)
+        assert h_now["tools"]["total"] >= len(TOOL_SCHEMAS)
         assert h_now.get("hostname")
         assert isinstance(h_now.get("latency"), dict)
         mock_st = MockBackend().health().get("stack")
         assert isinstance(mock_st, dict) and "mock" in mock_st["host"]
+        assert "mcp" in mock_st
 
         from halolive.engine.tts import split_pause_segments, synthesize_pcm
         from halolive.engine import kokoro_voice

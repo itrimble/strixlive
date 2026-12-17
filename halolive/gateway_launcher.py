@@ -866,6 +866,10 @@ _PIP_ENHANCE_JS = """<script>
         if (latInfo.first_audio_ms != null) latParts.push(`turn ${Math.round(latInfo.first_audio_ms)} ms`);
         if (latInfo.tts_ms != null) latParts.push(`tts ${Math.round(latInfo.tts_ms)} ms`);
         if (latInfo.chunk_ms != null) latParts.push(`chunk ${Math.round(latInfo.chunk_ms)} ms`);
+        const toolsLabel = s.tools || (hRes.tools ? `${hRes.tools.total ?? hRes.tools.builtin ?? 0} tools` : "");
+        const mcpLabel = s.mcp || (hRes.tools && Array.isArray(hRes.tools.mcp_servers)
+          ? (hRes.tools.mcp_servers.filter((m) => m.connected).map((m) => `${m.name} (${m.tools})`).join(", ") || "None configured")
+          : "");
         const order = [
           ["Host", s.host || hRes.hostname],
           ["Latency", latParts.join(" · ") || "waiting for turn"],
@@ -873,10 +877,12 @@ _PIP_ENHANCE_JS = """<script>
           ["Voice", s.voice],
           ["Ears", s.ears],
           ["Mind", s.mind],
+          ["Memory", s.memory],
           ["Motion", s.motion],
           ["Camera", s.camera],
           ["Mic", s.mic],
-          ["Tools", s.tools],
+          ["Tools", toolsLabel],
+          ["MCP", mcpLabel],
         ].filter(([, v]) => v);
         kv.innerHTML = order.map(([k, v]) => `<dt>${escHtml(k)}</dt><dd>${escHtml(v)}</dd>`).join("");
       }

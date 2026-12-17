@@ -696,9 +696,13 @@ class _HaloHTTPServer(ThreadingHTTPServer):
 
 
 def serve(backend: EngineBackend, host: str, port: int) -> ThreadingHTTPServer:
+    from halolive.mind.tools import register_runtime_backend
+
     require_unverified(backend.health())
     EngineHandler.backend = backend
     httpd = _HaloHTTPServer((host, port), EngineHandler)
+    actual_port = httpd.server_address[1]
+    register_runtime_backend(backend, engine_url=f"http://{host}:{actual_port}")
     httpd.backend = backend  # type: ignore[attr-defined]
     httpd._transition_state = _ChunkTransitionState()  # type: ignore[attr-defined]
     return httpd
@@ -723,6 +727,12 @@ def main(argv: list[str] | None = None) -> None:
             except Exception:
                 pass
         start_background_index_refresh()
+    from halolive.mind.mcp import get_mcp_manager
+    from halolive.mind.tools import clear_all_timers
+
+    mcp_mgr = get_mcp_manager()
+    if os.environ.get("HALOLIVE_MCP", "1").strip() != "0":
+        mcp_mgr.startup(background=True)
     backend = open_backend(args.backend)
     if args.warmup and hasattr(backend, "warmup"):
         backend.warmup()  # type: ignore[attr-defined]
@@ -743,6 +753,8 @@ def main(argv: list[str] | None = None) -> None:
     except KeyboardInterrupt:
         pass
     finally:
+        clear_all_timers()
+        mcp_mgr.shutdown()
         httpd.server_close()
 
 

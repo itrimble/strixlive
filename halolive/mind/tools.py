@@ -11,14 +11,16 @@ import re
 import shutil
 import socket
 import subprocess
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-import threading
-from typing import Any
+from typing import Any, Callable
 
 from halolive.mind.memory import (
     forget_fact,
@@ -943,6 +945,578 @@ def get_latency_history(limit: int = 5) -> dict[str, Any]:
     return {"ok": True, "measurements_ms": recent, "count": len(recent)}
 
 
+# ---------------------------------------------------------------------------
+# Runtime engine binding for in-process avatar self-control & timer speech
+# ---------------------------------------------------------------------------
+
+_BACKEND_LOCK = threading.Lock()
+_RUNTIME_BACKEND: Any | None = None
+_RUNTIME_ENGINE_URL: str = ""
+
+
+def register_runtime_backend(backend: Any | None, *, engine_url: str = "") -> None:
+    """Bind the live engine backend instance for avatar self-control and timer alerts."""
+    global _RUNTIME_BACKEND, _RUNTIME_ENGINE_URL
+    with _BACKEND_LOCK:
+        _RUNTIME_BACKEND = backend
+        _RUNTIME_ENGINE_URL = (engine_url or "").strip().rstrip("/")
+
+
+def get_runtime_backend() -> tuple[Any | None, str]:
+    with _BACKEND_LOCK:
+        return _RUNTIME_BACKEND, _RUNTIME_ENGINE_URL
+
+
+def play_gesture(gesture: str) -> dict[str, Any]:
+    """Trigger a forged LTX-Video / LivePortrait motion clip on the active entity."""
+    clean = (gesture or "").strip()
+    if not clean:
+        return {"ok": False, "available": False, "error": "gesture name is required"}
+    backend, _url = get_runtime_backend()
+    if backend is None:
+        return {
+            "ok": False,
+            "available": False,
+            "gesture": clean,
+            "error": "No live avatar engine is attached right now.",
+        }
+    entity = str(getattr(backend, "_entity", "default") or "default")
+    available_clips: list[str] = []
+    if hasattr(backend, "motion_clips"):
+        try:
+            mc = backend.motion_clips(entity)
+            for item in (mc.get("standard") or []):
+                if isinstance(item, dict) and item.get("ready") and item.get("id"):
+                    available_clips.append(str(item["id"]))
+            for item in ((mc.get("dynamic") or {}).get("clips") or []):
+                if isinstance(item, dict) and item.get("ready", True) and item.get("id"):
+                    available_clips.append(str(item["id"]))
+        except Exception:
+            available_clips = []
+
+    if not hasattr(backend, "play_gesture"):
+        return {
+            "ok": False,
+            "available": False,
+            "entity": entity,
+            "gesture": clean,
+            "available_clips": available_clips,
+            "error": "Active engine backend does not support motion clip playback.",
+        }
+
+    candidates = [clean]
+    alt = clean.replace("_", "-")
+    if alt != clean:
+        candidates.append(alt)
+
+    last_err = ""
+    for cand in candidates:
+        try:
+            res = backend.play_gesture(cand)
+            if isinstance(res, dict):
+                return {**res, "available": True}
+            return {"ok": True, "available": True, "entity": entity, "gesture": cand}
+        except Exception as exc:
+            last_err = f"{type(exc).__name__}: {exc}"
+
+    return {
+        "ok": False,
+        "available": False,
+        "entity": entity,
+        "gesture": clean,
+        "available_clips": available_clips,
+        "error": last_err or f"Motion clip {clean!r} is not forged for {entity}.",
+    }
+
+
+def set_mood(mood: str) -> dict[str, Any]:
+    """Update the active avatar's mood so UI pill, context, and idle clips stay in sync."""
+    from halolive.mind.memory import set_active_mood
+
+    raw = (mood or "").strip().lower()
+    if not raw:
+        return {"ok": False, "error": "mood is required"}
+    allowed = {"warm", "curious", "thoughtful", "playful", "excited", "soft"}
+    clean = raw if raw in allowed else "warm"
+    backend, _url = get_runtime_backend()
+    if backend is not None and hasattr(backend, "set_mood"):
+        try:
+            res = backend.set_mood(clean, trigger_clip=True)
+            if isinstance(res, dict):
+                return res
+        except Exception as exc:
+            return {"ok": False, "mood": clean, "error": f"{type(exc).__name__}: {exc}"}
+    set_active_mood(clean)
+    if backend is not None:
+        try:
+            backend._mood = clean
+            backend._mood_pinned = clean != "warm"
+        except Exception:
+            pass
+    return {"ok": True, "mood": clean, "entity": getattr(backend, "_entity", "default") if backend else "default"}
+
+
+def switch_entity(entity: str) -> dict[str, Any]:
+    """Switch the active avatar persona when explicitly requested by the user."""
+    clean = (entity or "").strip().lower()
+    if not clean:
+        return {"ok": False, "error": "entity name is required"}
+    backend, _url = get_runtime_backend()
+    if backend is None or not hasattr(backend, "switch_entity"):
+        return {"ok": False, "entity": clean, "error": "No active engine backend available to switch personas."}
+    available = backend.list_entities() if hasattr(backend, "list_entities") else []
+    try:
+        switched = backend.switch_entity(clean)
+    except Exception as exc:
+        return {"ok": False, "entity": clean, "available_entities": available, "error": f"{type(exc).__name__}: {exc}"}
+    if switched is None:
+        return {
+            "ok": False,
+            "entity": clean,
+            "available_entities": available,
+            "error": f"Unknown persona {clean!r}. Available: {', '.join(available) or 'default'}.",
+        }
+    return switched if isinstance(switched, dict) else {"ok": True, "entity": clean}
+
+
+# ---------------------------------------------------------------------------
+# Read-only host hardware telemetry (`get_lab_status`)
+# ---------------------------------------------------------------------------
+
+_HOST_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+
+def _parse_amdgpu_top_json(raw_json: str) -> dict[str, Any] | None:
+    try:
+        data = json.loads(raw_json)
+    except Exception:
+        return None
+    devs = data.get("devices") if isinstance(data, dict) else None
+    if not isinstance(devs, list) or not devs or not isinstance(devs[0], dict):
+        return None
+    d = devs[0]
+    sensors = d.get("Sensors") or {}
+    act = d.get("gpu_activity") or {}
+    vram = d.get("VRAM") or {}
+    info = d.get("Info") or {}
+
+    def _val(obj: Any, key: str) -> float | None:
+        item = obj.get(key) if isinstance(obj, dict) else None
+        if isinstance(item, dict) and item.get("value") is not None:
+            try:
+                return float(item["value"])
+            except (TypeError, ValueError):
+                return None
+        return None
+
+    gtt_total_mib = _val(vram, "Total GTT")
+    gtt_used_mib = _val(vram, "Total GTT Usage")
+    gtt_free_mib = (gtt_total_mib - gtt_used_mib) if (gtt_total_mib is not None and gtt_used_mib is not None) else None
+    vram_total_mib = _val(vram, "Total VRAM")
+    vram_used_mib = _val(vram, "Total VRAM Usage")
+
+    power = _val(sensors, "Average Power")
+    if power is None:
+        power = _val(sensors, "GFX Power")
+    if power is None:
+        power = _val(sensors, "Input Power")
+
+    return {
+        "source": "amdgpu_top",
+        "rocm_version": data.get("ROCm version"),
+        "device_name": info.get("DeviceName"),
+        "asic": info.get("ASIC Name"),
+        "gpu_util_pct": _val(act, "GFX"),
+        "gpu_edge_temp_c": _val(sensors, "Edge Temperature"),
+        "cpu_temp_c": _val(sensors, "CPU Tctl"),
+        "power_watts": power,
+        "sclk_mhz": _val(sensors, "GFX_SCLK"),
+        "gtt_total_gib": round(gtt_total_mib / 1024.0, 2) if gtt_total_mib is not None else None,
+        "gtt_used_gib": round(gtt_used_mib / 1024.0, 2) if gtt_used_mib is not None else None,
+        "gtt_free_gib": round(max(0.0, gtt_free_mib) / 1024.0, 2) if gtt_free_mib is not None else None,
+        "vram_total_mib": round(vram_total_mib, 1) if vram_total_mib is not None else None,
+        "vram_used_mib": round(vram_used_mib, 1) if vram_used_mib is not None else None,
+    }
+
+
+def _parse_rocm_smi_json(raw_json: str) -> dict[str, Any] | None:
+    try:
+        data = json.loads(raw_json)
+    except Exception:
+        return None
+    if not isinstance(data, dict) or not data:
+        return None
+    card = next((v for v in data.values() if isinstance(v, dict)), None)
+    if not card:
+        return None
+
+    def _num(patterns: tuple[str, ...]) -> float | None:
+        for k, v in card.items():
+            kl = k.lower()
+            if all(p in kl for p in patterns):
+                m = re.search(r"-?\d+(?:\.\d+)?", str(v))
+                if m:
+                    return float(m.group(0))
+        return None
+
+    v_total_b = _num(("vram", "total", "memory"))
+    v_used_b = _num(("vram", "used"))
+    g_total_b = _num(("gtt", "total", "memory"))
+    g_used_b = _num(("gtt", "used"))
+    gib = float(1024**3)
+    mib = float(1024**2)
+
+    return {
+        "source": "rocm-smi",
+        "gpu_util_pct": _num(("gpu", "use")),
+        "gpu_edge_temp_c": _num(("temp", "edge")) or _num(("temperature",)),
+        "cpu_temp_c": None,
+        "power_watts": _num(("power",)),
+        "gtt_total_gib": round(g_total_b / gib, 2) if g_total_b is not None else None,
+        "gtt_used_gib": round(g_used_b / gib, 2) if g_used_b is not None else None,
+        "gtt_free_gib": round(max(0.0, g_total_b - g_used_b) / gib, 2) if (g_total_b and g_used_b is not None) else None,
+        "vram_total_mib": round(v_total_b / mib, 1) if v_total_b is not None else None,
+        "vram_used_mib": round(v_used_b / mib, 1) if v_used_b is not None else None,
+    }
+
+
+def _parse_lab_gpu_text(raw_text: str) -> dict[str, Any] | None:
+    clean = _ANSI_ESCAPE_RE.sub("", raw_text or "")
+    if not clean.strip():
+        return None
+    out: dict[str, Any] = {"source": "lab-gpu"}
+    if m := re.search(r"GPU busy.*?(\d+(?:\.\d+)?)%", clean):
+        out["gpu_util_pct"] = float(m.group(1))
+    if m := re.search(r"Power.*?(\d+(?:\.\d+)?)\s*W\b", clean):
+        out["power_watts"] = float(m.group(1))
+    if m := re.search(r"edge\s+(\d+(?:\.\d+)?)°", clean):
+        out["gpu_edge_temp_c"] = float(m.group(1))
+    if m := re.search(r"CPU\s+(\d+(?:\.\d+)?)°", clean):
+        out["cpu_temp_c"] = float(m.group(1))
+    if m := re.search(r"(\d+(?:\.\d+)?)\s*GiB\s+of\s+(\d+(?:\.\d+)?)\s*GiB\s+shared\s*·\s*(\d+(?:\.\d+)?)\s*GiB\s+free", clean):
+        out["gtt_used_gib"] = float(m.group(1))
+        out["gtt_total_gib"] = float(m.group(2))
+        out["gtt_free_gib"] = float(m.group(3))
+    return out if len(out) > 1 else None
+
+
+def _parse_proc_meminfo(raw_text: str) -> dict[str, float]:
+    out: dict[str, float] = {}
+    tot_kb = avail_kb = None
+    for line in (raw_text or "").splitlines():
+        if line.startswith("MemTotal:"):
+            parts = line.split()
+            if len(parts) >= 2 and parts[1].isdigit():
+                tot_kb = int(parts[1])
+        elif line.startswith("MemAvailable:"):
+            parts = line.split()
+            if len(parts) >= 2 and parts[1].isdigit():
+                avail_kb = int(parts[1])
+    if tot_kb:
+        out["ram_total_gib"] = round(tot_kb / (1024.0 * 1024.0), 2)
+    if avail_kb:
+        out["ram_available_gib"] = round(avail_kb / (1024.0 * 1024.0), 2)
+    return out
+
+
+def _read_proc_meminfo() -> dict[str, float]:
+    try:
+        return _parse_proc_meminfo(Path("/proc/meminfo").read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def _run_cmd_capture(argv: list[str], *, timeout_s: float = 2.5) -> str | None:
+    try:
+        res = subprocess.run(argv, capture_output=True, text=True, timeout=timeout_s, check=False)
+        if res.returncode == 0 and res.stdout.strip():
+            return res.stdout
+    except Exception:
+        pass
+    return None
+
+
+def _collect_local_lab_metrics() -> dict[str, Any]:
+    metrics: dict[str, Any] = {}
+    if shutil.which("amdgpu_top"):
+        raw = _run_cmd_capture(["amdgpu_top", "-J", "-n", "1"], timeout_s=2.5)
+        parsed = _parse_amdgpu_top_json(raw or "")
+        if parsed:
+            metrics.update(parsed)
+    if not metrics and shutil.which("rocm-smi"):
+        raw = _run_cmd_capture(
+            ["rocm-smi", "--showuse", "--showtemp", "--showpower", "--showmeminfo", "vram", "gtt", "--json"],
+            timeout_s=2.5,
+        )
+        parsed = _parse_rocm_smi_json(raw or "")
+        if parsed:
+            metrics.update(parsed)
+    lab_gpu = shutil.which("lab-gpu")
+    if not metrics and lab_gpu:
+        raw = _run_cmd_capture([lab_gpu, "--once"], timeout_s=3.0)
+        parsed = _parse_lab_gpu_text(raw or "")
+        if parsed:
+            metrics.update(parsed)
+    metrics.update(_read_proc_meminfo())
+
+    backend, eng_url = get_runtime_backend()
+    if backend is not None and hasattr(backend, "health"):
+        try:
+            h = backend.health()
+            metrics["engine"] = {
+                "entity": h.get("entity"),
+                "mood": h.get("mood"),
+                "video_backend": h.get("video_backend"),
+                "tts_backend": h.get("tts_backend"),
+                "chunk_ms": (h.get("latency") or {}).get("chunk_ms"),
+            }
+        except Exception:
+            pass
+    elif eng_url:
+        try:
+            h = _http_get_json(f"{eng_url}/health", timeout=1.0)
+            metrics["engine"] = {
+                "entity": h.get("entity"),
+                "mood": h.get("mood"),
+                "video_backend": h.get("video_backend"),
+                "tts_backend": h.get("tts_backend"),
+                "chunk_ms": (h.get("latency") or {}).get("chunk_ms"),
+            }
+        except Exception:
+            pass
+    return metrics
+
+
+def _collect_remote_lab_metrics(host: str) -> dict[str, Any]:
+    remote_cmd = (
+        "python3 -c '"
+        "import json, shutil, subprocess; "
+        "out = {}; "
+        "p = shutil.which(\"amdgpu_top\"); "
+        "out[\"amdgpu_top\"] = subprocess.run([p, \"-J\", \"-n\", \"1\"], capture_output=True, text=True, timeout=2.5).stdout if p else \"\"; "
+        "out[\"meminfo\"] = open(\"/proc/meminfo\").read() if __import__(\"os\").path.exists(\"/proc/meminfo\") else \"\"; "
+        "print(json.dumps(out))'"
+    )
+    raw = _run_cmd_capture(
+        ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=2", host, remote_cmd],
+        timeout_s=3.5,
+    )
+    if not raw:
+        return {}
+    try:
+        blob = json.loads(raw)
+    except Exception:
+        return {}
+    metrics: dict[str, Any] = {}
+    parsed = _parse_amdgpu_top_json(str(blob.get("amdgpu_top") or ""))
+    if parsed:
+        metrics.update(parsed)
+    metrics.update(_parse_proc_meminfo(str(blob.get("meminfo") or "")))
+    return metrics
+
+
+def get_lab_status(host: str = "") -> dict[str, Any]:
+    """Return a bounded read-only hardware/thermal/memory snapshot for a Strix host."""
+    local_host = socket.gethostname()
+    local_short = local_host.split(".", 1)[0].lower()
+    req_host = (host or "").strip()
+    if req_host and not _HOST_RE.fullmatch(req_host):
+        return {"ok": False, "host": req_host, "error": "invalid host name"}
+
+    is_local = (not req_host) or req_host.lower() in ("local", "self", local_host.lower(), local_short)
+    target_host = local_host if is_local else req_host
+
+    metrics = _collect_local_lab_metrics() if is_local else _collect_remote_lab_metrics(target_host)
+    if not metrics:
+        return {
+            "ok": False,
+            "host": target_host,
+            "error": f"Unable to collect hardware telemetry from {target_host}.",
+        }
+
+    parts: list[str] = [f"Host {target_host}"]
+    if metrics.get("gpu_util_pct") is not None:
+        parts.append(f"GPU {metrics['gpu_util_pct']:.0f}%")
+    if metrics.get("power_watts") is not None:
+        parts.append(f"{metrics['power_watts']:.0f} W")
+    temps: list[str] = []
+    if metrics.get("gpu_edge_temp_c") is not None:
+        temps.append(f"GPU {metrics['gpu_edge_temp_c']:.0f}°C")
+    if metrics.get("cpu_temp_c") is not None:
+        temps.append(f"CPU {metrics['cpu_temp_c']:.0f}°C")
+    if temps:
+        parts.append(" / ".join(temps))
+    if metrics.get("gtt_free_gib") is not None and metrics.get("gtt_total_gib") is not None:
+        parts.append(f"GTT {metrics['gtt_free_gib']:.1f} GiB free of {metrics['gtt_total_gib']:.1f} GiB")
+    elif metrics.get("ram_available_gib") is not None and metrics.get("ram_total_gib") is not None:
+        parts.append(f"RAM {metrics['ram_available_gib']:.1f} GiB free of {metrics['ram_total_gib']:.1f} GiB")
+
+    return {
+        "ok": True,
+        "host": target_host,
+        "local": is_local,
+        "summary": " · ".join(parts),
+        **metrics,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Lightweight in-process local timers with spoken alerts
+# ---------------------------------------------------------------------------
+
+_TIMER_LOCK = threading.Lock()
+_TIMERS: dict[str, dict[str, Any]] = {}
+_TIMER_COUNTER = 0
+_MAX_TIMERS = 20
+_TIMER_SPEAK_CALLBACK: Callable[[str, dict[str, Any]], None] | None = None
+
+
+def set_timer_speak_callback(fn: Callable[[str, dict[str, Any]], None] | None) -> None:
+    """Override timer expiration delivery callback (intended for unit tests)."""
+    global _TIMER_SPEAK_CALLBACK
+    with _TIMER_LOCK:
+        _TIMER_SPEAK_CALLBACK = fn
+
+
+def _deliver_timer_alert(info: dict[str, Any]) -> None:
+    label = str(info.get("label") or "").strip()
+    secs = float(info.get("seconds") or 0)
+    secs_str = f"{int(secs)} second" if secs == int(secs) else f"{secs:.1f} second"
+    msg = f"Timer finished: {label}." if label else f"Your {secs_str} timer is done."
+
+    with _TIMER_LOCK:
+        cb = _TIMER_SPEAK_CALLBACK
+    if cb is not None:
+        cb(msg, info)
+        return
+
+    backend, eng_url = get_runtime_backend()
+    if eng_url:
+        try:
+            body = json.dumps({"text": msg, "mood": "warm"}).encode("utf-8")
+            req = urllib.request.Request(
+                f"{eng_url}/v1/live/speak",
+                data=body,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            urllib.request.urlopen(req, timeout=4.0).read()
+            return
+        except Exception:
+            pass
+    if backend is not None and hasattr(backend, "speak"):
+        try:
+            backend.speak(msg, mood="warm")
+        except Exception:
+            pass
+
+
+def set_timer(seconds: float, label: str = "") -> dict[str, Any]:
+    """Start a real countdown timer (1–86400 s) with a spoken alert when it expires."""
+    global _TIMER_COUNTER
+    try:
+        dur = float(seconds)
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "seconds must be a number"}
+    if dur <= 0 or dur > 86400:
+        return {"ok": False, "error": "seconds must be between 0 and 86400"}
+    clean_label = (label or "").strip()[:80]
+
+    with _TIMER_LOCK:
+        if len(_TIMERS) >= _MAX_TIMERS:
+            return {"ok": False, "error": f"too many active timers (limit {_MAX_TIMERS})"}
+        _TIMER_COUNTER += 1
+        tid = f"t{_TIMER_COUNTER}"
+        now = time.monotonic()
+        info: dict[str, Any] = {
+            "id": tid,
+            "label": clean_label,
+            "seconds": round(dur, 2),
+            "created_mono": now,
+            "fires_mono": now + dur,
+            "nonce": uuid.uuid4().hex[:8],
+        }
+
+        def _on_fire() -> None:
+            with _TIMER_LOCK:
+                entry = _TIMERS.pop(tid, None)
+            if entry is not None:
+                _deliver_timer_alert(info)
+
+        timer = threading.Timer(dur, _on_fire)
+        timer.daemon = True
+        info["timer"] = timer
+        _TIMERS[tid] = info
+        timer.start()
+
+    return {
+        "ok": True,
+        "id": tid,
+        "label": clean_label or None,
+        "seconds": round(dur, 2),
+        "remaining_s": round(dur, 2),
+    }
+
+
+def list_timers() -> dict[str, Any]:
+    """Return all currently active countdown timers with remaining seconds."""
+    now = time.monotonic()
+    with _TIMER_LOCK:
+        items = []
+        for tid, entry in list(_TIMERS.items()):
+            rem = max(0.0, float(entry["fires_mono"]) - now)
+            items.append(
+                {
+                    "id": tid,
+                    "label": entry["label"] or None,
+                    "seconds": entry["seconds"],
+                    "remaining_s": round(rem, 1),
+                }
+            )
+    return {"ok": True, "count": len(items), "timers": items}
+
+
+def cancel_timer(id_or_label: str) -> dict[str, Any]:
+    """Cancel one active timer matching an ID (e.g. 't1') or label."""
+    target = (id_or_label or "").strip()
+    if not target:
+        return {"ok": False, "error": "id_or_label is required"}
+    low = target.lower()
+    removed: list[dict[str, Any]] = []
+    with _TIMER_LOCK:
+        matched_ids: list[str] = []
+        if target in _TIMERS:
+            matched_ids.append(target)
+        else:
+            for tid, entry in _TIMERS.items():
+                lbl = str(entry.get("label") or "").lower()
+                if lbl and (lbl == low or low in lbl):
+                    matched_ids.append(tid)
+        for tid in matched_ids:
+            entry = _TIMERS.pop(tid, None)
+            if entry is not None:
+                t_obj = entry.get("timer")
+                if t_obj is not None:
+                    t_obj.cancel()
+                removed.append({"id": tid, "label": entry.get("label") or None})
+    if not removed:
+        return {"ok": False, "error": f"No active timer matching {target!r}."}
+    return {"ok": True, "canceled": removed, "count": len(removed)}
+
+
+def clear_all_timers() -> int:
+    """Cancel and clear all in-process timers (used on shutdown and in unit tests)."""
+    with _TIMER_LOCK:
+        entries = list(_TIMERS.values())
+        _TIMERS.clear()
+    for entry in entries:
+        t_obj = entry.get("timer")
+        if t_obj is not None:
+            t_obj.cancel()
+    return len(entries)
+
+
 TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
         "type": "function",
@@ -1139,7 +1713,147 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "play_gesture",
+            "description": "Play a forged facial expression or gesture clip on the avatar (e.g. 'smile', 'nod', 'wink', 'head-shake', 'wave').",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "gesture": {"type": "string", "description": "Gesture clip name such as 'smile', 'nod', 'wink', 'head-shake', or 'wave'."}
+                },
+                "required": ["gesture"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "set_mood",
+            "description": "Change the avatar's active mood expression ('warm', 'curious', 'thoughtful', 'playful', 'excited', or 'soft').",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "mood": {
+                        "type": "string",
+                        "enum": ["warm", "curious", "thoughtful", "playful", "excited", "soft"],
+                        "description": "Target mood for idle behavior and speech styling.",
+                    }
+                },
+                "required": ["mood"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "switch_entity",
+            "description": "Switch the active avatar persona on stage (for example 'default', 'amanda', or 'velvet'). ONLY call when the user explicitly asks to switch avatars or personas.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "entity": {"type": "string", "description": "Target persona slug such as 'amanda', 'velvet', or 'default'."}
+                },
+                "required": ["entity"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_lab_status",
+            "description": "Read-only host telemetry snapshot for a Strix machine (GPU busy %, power watts, edge/CPU temps, free GTT/RAM). Call when asked how warm/hot the machine is, power draw, GPU usage, or free VRAM/memory.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "host": {"type": "string", "description": "Target hostname (optional; defaults to current host e.g. 'strix1')."}
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "set_timer",
+            "description": "Start a real countdown timer that speaks an alert when it finishes. Do NOT call for hypothetical or imaginary timer questions.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "seconds": {"type": "number", "description": "Countdown duration in seconds (between 1 and 86400)."},
+                    "label": {"type": "string", "description": "Optional short label such as 'tea' or 'stretch'."},
+                },
+                "required": ["seconds"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_timers",
+            "description": "List active countdown timers and their remaining seconds.",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "cancel_timer",
+            "description": "Cancel an active countdown timer by timer ID (e.g. 't1') or label.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "id_or_label": {"type": "string", "description": "Timer ID (like 't1') or label substring to cancel."}
+                },
+                "required": ["id_or_label"],
+            },
+        },
+    },
 ]
+
+
+def all_tool_schemas() -> list[dict[str, Any]]:
+    """Return built-in OpenAI tool schemas merged with connected read-only MCP tools."""
+    from halolive.mind.mcp import get_mcp_manager
+
+    return list(TOOL_SCHEMAS) + get_mcp_manager().openai_tools()
+
+
+def tools_stack_summary() -> dict[str, Any]:
+    """Return live tool counts and formatted Stack -> Tools / MCP labels for /health."""
+    from halolive.mind.mcp import get_mcp_manager
+    from halolive.mind.projects_index import index_ready
+
+    builtin_names = [str((t.get("function") or {}).get("name") or "") for t in TOOL_SCHEMAS]
+    builtin_count = len(builtin_names)
+    mcp_st = get_mcp_manager().status()
+    mcp_count = int(mcp_st.get("tool_count") or 0)
+    connected = list(mcp_st.get("connected_servers") or [])
+    total = builtin_count + mcp_count
+    proj_lbl = "Projects FTS5" if index_ready() else "Projects"
+    caps = f"Weather · Web · {proj_lbl} · Memory · Avatar · Lab · Timers"
+    if connected:
+        summary = f"{total} active ({builtin_count} built-in + {mcp_count} MCP: {', '.join(connected)})"
+        mcp_parts = [
+            f"{s['name']} ({s['tools']})"
+            for s in (mcp_st.get("servers") or [])
+            if s.get("connected")
+        ]
+        mcp_summary = ", ".join(mcp_parts) or ", ".join(connected)
+    else:
+        summary = f"{builtin_count} built-in ({caps})"
+        mcp_summary = "None configured" if not mcp_st.get("configured") else "Configured (0 connected)"
+    return {
+        "builtin_count": builtin_count,
+        "mcp_count": mcp_count,
+        "total_count": total,
+        "builtin_names": builtin_names,
+        "mcp_configured": bool(mcp_st.get("configured")),
+        "connected_mcp_servers": connected,
+        "mcp_servers": mcp_st.get("servers") or [],
+        "summary": summary,
+        "mcp_summary": mcp_summary,
+    }
 
 
 def execute_tool(name: str, raw_args: str | dict[str, Any]) -> str:
@@ -1183,11 +1897,27 @@ def execute_tool(name: str, raw_args: str | dict[str, Any]) -> str:
             str(a.get("url") or ""), int(a.get("max_chars") or 3500)
         ),
         "get_latency_history": lambda a: get_latency_history(int(a.get("limit") or 5)),
+        "play_gesture": lambda a: play_gesture(str(a.get("gesture") or "")),
+        "set_mood": lambda a: set_mood(str(a.get("mood") or "")),
+        "switch_entity": lambda a: switch_entity(str(a.get("entity") or "")),
+        "get_lab_status": lambda a: get_lab_status(str(a.get("host") or "")),
+        "set_timer": lambda a: set_timer(float(a.get("seconds") or 0), str(a.get("label") or "")),
+        "list_timers": lambda _a: list_timers(),
+        "cancel_timer": lambda a: cancel_timer(str(a.get("id_or_label") or "")),
     }
 
     fn = dispatch.get(name)
     if fn is None:
-        out: dict[str, Any] = {"ok": False, "error": f"unknown tool {name!r}"}
+        from halolive.mind.mcp import get_mcp_manager
+
+        mcp_mgr = get_mcp_manager()
+        if mcp_mgr.is_mcp_tool(name):
+            try:
+                out = mcp_mgr.call_tool(name, args)
+            except Exception as exc:
+                out = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+        else:
+            out = {"ok": False, "error": f"unknown tool {name!r}"}
     else:
         try:
             out = fn(args)

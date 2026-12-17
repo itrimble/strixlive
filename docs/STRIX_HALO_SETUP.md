@@ -146,6 +146,30 @@ Point `HALOLIVE_PROJECTS_DIR` at your workspace root (defaults to `/mnt/nas/proj
 - Automatically builds an incremental SQLite FTS5 index at `~/.cache/halolive-sparklive/projects_fts.sqlite` in the background (`~0.4–5 ms` search latency).
 - Enforces strict path traversal blocking, read-only access, and denies dotfiles, `.env`, `.pem`/`.key`, `*secret*`, `*password*`, `*tax*`, and `weights/`.
 
+### Optional MCP Server Bridge, Avatar Self-Control, Telemetry & Timers
+
+StrixLive exposes **19 built-in tools** (`get_weather`, `find_local_places`, `web_search`, `fetch_url`, `remember_fact`, `forget_fact`, `recall_memory`, `set_conversation_privacy`, `list_projects`, `search_projects`, `read_project_file`, `get_latency_history`, `play_gesture`, `set_mood`, `switch_entity`, `get_lab_status`, `set_timer`, `list_timers`, `cancel_timer`).
+
+To connect external stdio or Streamable HTTP/SSE MCP servers, create `~/.config/halolive/mcp.json` (or set `HALOLIVE_MCP_CONFIG`; set `HALOLIVE_MCP=0` to disable):
+
+```json
+{
+  "mcpServers": {
+    "local-notes": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "/path/to/notes"],
+      "timeout_s": 4.0,
+      "allow_tools": ["read_file", "search_files", "list_directory"],
+      "allow_writes": false
+    }
+  }
+}
+```
+
+- **Read-only by default:** Write/destructive tool names (`write*`, `delete*`, `update*`, `exec*`, etc.) are automatically blocked unless explicitly included in `allow_tools` without `allow_writes: false`.
+- **Live Stack Readout:** Connected MCP servers and total tool counts automatically appear under **Tools** and **MCP** in `/health` and the browser **Engine** drawer.
+- **Timers & Telemetry:** Countdown timers created via voice (`set_timer`) speak an alert through `/v1/live/speak` when finished, and `get_lab_status` reads bounded `amdgpu_top` / `rocm-smi` / `lab-gpu` snapshots without disturbing GPU workloads.
+
 ---
 
 ## 7. One-Command Launch & Browser Access

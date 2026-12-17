@@ -191,6 +191,9 @@ class _SyntheticBackend:
         return {"ok": True, "entity": "default", "amd_verified": False}
 
     def health(self) -> dict[str, Any]:
+        from halolive.mind.tools import tools_stack_summary
+
+        t_sum = tools_stack_summary()
         with self._lock:
             queued = len(self._queue)
         return {
@@ -224,6 +227,12 @@ class _SyntheticBackend:
                 "voice_encode": False,
             },
             "models": _MODEL_STATUS,
+            "tools": {
+                "total": t_sum["total_count"],
+                "builtin": t_sum["builtin_count"],
+                "mcp": t_sum["mcp_count"],
+                "mcp_servers": t_sum["mcp_servers"],
+            },
             "stack": {
                 "host": f"{socket.gethostname()} ({self.name})",
                 "face": "Synthetic (video disabled)",
@@ -233,7 +242,8 @@ class _SyntheticBackend:
                 "motion": "Not loaded",
                 "camera": "Browser WebRTC",
                 "mic": "Browser WebRTC",
-                "tools": "Weather · Web Search · Places · Memory · Projects · URL/YouTube",
+                "tools": t_sum["summary"],
+                "mcp": t_sum["mcp_summary"],
             },
             "torch": probe_torch(),
             "note": self.note,
@@ -783,7 +793,7 @@ class RocmBackend:
         else:
             mind_label = "Not configured"
         from halolive.mind.embeddings import get_embedder
-        from halolive.mind.projects_index import index_ready
+        from halolive.mind.tools import tools_stack_summary
         from halolive.video.liveportrait_forge import liveportrait_available
 
         lp_ready = liveportrait_available()
@@ -803,11 +813,7 @@ class RocmBackend:
         else:
             motion_label = "Not loaded"
 
-        stack_tools = (
-            "Weather · Web Search · Places · Memory · Projects FTS5 · URL/YouTube"
-            if index_ready()
-            else "Weather · Web Search · Places · Memory · Projects · URL/YouTube"
-        )
+        t_sum = tools_stack_summary()
         stack_info = {
             "host": f"{hostname} (Ryzen AI Max+ 395 · gfx1151)" if hip else f"{hostname} (cpu)",
             "face": face_label,
@@ -818,7 +824,8 @@ class RocmBackend:
             "motion": motion_label,
             "camera": "Browser WebRTC",
             "mic": "Browser WebRTC",
-            "tools": stack_tools,
+            "tools": t_sum["summary"],
+            "mcp": t_sum["mcp_summary"],
         }
         return {
             "ok": True,
@@ -852,6 +859,12 @@ class RocmBackend:
             },
             "sample_rate": SAMPLE_RATE,
             "fps": FPS,
+            "tools": {
+                "total": t_sum["total_count"],
+                "builtin": t_sum["builtin_count"],
+                "mcp": t_sum["mcp_count"],
+                "mcp_servers": t_sum["mcp_servers"],
+            },
             "stack": stack_info,
             "capabilities": {
                 "tts": tts_ready,

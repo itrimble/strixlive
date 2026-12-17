@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Iterator
 
 from halolive.mind.memory import maybe_auto_remember_turn, record_conversation_turn
-from halolive.mind.tools import TOOL_SCHEMAS, execute_tool
+from halolive.mind.tools import all_tool_schemas, execute_tool
 
 
 def _merge_tool_call_delta(
@@ -107,6 +107,8 @@ def _slow_tool_ack(ordered_calls: list[dict[str, Any]]) -> str:
         ack = _SLOW_TOOL_ACKS.get(name)
         if ack:
             return ack
+        if name.startswith("mcp_"):
+            return "Let me check that for you. "
     return ""
 
 
@@ -127,7 +129,7 @@ def stream_chat_with_tools(
     pass with zero extra round-trips. Note: opens the upstream HTTP request on
     first iteration before yielding bytes so HTTP/URL errors surface cleanly.
     """
-    active_tools = TOOL_SCHEMAS if tools is None else tools
+    active_tools = all_tool_schemas() if tools is None else tools
     run_tool = executor or execute_tool
     messages = list(payload.get("messages") or [])
 

@@ -492,3 +492,120 @@ def test_conservative_auto_memory_extraction_and_guards(tmp_path):
     assert load_memory(mem_file)["favorite_coffee"] == "dark roast"
 
 
+def test_avatar_self_control_lab_status_and_timers(monkeypatch):
+    from halolive.engine.backends import MockBackend
+    from halolive.mind import tools as mind_tools
+
+    class _RichMock(MockBackend):
+        def __init__(self):
+            super().__init__()
+            self.played: list[str] = []
+            self.switched_to: list[str] = []
+
+        def list_entities(self) -> list[str]:
+            return ["default", "amanda"]
+
+        def motion_clips(self, entity: str | None = None) -> dict[str, object]:
+            return {"standard": [{"id": "smile", "ready": True}], "dynamic": {"clips": []}}
+
+        def play_gesture(self, gesture: str) -> dict[str, object]:
+            if gesture == "smile":
+                self.played.append(gesture)
+                return {"ok": True, "entity": self._entity, "gesture": gesture, "playing": True}
+            raise RuntimeError(f"clip {gesture!r} missing")
+
+        def switch_entity(self, entity: str) -> dict[str, object] | None:
+            if entity in ("default", "amanda"):
+                self._entity = entity
+                self.switched_to.append(entity)
+                return {"ok": True, "entity": entity}
+            return None
+
+    backend = _RichMock()
+    mind_tools.register_runtime_backend(backend, engine_url="")
+    mind_tools.clear_all_timers()
+    try:
+        ok_g = json.loads(mind_tools.execute_tool("play_gesture", {"gesture": "smile"}))
+        assert ok_g["ok"] is True and ok_g["gesture"] == "smile"
+        miss_g = json.loads(mind_tools.execute_tool("play_gesture", {"gesture": "backflip"}))
+        assert miss_g["ok"] is False and miss_g["available"] is False
+        assert "smile" in miss_g["available_clips"]
+
+        mood_res = json.loads(mind_tools.execute_tool("set_mood", {"mood": "curious"}))
+        assert mood_res["ok"] is True and backend.health()["mood"] == "curious"
+
+        sw_ok = json.loads(mind_tools.execute_tool("switch_entity", {"entity": "amanda"}))
+        assert sw_ok["ok"] is True and backend._entity == "amanda"
+        sw_bad = json.loads(mind_tools.execute_tool("switch_entity", {"entity": "unknown_person"}))
+        assert sw_bad["ok"] is False and "amanda" in sw_bad["available_entities"]
+
+        # Host telemetry parsing (amdgpu_top JSON + rocm-smi fallback + invalid host guard)
+        sample_amdgpu = json.dumps(
+            {
+                "ROCm version": "10.2.0",
+                "devices": [
+                    {
+                        "Info": {"DeviceName": "Radeon 8060S Graphics", "ASIC Name": "GFX1151/Strix Halo"},
+                        "gpu_activity": {"GFX": {"value": 12}},
+                        "Sensors": {
+                            "Edge Temperature": {"value": 47},
+                            "CPU Tctl": {"value": 56},
+                            "Average Power": {"value": 24},
+                        },
+                        "VRAM": {
+                            "Total GTT": {"unit": "MiB", "value": 119234},
+                            "Total GTT Usage": {"unit": "MiB", "value": 30720},
+                            "Total VRAM": {"unit": "MiB", "value": 1024},
+                            "Total VRAM Usage": {"unit": "MiB", "value": 512},
+                        },
+                    }
+                ],
+            }
+        )
+        parsed = mind_tools._parse_amdgpu_top_json(sample_amdgpu)
+        assert parsed is not None
+        assert parsed["gpu_util_pct"] == 12.0
+        assert parsed["gpu_edge_temp_c"] == 47.0
+        assert parsed["cpu_temp_c"] == 56.0
+        assert parsed["power_watts"] == 24.0
+        assert parsed["gtt_free_gib"] > 80.0
+
+        monkeypatch.setattr(mind_tools, "_collect_local_lab_metrics", lambda: parsed)
+        lab = json.loads(mind_tools.execute_tool("get_lab_status", {}))
+        assert lab["ok"] is True and lab["gpu_edge_temp_c"] == 47.0
+        bad_host = mind_tools.get_lab_status("strix1; rm -rf /")
+        assert bad_host["ok"] is False
+
+        # Timer lifecycle + spoken alert delivery
+        import time
+
+        spoken: list[str] = []
+        mind_tools.set_timer_speak_callback(lambda msg, _info: spoken.append(msg))
+        t1 = json.loads(mind_tools.execute_tool("set_timer", {"seconds": 5, "label": "tea"}))
+        assert t1["ok"] is True and t1["label"] == "tea"
+        listed = json.loads(mind_tools.execute_tool("list_timers", {}))
+        assert listed["count"] == 1 and listed["timers"][0]["id"] == t1["id"]
+        canc = json.loads(mind_tools.execute_tool("cancel_timer", {"id_or_label": "tea"}))
+        assert canc["ok"] is True and canc["count"] == 1
+        assert json.loads(mind_tools.execute_tool("list_timers", {}))["count"] == 0
+
+        t_fast = json.loads(mind_tools.execute_tool("set_timer", {"seconds": 0.08, "label": "stretch"}))
+        assert t_fast["ok"] is True
+        for _ in range(30):
+            if spoken:
+                break
+            time.sleep(0.05)
+        assert spoken and "stretch" in spoken[0]
+
+        from halolive.gateway_launcher import rebrand_index_html
+
+        ui = rebrand_index_html("<html><head><style></style></head><body><div id='pip'></div></body></html>")
+        assert '["MCP", mcpLabel]' in ui
+        assert '["Memory", s.memory]' in ui
+    finally:
+        mind_tools.set_timer_speak_callback(None)
+        mind_tools.clear_all_timers()
+        mind_tools.register_runtime_backend(None, engine_url="")
+
+
+
