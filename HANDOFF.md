@@ -1,7 +1,7 @@
 # StrixLive Engineering Handoff & Resume Guide
 
-**Repo:** `itrimble/strixlive` (`github.com/itrimble/strixlive`, local workspace `/Volumes/nas/projects/halolive-0.2`)  
-**Last Updated:** 2026-12-16  
+**Repo:** `itrimble/strixlive` (`github.com/itrimble/strixlive` · live site `https://itrimble.github.io/strixlive/` · local workspace `/Volumes/nas/projects/halolive-0.2`)  
+**Last Updated:** 2026-12-17  
 **Target Hardware:** Bosgame M5 Strix Halo (`strix1` · AMD Ryzen AI Max+ 395 · Radeon 8060S `gfx1151` · 128 GB unified memory · ROCm 10.2.0 / PyTorch `2.15.0+rocm10.2.0`)
 
 Use this document to resume work cleanly in **any** coding harness (Claude Code, Codex, OpenCode, Cursor, Antigravity CLI, etc.) without losing architectural decisions, machine layout, test gates, or verified benchmarks.
@@ -31,8 +31,8 @@ Use this document to resume work cleanly in **any** coding harness (Claude Code,
 ## 3. Current Architecture & What Is Built
 
 ### Core Live Pipeline (`strix1`)
-- **Face (`AvatarForcing`, `NFE=12`):** `~194–196 ms` per 10-frame 400 ms chunk (`~51 FPS`, >2× real time) at `512×512 @ 25 fps`, with a 0%-GPU idle ping-pong loop and CPU smoothstep speech→idle settles.
-- **Voice (`Kokoro-82M` default / `Chatterbox Turbo 350M` / `Qwen3-TTS-0.6B-Base`):** Hot-swappable via `/v1/live/tts` and Studio UI; first-clause splitting + `[pause Ns]` acoustic silence splicing (`halolive/engine/tts.py`).
+- **Face (`AvatarForcing`, `NFE=12`, `HALOLIVE_AF_A_CFG=3.5`, `HALOLIVE_AF_SHARPEN=0.12`):** `~194–207 ms` per 10-frame 400 ms chunk (`48.4–51.4 FPS`, ~2× real time) at `512×512 @ 25 fps`, with active-speech `wav2vec2` normalization, `-50 dBFS` shaped pink-noise tail padding (zero OOD zero-pads), pause-gated RoPE KV reanchoring (`maybe_reanchor_idle`), 0%-GPU idle ping-pong cache, and DIS optical-flow transitions (`clip_joins.py`: `inset_joins`, `inset_entry_join`, `flow_bridge`) + explicit gesture/mood preemption.
+- **Voice (`Kokoro-82M` / per-entity `tts.txt` -> `Chatterbox Turbo 350M` / `Qwen3-TTS-0.6B-Base`):** Hot-swappable via `/v1/live/tts`, Studio UI, or per-entity `tts.txt` (`amanda/tts.txt=chatterbox` achieves `0.86–0.90` held-out similarity at `0.45–0.52× RTF` / `1.66–1.94 s` warm on `ref512`). Includes `trim_speech_silence()` for Chatterbox & Qwen3, `HALOLIVE_QWEN3_XVEC=0` (ICL default) + stdout warning-banner filtering & auto entity-ref respawn in `qwen3_voice.py`, sentence/clause splitting in `split_first_clause()`, `[pause Ns]` acoustic silence splicing (`halolive/engine/tts.py`), and speaker-synced live captions.
 - **Mind (`halogen-qwen4-35b-a3b` on `:18102`):** Native OpenAI streaming tool loop (`halolive/mind/agent.py`, `DEFAULT_VOICE_SYSTEM_PROMPT`, `_StreamProseCleaner` stripping markdown bullets/headings while preserving codes & `[pause Ns]` tags), parallel tool dispatch, slow-tool voice acks, **19 built-in tools** (`tools.py`: weather/places/web, YouTube/webpage reader, SSRF & `*tax*`/dotfile guards, `SQLite FTS5` projects search across `5,453` docs, avatar self-control `play_gesture`/`set_mood`/`switch_entity`, read-only `get_lab_status` via `amdgpu_top`/`rocm-smi`, and spoken countdown timers `set_timer`/`list_timers`/`cancel_timer`), plus lightweight stdio/HTTP **MCP Client Bridge** (`halolive/mind/mcp.py`, `~/.config/halolive/mcp.json`, default read-only allowlist, ~4s timeouts).
 - **Ears (`Parakeet-TDT-0.6B-v3` + `Silero VAD ONNX`):** `~79–163 ms` ROCm ASR, `0.055 ms/frame` CPU VAD (`HALOLIVE_VAD_HANGOVER_MS=550`), speaking echo-guard, `IncompleteTurnMerger`, and `0.8–3.0 ms` barge-in (`halolive/vad.py`).
 - **Always-On Camera & Gateway UI (`halolive/local_av.py`, `halolive/gateway_launcher.py`):** Direct Logitech C922 `/dev/video0` MJPEG passthrough (`20.3 fps`, `3.5%` gateway CPU), Host/Browser video & mic switcher, draggable/resizable/mirrored PiP, top-bar hostname+latency pill (`strix1 · ... ms`), and live Engine **Stack** readout (`Memory`, `Tools`, `MCP` synced dynamically from `/health`).
@@ -63,7 +63,7 @@ Use this document to resume work cleanly in **any** coding harness (Claude Code,
   - `avatarforcing_worker.py` bypasses full-frame pixel dissolves (`smooth_bridge=0`) when LivePortrait clips match canonical neutral entry/exit poses, and trims excess tail frames (`len % 10 == 0`) instead of repeating frozen frames when `pose_matched=True`.
   - `backends.py` keys `_idle_clip_cache` by `(entity, clip_id, mtime_ns)`, invalidates on every forge/render/variant/rollback, and picks matching mood variants randomly with repeat avoidance.
   - `gateway_launcher.py` fixes upstream SparkLive's `soft -> warm` mood remap (`soft: "soft"`) and adds Studio **Motion Forge v2** controls + Active vs LTX Rollback `<video>` preview.
-- **Amanda Pilot Status (`strix1`):** Rendered and visually verified `wink` (`wink.pkl`, `eyes`, 50f, `16.9 s`), `nod` (`nod_clean.pkl`, `pose`, 40f, `14.69 s`), `head-shake` (`shake_face.pkl`, `pose`, 110f, `22.07 s`), `smile` (`laugh.pkl`, `exp`, 50f, `17.23 s`), and `idle-warm` (`idle_warm_clean.pkl`, `all`, 50f, `16.11 s`), with previous LTX clips backed up in `~/.config/halolive/motion_clips/amanda/rollback_ltx/`.
+- **Amanda Pilot Status (`strix1`):** Installed Amanda's `IMG_5330/5331` studio `phone-portrait` LivePortrait clips (`smile`, `idle-curious`, `idle-warm`, `idle-think`) alongside `wink`, `nod`, `head-shake`, and `laugh`, plus her `5.12 s` `voice_ref.{wav,txt}` and `tts.txt=chatterbox` (rollback backups kept at `strix1:~/.config/halolive/motion_clips/amanda.backup-20261217` and `voice_ref.backup-792s.{wav,txt}`). Offline transition audits reduced abrupt `>20 px` boundary jumps from `52` to `0`, and explicit gestures/moods preempt queued idle clips while yielding cleanly to speech.
 
 ### Public Repo Video Demos (`docs/assets/demos/`)
 Rendered on `strix1` using `Kokoro-82M` + `AvatarForcing` (`NFE=12`) + `LivePortrait` (Human ROCm `fp16` + Animal `fp32`) and linked in [`README.md`](README.md):
@@ -85,7 +85,7 @@ Rendered on `strix1` using `Kokoro-82M` + `AvatarForcing` (`NFE=12`) + `LivePort
 | Qwen3-Embedding-0.6B fallback | `/home/ian/models/media/ACE-Step-Ace-Step1.5/Qwen3-Embedding-0.6B` |
 | Durable SQLite Memory DB | `~/.local/share/halolive/memory.sqlite` (migrated from `~/.cache/halolive-sparklive/memory.json`) |
 | Projects FTS5 DB | `~/.cache/halolive-sparklive/projects_fts.sqlite` (`5,453` docs) |
-| Persona assets (e.g. Amanda) | `~/.config/halolive/entities/amanda/` (`portrait.png`, `persona.md`, `voice_ref.wav`, `kokoro_voice.txt`) |
+| Persona assets (e.g. Amanda) | `~/.config/halolive/entities/amanda/` (`portrait.png`, `persona.md`, `voice_ref.{wav,txt}`, `tts.txt`, `kokoro_voice.txt`) |
 | Motion clips & LTX rollbacks | `~/.config/halolive/motion_clips/<entity>/` (`masters/`, `rollback_ltx/`, `*.mp4`, `*.meta.json`) |
 | Driving performance library | `~/.config/halolive/performances/` (`index.json`, `gestures/nod_clean.pkl`, `neutral/idle_warm_clean.pkl`) |
 
@@ -94,16 +94,17 @@ Rendered on `strix1` using `Kokoro-82M` + `AvatarForcing` (`NFE=12`) + `LivePort
 ## 5. Operations & Verification Cheat Sheet
 
 ```bash
-# 1. Sync macOS changes to strix1 and strix2 (never touch third_party/sparklive/)
-rsync -az --exclude '__pycache__' --exclude '*.pyc' --exclude '._*' \
+# 1. Sync macOS changes to strix1 and strix2 (never touch third_party/sparklive/ or untracked avatar-*.png!)
+rsync -az --exclude '__pycache__' --exclude '*.pyc' --exclude '._*' --exclude 'avatar-*.png' \
   /Volumes/nas/projects/halolive-0.2/halolive \
   /Volumes/nas/projects/halolive-0.2/tests \
+  /Volumes/nas/projects/halolive-0.2/bin \
   /Volumes/nas/projects/halolive-0.2/README.md \
   /Volumes/nas/projects/halolive-0.2/HANDOFF.md \
   strix1:~/halolive-0.2/
 
-# 2. Run full test suite on strix1 (latest: 92 passed, 0 failed)
-ssh strix1 'cd ~/halolive-0.2 && .venv/bin/pytest -v'
+# 2. Run full test suite on strix1 (latest: 136 passed, 0 failed)
+ssh strix1 'cd ~/halolive-0.2 && .venv/bin/pytest -q'
 
 # 3. Restart StrixLive cleanly on strix1 (leaves halogen-18102 untouched)
 ssh strix1 'pkill -f "[h]alolive\.engine\.server|[h]alolive\.gateway_launcher|[w]ebrtc_gateway|[r]un-strix\.sh" || true; sleep 2; cd ~/halolive-0.2 && nohup bash bin/run-strix.sh </dev/null >/tmp/strixlive.log 2>&1 &'
@@ -129,7 +130,7 @@ ssh strix2 'pgrep -af "halolive\.engine|halolive\.gateway_launcher|webrtc_gatewa
   - `bench50_v4`: **`84 / 88`** auto (`41×2, 2×1, 1×0`) · **`4 / 6`** live (and `6 / 6` live reached prior to `#31–33` memory check adjustment; remaining misses: `#33` sporadic LLM skip on `forget_fact`, `#46` `"Seventeen"` word vs `"17"` digit grader normalization, `#47` `2.52s` just above `2.50s` due to Kokoro's trailing silence before `[pause 2s]`).
   - `bench50_v3`: **`78 / 88`** auto (`39×2, 0×1, 5×0`, up from `66 / 88`) · **`5 / 6`** live (remaining 5 logic/edge items: `#2`, `#3`, `#7`, `#11`, `#24`).
   - `bench50_v2`: **`82 / 88`** (`39×2, 4×1, 1×0`).
-  - `pytest -v`: **`92 passed`** on `strix1`.
+  - `pytest -q`: **`136 passed`** on `strix1` (including `tests/test_amanda_memory_audit.py` and `tests/test_amanda_motion_audit.py`).
 1. **Tighten Acoustic `[pause Ns]` Tail Trimming & `bench50_v3` `#46` Word-Number Check:** Trim >100 ms trailing Kokoro silence before splicing `[pause Ns]` in `halolive/engine/tts.py` so `2s` pauses hit `~2.0s` inside `1.5–2.5s` reliably (`#47`), and normalize `"seventeen"` in `benchmark_50_v3.py` `#46` (`final_ok`) so live passes hit `6 / 6` consistently.
 2. **Optional `~/.config/halolive/mcp.json` on `strix1`:** Configure any local read-only MCP servers when desired and confirm they surface under Engine `STACK -> MCP` without impacting latency.
 3. **Record Custom Consented Performer Clips on C922:** Record 3 natural takes per mood/gesture (`neutral`, `listening`, `thinking`, `happiness`, `gestures`, `personality`) into `~/.config/halolive/performances/` and batch-render Amanda's full variant bank in `.venv-liveportrait` so `wink`, `nod`, `smile`, and all mood idles rotate seamlessly with randomized repeat-avoidance.

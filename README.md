@@ -13,6 +13,7 @@ Native single-box ROCm engine, WebRTC/WebSocket gateway, streaming voice/VAD cas
   <a href="docs/STRIX_HALO_SETUP.md"><strong>Complete Strix Halo Setup Guide</strong></a> ·
   <a href="HANDOFF.md"><strong>Engineering Handoff &amp; Resume Guide</strong></a> ·
   <a href="#live-video-examples-rendered-on-strix1"><strong>Live Video Examples</strong></a> ·
+  <a href="#studio-interface"><strong>Studio UI</strong></a> ·
   <a href="#comparable-software-comparison"><strong>Comparable Software Comparison</strong></a> ·
   <a href="#measured-benchmarks-on-strix1"><strong>Benchmarks (v2 / v3 / v4)</strong></a> ·
   <a href="#repository-layout"><strong>Repository Layout</strong></a>
@@ -72,6 +73,55 @@ Every clip below was generated end-to-end on a **single AMD Strix Halo machine (
 
 ---
 
+## Studio Interface
+
+Captured locally against an isolated synthetic demo workspace (`strix1` · `gfx1151`):
+
+<table>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <a href="docs/assets/ui/ui-lobby.png">
+        <img src="docs/assets/ui/ui-lobby.png" alt="StrixLive Studio avatar lobby" width="100%">
+      </a>
+      <br>
+      <strong>Avatar Lobby &amp; Persona Launcher</strong>
+      <br>
+      <sub>One-click persona switching with per-avatar voices, minds, and motion banks.</sub>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <a href="docs/assets/ui/ui-live-call.png">
+        <img src="docs/assets/ui/ui-live-call.png" alt="StrixLive live WebRTC call view with Express drawer and synced captions" width="100%">
+      </a>
+      <br>
+      <strong>Live Call Stage &amp; Express Controls</strong>
+      <br>
+      <sub>Real-time WebRTC stage, speaker-synced closed captions, mood pills, and one-shot gestures.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <a href="docs/assets/ui/ui-engine-stack.png">
+        <img src="docs/assets/ui/ui-engine-stack.png" alt="StrixLive Engine tab showing live Stack telemetry" width="100%">
+      </a>
+      <br>
+      <strong>Engine Drawer &amp; Live <code>STACK</code> Readout</strong>
+      <br>
+      <sub>Real-time GPU device telemetry, chunk cadence, active TTS/ASR/LLM stack, and connected MCP tools.</sub>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <a href="docs/assets/ui/ui-memory-tab.png">
+        <img src="docs/assets/ui/ui-memory-tab.png" alt="StrixLive Memory v2 drawer with hybrid FTS5 and semantic retrieval" width="100%">
+      </a>
+      <br>
+      <strong>Persistent Memory v2 &amp; Privacy Controls</strong>
+      <br>
+      <sub>Hybrid SQLite FTS5 + <code>embeddinggemma-2</code> retrieval, editable facts, episodes, and privacy toggles.</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
 ## Architecture & Key Capabilities
 
 <p align="center">
@@ -85,9 +135,9 @@ Every clip below was generated end-to-end on a **single AMD Strix Halo machine (
     <td width="50%" valign="top">
       <h3>Real-Time Face, Gestures &amp; Audio</h3>
       <ul>
-        <li><strong>~51 FPS Face Synthesis &amp; DIS Flow Joins:</strong> <code>AvatarForcing</code> (<code>NFE=12</code>) renders 512×512@25 fps 10-frame chunks in <code>~195 ms</code> (2× real time) with <strong>0%-GPU idle cache</strong>, pause-gated RoPE KV reanchoring, and DIS optical-flow transitions (<code>inset_joins</code>, <code>inset_entry_join</code>, <code>flow_bridge</code>) that cut abrupt &gt;20 px boundary jumps from <code>52</code> to <code>0</code> in offline audits.</li>
+        <li><strong>~51 FPS Face Synthesis &amp; Tuned Lip Sync:</strong> <code>AvatarForcing</code> (<code>NFE=12</code>, <code>HALOLIVE_AF_A_CFG=3.5</code>, <code>HALOLIVE_AF_SHARPEN=0.12</code>) renders 512×512@25 fps 10-frame chunks in <code>~195–207 ms</code> (<code>48.4–51.4 FPS</code>, ~2× real time) with active-speech <code>wav2vec2</code> normalization, pink-noise speech tail padding, <code>+50%</code> mouth-cavity dynamic range vs. <code>cfg=2.0</code>, pause-gated RoPE reanchoring, and DIS optical-flow transitions (<code>inset_joins</code>, <code>inset_entry_join</code>, <code>flow_bridge</code>) cutting abrupt &gt;20 px jumps from <code>52</code> to <code>0</code> in offline audits.</li>
         <li><strong>Motion Forge v2 (LivePortrait + LTX-Video):</strong> Generates pose-matched, identity-locked gestures (<code>wink</code>, <code>nod</code>, <code>head-shake</code>, <code>smile</code>, mood idles) via isolated <code>LivePortrait ROCm fp16</code> (<code>12–26 s/clip</code>) or <code>ltxv-2b-0.9.8-distilled</code>, with LTX rollback, explicit user preemption over background idles, and block-aligned playback.</li>
-        <li><strong>Pluggable TTS + Pause Splicing:</strong> Ships <strong>Kokoro-82M</strong> default (<code>132–246 ms</code>, per-persona voice blends), plus hot-swappable <strong>Chatterbox Turbo 350M</strong> and <strong>Qwen3-TTS-12Hz-0.6B-Base</strong> (<code>1.08× RTF</code> warm on <code>strix1</code> with <code>trim_speech_silence</code> &amp; auto entity-ref reload), acoustic silence splicing on <code>[pause Ns]</code>, and speaker-synced live captions.</li>
+        <li><strong>Pluggable TTS + Per-Entity Routing:</strong> Ships <strong>Kokoro-82M</strong> default (<code>132–246 ms</code>, per-persona voice blends), plus optional per-persona <code>tts.txt</code> auto-switching to <strong>Chatterbox Turbo 350M</strong> (<code>0.45–0.52× RTF</code>, <code>1.66–1.94 s</code> warm, <code>0.86–0.90</code> held-out similarity with <code>trim_speech_silence</code>) or <strong>Qwen3-TTS-12Hz-0.6B-Base</strong> (<code>HALOLIVE_QWEN3_XVEC=0</code> ICL default + <code>max_new_tokens</code> guard), sentence/clause streaming via <code>split_first_clause()</code>, acoustic silence splicing on <code>[pause Ns]</code>, and speaker-synced live captions.</li>
         <li><strong>Echo-Guarded VAD &amp; Barge-In:</strong> CPU <strong>Silero VAD ONNX</strong> + <code>Parakeet-TDT-0.6B-v3</code> clears queued audio in <strong>0.8–3.0 ms</strong> while rejecting quiet bleed, plus an <code>IncompleteTurnMerger</code> for dangling clauses across pauses.</li>
       </ul>
     </td>
@@ -108,7 +158,7 @@ Every clip below was generated end-to-end on a **single AMD Strix Halo machine (
 ## Performance Gains & Benchmarks on `strix1`
 
 <p align="center">
-  <img src="docs/assets/avatar-benchmark-card.png" alt="StrixLive Avatar Benchmark card measured on 1x AMD Strix Halo showing Studio Speech (51 FPS, 195 ms, 84/88), Long-Form Recital (51 FPS, 132 ms, 82/88), Motion + DIS Flow (25 FPS, 131 ms DIS join, 0 Jumps), and Stylized Animal (25 FPS, 246 ms, 135/135 pytest)" width="100%">
+  <img src="docs/assets/avatar-benchmark-card.png" alt="StrixLive Avatar Benchmark card measured on 1x AMD Strix Halo showing Studio Speech (51 FPS, 195 ms, 84/88), Long-Form Recital (51 FPS, 132 ms, 82/88), Motion + DIS Flow (25 FPS, 131 ms DIS join, 0 Jumps), and Stylized Animal (25 FPS, 246 ms, 136/136 pytest)" width="100%">
   <br>
   <sub><strong>StrixLive Avatar Benchmark Summary</strong> — Visual pipeline scorecard rendered directly from measured <code>strix1</code> performance and evaluation runs (<a href="https://itrimble.github.io/strixlive/">interactive version on the live site</a>).</sub>
 </p>
@@ -134,15 +184,15 @@ All figures below were measured directly on **Bosgame M5 (`strix1`)** running `h
 
 | Subsystem | Model / Path | Measured Performance on `strix1` | Unified Memory Footprint |
 |---|---|---|---|
-| **Face Engine** | `AvatarForcing` (`NFE=12`, 512×512 @ 25 fps) | **`194.0–196.3 ms`** / 10-frame chunk (**~51 FPS**) | `~6.4–6.7 GiB` (shared engine proc) |
+| **Face Engine** | `AvatarForcing` (`NFE=12, cfg=3.5, sharpen=0.12`, 25 fps) | **`194–207 ms`** / 10f chunk (**`48.4–51.4 FPS`**) | `~6.4–6.7 GiB` · pink-noise tail &amp; active norm |
 | **Voice TTS (Default)** | `Kokoro-82M` (`0.9.4`, blended voice) | **`132.1–246.4 ms`** short utterances (`0.03–0.04× RTF`) | Inside engine proc |
-| **Voice TTS (Cloning)** | `Chatterbox Turbo 350M` / `Qwen3-TTS-12Hz-0.6B-Base` | Qwen3 **`3.75 s` (`1.08× RTF`)** warm · Chatterbox `2.15 s` | On demand (`trim_speech_silence`) |
+| **Voice TTS (Cloning)** | `Chatterbox Turbo 350M` / `Qwen3-TTS-12Hz-0.6B-Base` | Chatterbox **`1.66–1.94 s` (`0.45–0.52× RTF`)** · Qwen3 `3.75 s (1.08×)` | `0.86–0.90` similarity · `trim_speech_silence` |
 | **Ears (ASR + VAD)** | `Parakeet-TDT-0.6B-v3` + `Silero ONNX` | **`78.9–162.9 ms`** ASR · `0.055 ms/frame` VAD | Inside engine proc |
 | **Local LLM Mind** | `halogen-qwen4-35b-a3b` (256K ctx) | **`102–136 tok/s`** · **`~58–95 ms`** direct warm TTFT | `24.8 GiB` (separate container) |
 | **Projects Search** | SQLite FTS5 (`5,453` docs, `325` repos) | **`0.4–5.0 ms`** (vs. `8,528 ms` SMB tree walk) | `85 MB` disk cache |
 | **Memory Embeddings** | `EmbeddingGemma-2` (CPU `bfloat16`, `768d`) + `SQLite FTS5` | **`35.2 ms`** encode · **`87.0 ms`** warm paraphrase recall (`0%` GPU) | CPU RAM only |
 | **Transition Continuity** | DIS Optical Flow (`inset_joins`, `inset_entry_join`, `flow_bridge`) | **`131 ms`** median CPU join · **`0`** &gt;20 px jumps offline | Inside engine proc · RoPE reanchor |
-| **Test Suite** | `pytest` unit, contract, tool, memory &amp; motion audits (`strix1`) | **`135 / 135` passing** (`0` failures, `0` skipped) | CI / local verification |
+| **Test Suite** | `pytest` unit, contract, tool, memory &amp; motion audits (`strix1`) | **`136 / 136` passing** (`0` failures, `0` skipped) | CI / local verification |
 | **Motion Forge v2** | `LivePortrait` (`ROCm fp16`) + `LTX-Video-0.9.8-distilled` | **`12.3–22.5 s`** offline per 10–110f clip (0% live GPU playback) | Isolated `.venv-liveportrait` |
 | **USB Camera Preview** | Logitech C922 `/dev/video0` MJPEG stream | **`20.3 fps`** live stream (`3.5%` gateway CPU) | Zero-copy passthrough |
 | **Idle Chip Draw** | `HSA_ENABLE_INTERRUPT=1` + 0%-GPU idle cache | **`21 W`** whole-chip (`49–53°C` GPU edge, **`85.1 GiB` free**) | `31.3 GiB` total / `116.4 GiB` |
@@ -209,7 +259,7 @@ python -m halolive.engine.server --backend mock --host 127.0.0.1 --port 8791
 | Path | Purpose |
 |---|---|
 | [`halolive/engine/`](halolive/engine/) | ROCm/CPU/mock backends (`backends.py`), HTTP server (`server.py`), Kokoro/Chatterbox/Qwen3 TTS routing & acoustic pause splicing (`tts.py`), Parakeet ASR (`hip_nemo.py`), entity personas (`entities.py`). |
-| [`halolive/video/`](halolive/video/) | `AvatarForcing` streaming ROCm worker (`avatarforcing_worker.py`), **Motion Forge v2** `LivePortrait` human/animal renderer (`liveportrait_forge.py`, `_liveportrait_worker.py`), pose matching (`pose_match.py`), and `LTX-Video` forge (`motion_forge.py`). |
+| [`halolive/video/`](halolive/video/) | `AvatarForcing` streaming ROCm worker (`avatarforcing_worker.py`, `avatarforcing.py`), DIS optical-flow transitions (`clip_joins.py`), **Motion Forge v2** `LivePortrait` human/animal renderer (`liveportrait_forge.py`, `_liveportrait_worker.py`), pose matching (`pose_match.py`), and `LTX-Video` forge (`motion_forge.py`). |
 | [`halolive/mind/`](halolive/mind/) | OpenAI tool-calling loop (`agent.py`), lightweight stdio/HTTP **MCP Client Bridge** (`mcp.py`), **Persistent Memory v2** SQLite+FTS5+episodic store (`memory.py`), **EmbeddingGemma-2 / Qwen3** CPU embedder (`embeddings.py`), **SQLite FTS5** project indexer (`projects_index.py`), and 19 built-in tools (`tools.py`). |
 | [`halolive/gateway_launcher.py`](halolive/gateway_launcher.py) | Middleware wrapper around SparkLive: UI branding, draggable/resizable/mirrored PiP, **Memory** & **Motion Forge v2** UI tabs, Engine Stack & AV Sources controls, MJPEG passthrough, incomplete-clause merge hook, and real-time latency telemetry. |
 | [`HANDOFF.md`](HANDOFF.md) | Complete engineering resume & operations guide for continuing development from any harness. |

@@ -413,6 +413,38 @@
     flex-direction: column;
     gap: 12px;
   }
+  .ui-grid {
+    margin-top: 26px;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 20px;
+  }
+  .ui-card {
+    border-radius: 18px;
+    background: var(--card);
+    border: 1px solid var(--card-border);
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+    transition: border-color .2s ease, transform .2s ease;
+  }
+  .ui-card:hover {
+    border-color: rgba(56, 189, 248, 0.45);
+    transform: translateY(-2px);
+  }
+  .ui-card img {
+    width: 100%;
+    aspect-ratio: 16 / 10;
+    object-fit: cover;
+    border-radius: 11px;
+    border: 1px solid rgba(148, 163, 184, 0.16);
+    background: #090d16;
+    display: block;
+  }
+  @media (max-width: 900px) {
+    .ui-grid { grid-template-columns: 1fr; }
+  }
   .demo-card video {
     width: 100%;
     aspect-ratio: 1 / 1;
@@ -539,6 +571,7 @@
       <div class="nav-links">
         <a href="#benchmark">Benchmark</a>
         <a href="#demos">Live Demos</a>
+        <a href="#ui">Studio UI</a>
         <a href="#architecture">Architecture</a>
         <a href="#compare">Compare</a>
         <a href="#quickstart">Quick Start</a>
@@ -574,7 +607,7 @@
         <div class="kpi">
           <div class="kpi-label">Kokoro TTS</div>
           <div class="kpi-val c-emerald">132–246 ms</div>
-          <div class="kpi-sub">0.03–0.04× RTF · Qwen3 1.08× warm</div>
+          <div class="kpi-sub">0.03–0.04× RTF · Chatterbox 0.45×</div>
         </div>
         <div class="kpi">
           <div class="kpi-label">Local 35B MoE</div>
@@ -617,7 +650,7 @@
             <div class="b-thumb"><img src="assets/demos/90s-rock-frontman-thumb.jpg" alt="90s Rock Frontman avatar"></div>
             <div class="b-meta">
               <h3>Studio Speech</h3>
-              <p>AvatarForcing NFE=12 · Kokoro TTS</p>
+              <p>AvatarForcing NFE=12 · cfg=3.5 · Kokoro</p>
             </div>
           </div>
           <div class="b-cell">
@@ -695,14 +728,14 @@
             <span class="b-note">Kokoro-82M short turn</span>
           </div>
           <div class="b-cell">
-            <span class="pill pill-blue">135 / 135</span>
+            <span class="pill pill-blue">136 / 136</span>
             <span class="b-note">strix1 pytest passing</span>
           </div>
         </a>
       </div>
 
       <div class="bench-foot">
-        <span>All figures reflect real hardware measurements on <code>strix1</code> (synthetic &amp; offline-audited clips only; <code>Qwen3-TTS-0.6B</code> voice cloning verified at <code>1.08× RTF</code> warm).</span>
+        <span>All figures reflect real hardware measurements on <code>strix1</code> (synthetic &amp; offline-audited clips only; Chatterbox Turbo <code>0.45–0.52× RTF</code> and Qwen3-TTS <code>1.08× RTF</code> warm).</span>
         <a href="assets/avatar-benchmark-card.png">Open shareable 1600×900 PNG card →</a>
       </div>
     </section>
@@ -758,6 +791,57 @@
       </div>
     </section>
 
+    <section id="ui">
+      <h2 class="section-title">Studio Interface</h2>
+      <p class="section-lead">Served locally by StrixLive’s gateway &amp; middleware over unmodified upstream <code>third_party/sparklive/</code>: multi-persona launcher, live WebRTC call stage with Express &amp; Motion controls, live <code>STACK</code> hardware telemetry, and local SQLite Memory v2 management.</p>
+
+      <div class="ui-grid">
+        <article class="ui-card">
+          <div class="demo-head">
+            <h3>Avatar Lobby &amp; Persona Launcher</h3>
+            <span class="tag">Multi-Entity · One-Click Call</span>
+          </div>
+          <a href="assets/ui/ui-lobby.png" target="_blank" rel="noopener">
+            <img src="assets/ui/ui-lobby.png" alt="StrixLive Studio avatar lobby showing synthetic demo personas, active host status pill, and studio gear launcher" loading="lazy">
+          </a>
+          <p class="demo-desc">Launch synthetic or custom personas with per-avatar voices, local LLM minds, and motion banks from a single stage (shown here using the public synthetic demo cast).</p>
+        </article>
+
+        <article class="ui-card">
+          <div class="demo-head">
+            <h3>Live Call Stage &amp; Express Controls</h3>
+            <span class="tag">25 fps WebRTC · Gesture &amp; Mood</span>
+          </div>
+          <a href="assets/ui/ui-live-call.png" target="_blank" rel="noopener">
+            <img src="assets/ui/ui-live-call.png" alt="StrixLive live WebRTC call view with speaker-synced live captions, Express mood pills, and one-click gesture triggers" loading="lazy">
+          </a>
+          <p class="demo-desc">Real-time portrait stage with speaker-synced closed captions, floating camera PiP mirror, mood registers, and instant gesture triggers.</p>
+        </article>
+
+        <article class="ui-card">
+          <div class="demo-head">
+            <h3>Engine Drawer &amp; Live Stack Readout</h3>
+            <span class="tag">/health · strix1 gfx1151</span>
+          </div>
+          <a href="assets/ui/ui-engine-stack.png" target="_blank" rel="noopener">
+            <img src="assets/ui/ui-engine-stack.png" alt="StrixLive Engine tab displaying live GPU device info, AvatarForcing frame timing, and the injected Stack readout" loading="lazy">
+          </a>
+          <p class="demo-desc">Live hardware and model visibility: active ROCm device, chunk pacing, brain provider, and dynamically updated Stack components &amp; tool count.</p>
+        </article>
+
+        <article class="ui-card">
+          <div class="demo-head">
+            <h3>Memory v2 &amp; Privacy Controls</h3>
+            <span class="tag">SQLite FTS5 · EmbeddingGemma</span>
+          </div>
+          <a href="assets/ui/ui-memory-tab.png" target="_blank" rel="noopener">
+            <img src="assets/ui/ui-memory-tab.png" alt="StrixLive Memory tab with hybrid FTS5 and embedding search, avatar-scoped facts, auto-learn toggle, and Don't remember call privacy switch" loading="lazy">
+          </a>
+          <p class="demo-desc">Hybrid FTS5 + local semantic search, editable avatar-scoped vs. shared facts, session summaries, and a hard privacy toggle per call.</p>
+        </article>
+      </div>
+    </section>
+
     <section id="architecture">
       <h2 class="section-title">Single-Box Architecture &amp; Measured Telemetry</h2>
       <p class="section-lead">Built cleanly inside <code>halolive/</code> and <code>bin/</code> over unmodified upstream <code>third_party/sparklive/</code> (Apache-2.0 contract verified by <code>tests/test_repo_contract.py</code>).</p>
@@ -788,9 +872,9 @@
           <tbody>
             <tr>
               <td><strong>Face Render</strong></td>
-              <td><code>AvatarForcing</code> (NFE=12, 512×512 @ 25 fps)</td>
-              <td><strong>194–196 ms</strong> / 10f chunk (<strong>~51 FPS</strong>)</td>
-              <td><code>~6.4–6.7 GiB</code> · 0%-GPU idle loop</td>
+              <td><code>AvatarForcing</code> (NFE=12, <code>cfg=3.5</code>, <code>sharpen=0.12</code>, 25 fps)</td>
+              <td><strong>194–207 ms</strong> / 10f chunk (<strong>48.4–51.4 FPS</strong>)</td>
+              <td><code>~6.4–6.7 GiB</code> · pink-noise tail &amp; active norm</td>
             </tr>
             <tr>
               <td><strong>Transition Continuity</strong></td>
@@ -802,13 +886,13 @@
               <td><strong>Default Voice TTS</strong></td>
               <td><code>Kokoro-82M</code> (per-persona voices + acoustic pause splicing)</td>
               <td><strong>132–246 ms</strong> short turns (<strong>0.03–0.04× RTF</strong>)</td>
-              <td>Captures synced cleanly to spoken output</td>
+              <td>Captions synced cleanly to spoken output</td>
             </tr>
             <tr>
               <td><strong>Voice Cloning TTS</strong></td>
-              <td><code>Qwen3-TTS-12Hz-0.6B-Base</code> &amp; <code>Chatterbox Turbo 350M</code></td>
-              <td>Qwen3 <strong>3.75 s / 1.08× RTF</strong> warm · Chatterbox 2.15 s</td>
-              <td><code>trim_speech_silence</code> + auto entity ref reload</td>
+              <td><code>Chatterbox Turbo 350M</code> &amp; <code>Qwen3-TTS-12Hz-0.6B-Base</code></td>
+              <td>Chatterbox <strong>1.66–1.94 s (0.45–0.52× RTF)</strong> · Qwen3 3.75 s (1.08×)</td>
+              <td><code>trim_speech_silence</code> · per-entity <code>tts.txt</code> · ICL default</td>
             </tr>
             <tr>
               <td><strong>Ears &amp; Barge-In</strong></td>
@@ -903,7 +987,7 @@
         <pre># 1. Clone and create ROCm venv on AMD Strix Halo (gfx1151, ROCm 10.2)
 git clone https://github.com/itrimble/strixlive.git && cd strixlive
 PYTHON=python3.12 HALOLIVE_INSTALL_ROCM_TORCH=1 bash bin/install-strix.sh
-.venv/bin/pytest -q   # 135 passed
+.venv/bin/pytest -q   # 136 passed
 
 # 2. Launch single-box Engine (:8791) + StrixLive Gateway (:8790)
 MIND_URL=http://127.0.0.1:18102/v1 \

@@ -110,7 +110,9 @@ StrixLive ships with no baked personal images. Put your base user profile at `~/
         ├── portrait.png          # 512x512 studio headshot (recommended)
         ├── persona.md            # Amanda's speaking style & instructions
         ├── kokoro_voice.txt      # Optional blend, e.g. af_heart:0.65+af_bella:0.35
-        └── voice_ref.wav         # Optional WAV ref if switching to Chatterbox/Qwen3
+        ├── tts.txt               # Optional per-entity TTS default (kokoro, chatterbox, qwen3)
+        ├── voice_ref.wav         # Optional 5-10s WAV ref if using Chatterbox/Qwen3
+        └── voice_ref.txt         # Matching transcript for Qwen3-TTS ICL mode (xvec=0)
 ```
 
 **Portrait tips for best AvatarForcing + LTX-Video quality:**
@@ -118,7 +120,7 @@ StrixLive ships with no baked personal images. Put your base user profile at `~/
 - Keep **shoulders and upper chest visible** (`15–20%` headroom above hair) against a clean neutral dark studio backdrop.
 - **Closed mouth, relaxed slight neutral-warm expression, clear eyes** — avoid sunglasses, hats, harsh shadows, or hands near the face.
 
-Saved persistent facts and the SQLite FTS5 project index live cleanly under `~/.cache/halolive-sparklive/` (separate from the Git repo).
+Saved durable persistent memory lives at `~/.local/share/halolive/memory.sqlite`, and the SQLite FTS5 project index lives under `~/.cache/halolive-sparklive/projects_fts.sqlite` (both cleanly outside the Git repo).
 
 ---
 
@@ -192,6 +194,18 @@ ssh -N -L 8795:127.0.0.1:8790 -L 8791:127.0.0.1:8791 <your-strix-host>
 ```
 
 Then open **`http://localhost:8795`** in Chrome/Comet/Safari.
+
+### Key Tuning Environment Variables (`bin/run-strix.sh` Defaults)
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `HALOLIVE_AF_NFE` | `12` | Flow-matching steps per 10-frame video block |
+| `HALOLIVE_AF_A_CFG` | `3.5` | Audio classifier-free guidance strength for sharper lip articulation (`48.4 FPS` measured) |
+| `HALOLIVE_AF_SHARPEN` | `0.12` | Lightweight in-GPU 3×3 unsharp mask after decode |
+| `HALOLIVE_AF_INSET_JOINS` | `1` | DIS optical-flow gesture/mood boundary joins (`clip_joins.py`) |
+| `HALOLIVE_AF_FLOW_ONSET` / `SETTLE` | `1` / `1` | Optical-flow speech onset (`inset_entry_join`) and speech-to-idle settle (`flow_bridge`) |
+| `HALOLIVE_QWEN3_XVEC` | `0` | Use Qwen3-TTS ICL mode with `voice_ref.txt` (falls back to `1` if transcript missing) |
+| `HALOLIVE_TTS_TRIM_SILENCE` / `HALOLIVE_QWEN3_TRIM_SILENCE` | `1` | Trim leading/trailing dead air from cloned TTS speech without clipping |
 
 ---
 
