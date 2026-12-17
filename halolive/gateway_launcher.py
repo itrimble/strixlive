@@ -449,6 +449,24 @@ _PIP_ENHANCE_CSS = """
   color: rgba(226,232,240,.9); font: 12px/1 var(--mono, ui-monospace, monospace);
   backdrop-filter: blur(12px); white-space: nowrap; }
 #strixTelemetryPill .dot { width: 6px; height: 6px; border-radius: 50%; background: #34d399; }
+.strix-mem-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 12px; }
+.strix-mem-search { width: 100%; height: 36px; padding: 0 11px; border-radius: 10px;
+  border: 1px solid rgba(255,255,255,.16); background: rgba(16,20,33,.9); color: #eef2ff;
+  font: 13.5px system-ui,sans-serif; outline: none; margin-bottom: 10px; }
+.strix-mem-badge { font: 11px var(--mono, ui-monospace, monospace); color: #94a3b8;
+  padding: 4px 8px; border-radius: 8px; background: rgba(255,255,255,.06); }
+.strix-mem-item { padding: 10px 11px; margin-bottom: 8px; border-radius: 10px;
+  background: rgba(0,0,0,.28); border: 1px solid rgba(255,255,255,.08); }
+.strix-mem-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12.5px; color: #cbd5e1; }
+.strix-mem-head strong { color: #f8fafc; font-weight: 600; }
+.strix-mem-val { margin-top: 4px; font-size: 13.5px; color: #e2e8f0; line-height: 1.4; }
+.strix-mem-meta { margin-top: 4px; font: 11px var(--mono, ui-monospace, monospace); color: #64748b; }
+.strix-mem-actions { display: flex; gap: 6px; flex: none; }
+.strix-mv2-box { margin-top: 18px; padding-top: 14px; border-top: 1px solid rgba(255,255,255,.1); }
+.strix-mv2-compare { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
+.strix-mv2-card { border-radius: 10px; padding: 8px; background: rgba(0,0,0,.32); border: 1px solid rgba(255,255,255,.08); text-align: center; }
+.strix-mv2-card video { width: 100%; border-radius: 8px; background: #000; aspect-ratio: 1; object-fit: cover; }
+.strix-mv2-card small { display: block; margin-top: 4px; font: 11px var(--mono, ui-monospace, monospace); color: #94a3b8; }
 """
 
 _PIP_ENHANCE_JS = """<script>
@@ -1114,6 +1132,278 @@ _PIP_ENHANCE_JS = """<script>
     setInterval(updateTelemetryPill, 3000);
   }
 
+  /* ---- MEMORY Tab + MOTION v2 Studio Controls ---- */
+  function activeSlugFromDom() {
+    const h = document.getElementById("tag");
+    const txt = (h && h.textContent) || "";
+    const slug = txt.split("·")[0].trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "");
+    return slug || "";
+  }
+
+  function ensureMemoryTabButton() {
+    const tabs = document.getElementById("tabs");
+    if (!tabs) return null;
+    let btn = tabs.querySelector('[data-tab="memory"]');
+    if (!btn) {
+      btn = document.createElement("button");
+      btn.dataset.tab = "memory";
+      btn.textContent = "Memory";
+      const mindBtn = tabs.querySelector('[data-tab="mind"]');
+      if (mindBtn && mindBtn.nextSibling) tabs.insertBefore(btn, mindBtn.nextSibling);
+      else tabs.append(btn);
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        tabs.querySelectorAll("[data-tab]").forEach((b) => b.classList.toggle("on", b === btn));
+        renderMemoryTab();
+      });
+    }
+    btn.hidden = document.body.dataset.scene !== "call";
+    return btn;
+  }
+
+  function isMemoryTabOpen() {
+    const btn = document.querySelector('#tabs [data-tab="memory"]');
+    return Boolean(document.body.classList.contains("drawer") && btn && btn.classList.contains("on"));
+  }
+
+  function isMotionTabOpen() {
+    const btn = document.querySelector('#tabs [data-tab="motion"]');
+    return Boolean(document.body.classList.contains("drawer") && btn && btn.classList.contains("on"));
+  }
+
+  let memSearchTimer = null;
+  let memLastQuery = "";
+  let memLastCat = "all";
+
+  async function renderMemoryTab(query = memLastQuery) {
+    if (!isMemoryTabOpen()) return;
+    const pane = document.getElementById("pane");
+    if (!pane) return;
+    memLastQuery = query;
+    let wrap = document.getElementById("strix-mem-wrap");
+    if (!wrap) {
+      pane.innerHTML = '<div id="strix-mem-wrap"><p class="note">Loading memories…</p></div>';
+      wrap = document.getElementById("strix-mem-wrap");
+    }
+    try {
+      const h = await fetch("/health").then((r) => (r.ok ? r.json() : {})).catch(() => ({}));
+      const ent = encodeURIComponent(h.entity || activeSlugFromDom() || "default");
+      const q = encodeURIComponent(query || "");
+      const ov = await fetch(`/v1/memory/overview?entity=${ent}&q=${q}`).then((r) => r.json());
+      const st = ov.settings || {};
+      const emb = ov.embedder || {};
+      const items = (ov.items || []).filter((it) => {
+        if (memLastCat === "all") return true;
+        if (memLastCat === "avatar") return it.scope && it.scope !== "shared";
+        return it.category === memLastCat;
+      });
+      const episodes = ov.episodes || [];
+      const privOn = Boolean(st.session_private);
+      const autoOn = st.auto_memory_enabled !== false;
+
+      wrap.innerHTML = `
+        <div class="strix-cap-row"><p class="cap">Memory</p><span class="strix-mem-badge">${escHtml(emb.enabled ? `${emb.model} ${emb.dim || 768}d` : "FTS5")}</span></div>
+        <div class="strix-mem-bar">
+          <button type="button" class="pip-btn ${privOn ? "on" : ""}" id="strix-mem-priv">${privOn ? "Private call: ON" : "Don't remember call"}</button>
+          <button type="button" class="pip-btn ${autoOn ? "on" : ""}" id="strix-mem-auto">${autoOn ? "Auto-learn: ON" : "Auto-learn: OFF"}</button>
+          <button type="button" class="pip-btn" id="strix-mem-sum">Summarize now</button>
+        </div>
+        <input id="strix-mem-q" class="strix-mem-search" placeholder="Semantic + FTS search memories & past calls…" value="${escHtml(memLastQuery)}" />
+        <div class="strix-mem-bar">
+          ${[["all", "All"], ["personal", "About me"], ["preference", "Prefs"], ["person_place", "People & places"], ["project", "Projects"], ["avatar", "Shared w/ avatar"]].map(([k, lbl]) =>
+            `<button type="button" class="pip-btn ${memLastCat === k ? "on" : ""}" data-mcat="${k}">${lbl}</button>`
+          ).join("")}
+        </div>
+        <div class="strix-av-grid" style="margin-bottom:14px">
+          <input id="strix-mem-new-k" class="strix-av-select" style="height:32px" placeholder="Fact key (e.g. favorite_drink)" />
+          <input id="strix-mem-new-v" class="strix-av-select" style="height:32px" placeholder="Fact value" />
+          <div class="strix-mem-bar" style="margin:0">
+            <select id="strix-mem-new-s" class="strix-av-select" style="width:auto;height:30px"><option value="shared">Shared (all avatars)</option><option value="avatar">Avatar-only</option></select>
+            <button type="button" class="pip-btn on" id="strix-mem-add" style="height:30px;padding:0 12px">Save fact</button>
+          </div>
+        </div>
+        <p class="cap">Saved Facts (${items.length})</p>
+        ${items.length ? items.map((it) => `
+          <div class="strix-mem-item" data-fid="${it.id}">
+            <div class="strix-mem-head"><strong>${escHtml(it.key)}</strong><div class="strix-mem-actions">
+              <button type="button" class="pip-btn" data-fedit="${it.id}" data-fkey="${escHtml(it.key)}" data-fval="${escHtml(it.value)}">Edit</button>
+              <button type="button" class="pip-btn" data-fdel="${it.id}">Del</button>
+            </div></div>
+            <div class="strix-mem-val">${escHtml(it.value)}</div>
+            <div class="strix-mem-meta">${escHtml(it.category)} · ${escHtml(it.scope)} · ${escHtml(it.age || "")}</div>
+          </div>`).join("") : '<p class="note">No matching facts yet.</p>'}
+        <p class="cap" style="margin-top:16px">Our Conversations (${episodes.length})</p>
+        ${episodes.length ? episodes.map((ep) => `
+          <div class="strix-mem-item" data-eid="${ep.id}">
+            <div class="strix-mem-head"><strong>${escHtml((ep.started_at || "").slice(0, 10))} · ${escHtml(ep.age || "")}</strong>
+              <button type="button" class="pip-btn" data-edel="${ep.id}">Del</button>
+            </div>
+            <div class="strix-mem-val">${escHtml(ep.summary)}</div>
+            ${ep.open_loops ? `<div class="strix-mem-meta">Open loop: ${escHtml(ep.open_loops)}</div>` : ""}
+          </div>`).join("") : '<p class="note">No saved conversation summaries yet.</p>'}
+      `;
+
+      const qInput = wrap.querySelector("#strix-mem-q");
+      if (qInput) {
+        qInput.addEventListener("input", () => {
+          clearTimeout(memSearchTimer);
+          memSearchTimer = setTimeout(() => renderMemoryTab(qInput.value), 240);
+        });
+      }
+      wrap.querySelectorAll("[data-mcat]").forEach((b) => b.addEventListener("click", () => {
+        memLastCat = b.dataset.mcat || "all";
+        renderMemoryTab(memLastQuery);
+      }));
+      wrap.querySelector("#strix-mem-priv")?.addEventListener("click", async () => {
+        await fetch("/v1/memory/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ session_private: !privOn }) });
+        renderMemoryTab(memLastQuery);
+      });
+      wrap.querySelector("#strix-mem-auto")?.addEventListener("click", async () => {
+        await fetch("/v1/memory/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ auto_memory_enabled: !autoOn }) });
+        renderMemoryTab(memLastQuery);
+      });
+      wrap.querySelector("#strix-mem-sum")?.addEventListener("click", async () => {
+        await fetch("/v1/memory/episodes/summarize", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}) });
+        renderMemoryTab(memLastQuery);
+      });
+      wrap.querySelector("#strix-mem-add")?.addEventListener("click", async () => {
+        const k = (wrap.querySelector("#strix-mem-new-k")?.value || "").trim();
+        const v = (wrap.querySelector("#strix-mem-new-v")?.value || "").trim();
+        const sc = wrap.querySelector("#strix-mem-new-s")?.value || "shared";
+        if (!k || !v) return;
+        await fetch("/v1/memory/facts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key: k, value: v, scope: sc }) });
+        renderMemoryTab(memLastQuery);
+      });
+      wrap.querySelectorAll("[data-fdel]").forEach((b) => b.addEventListener("click", async () => {
+        await fetch("/v1/memory/facts/delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: Number(b.dataset.fdel) }) });
+        renderMemoryTab(memLastQuery);
+      }));
+      wrap.querySelectorAll("[data-fedit]").forEach((b) => b.addEventListener("click", async () => {
+        const nextVal = window.prompt(`Update "${b.dataset.fkey}":`, b.dataset.fval || "");
+        if (nextVal == null || !nextVal.trim()) return;
+        await fetch("/v1/memory/facts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key: b.dataset.fkey, value: nextVal.trim() }) });
+        renderMemoryTab(memLastQuery);
+      }));
+      wrap.querySelectorAll("[data-edel]").forEach((b) => b.addEventListener("click", async () => {
+        await fetch("/v1/memory/episodes/delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: Number(b.dataset.edel) }) });
+        renderMemoryTab(memLastQuery);
+      }));
+    } catch {}
+  }
+
+  async function ensureMotionV2Ui() {
+    if (!isMotionTabOpen()) return;
+    const pane = document.getElementById("pane");
+    if (!pane || document.getElementById("strix-mv2-wrap")) return;
+    const wrap = document.createElement("div");
+    wrap.id = "strix-mv2-wrap";
+    wrap.className = "strix-mv2-box";
+    wrap.innerHTML = `<p class="cap">Motion Forge v2 (LivePortrait)</p><p class="note">Loading studio v2…</p>`;
+    pane.append(wrap);
+    try {
+      const h = await fetch("/health").then((r) => (r.ok ? r.json() : {})).catch(() => ({}));
+      const ent = encodeURIComponent(h.entity || activeSlugFromDom() || "default");
+      const st = await fetch(`/v1/motion/v2/status?entity=${ent}`).then((r) => r.json());
+      const perfs = st.performances || [];
+      const clips = st.clips || [];
+      const clipChoices = ["wink", "nod", "head-shake", "smile", "idle-warm", "idle-breath", "idle-curious", "idle-think", "idle-smug", "idle-amped"];
+      wrap.innerHTML = `
+        <p class="cap">Motion Forge v2 (${st.liveportrait_ready ? "LivePortrait Ready" : "LivePortrait Offline"})</p>
+        <div class="strix-av-grid">
+          <div class="strix-av-row"><label>Renderer</label><select id="mv2-renderer" class="strix-av-select">
+            <option value="liveportrait" ${st.liveportrait_ready ? "selected" : ""}>LivePortrait (Performance)</option>
+            <option value="ltx">LTX-Video (Prompt I2V)</option>
+          </select></div>
+          <div class="strix-av-row"><label>Clip</label><select id="mv2-clip" class="strix-av-select">
+            ${clipChoices.map((c) => `<option value="${c}">${c}</option>`).join("")}
+          </select></div>
+          <div class="strix-av-row"><label>Driving</label><select id="mv2-perf" class="strix-av-select">
+            ${perfs.length ? perfs.map((p) => `<option value="${escHtml(p.id)}">${escHtml(p.category)} · ${escHtml(p.title || p.id)}</option>`).join("") : '<option value="">Default bundled performance</option>'}
+          </select></div>
+          <div class="strix-av-row"><label>Intensity</label><input id="mv2-mult" type="range" min="0.4" max="1.6" step="0.1" value="1.0" style="width:100%" /></div>
+        </div>
+        <div class="strix-mem-bar">
+          <button type="button" class="pip-btn on" id="mv2-render">Render Clip</button>
+          <button type="button" class="pip-btn" id="mv2-rollback">Rollback LTX</button>
+          <span class="strix-mem-badge" id="mv2-status">${clips.length} clips · ${perfs.length} performances</span>
+        </div>
+        <div class="strix-mv2-compare" id="mv2-compare"></div>
+      `;
+
+      function updateCompare() {
+        const cid = wrap.querySelector("#mv2-clip")?.value || "wink";
+        const cInfo = clips.find((c) => c.id === cid) || {};
+        const comp = wrap.querySelector("#mv2-compare");
+        if (!comp) return;
+        const ts = Date.now();
+        const entQ = encodeURIComponent(st.entity || "default");
+        const cidQ = encodeURIComponent(cid);
+        const variants = cInfo.variants || [];
+        comp.innerHTML = `
+          <div class="strix-mv2-card">
+            <video autoplay loop muted playsinline src="/v1/motion/v2/preview?entity=${entQ}&clip=${cidQ}&kind=active&t=${ts}"></video>
+            <small>Active (${escHtml(cInfo.renderer || "ltx")}${cInfo.variant ? ` · ${escHtml(cInfo.variant)}` : ""})</small>
+          </div>
+          <div class="strix-mv2-card">
+            ${cInfo.has_rollback
+              ? `<video autoplay loop muted playsinline src="/v1/motion/v2/preview?entity=${entQ}&clip=${cidQ}&kind=rollback&t=${ts}"></video><small>Previous LTX</small>`
+              : `<div style="height:120px;display:grid;place-items:center;color:#64748b;font-size:12px">No rollback backup</div><small>Variants: ${variants.length}</small>`}
+          </div>
+        `;
+      }
+      updateCompare();
+      wrap.querySelector("#mv2-clip")?.addEventListener("change", updateCompare);
+      wrap.querySelector("#mv2-render")?.addEventListener("click", async () => {
+        const badge = wrap.querySelector("#mv2-status");
+        if (badge) badge.textContent = "Rendering…";
+        const res = await fetch("/v1/motion/v2/render", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            entity: st.entity,
+            clip_id: wrap.querySelector("#mv2-clip")?.value || "wink",
+            renderer: wrap.querySelector("#mv2-renderer")?.value || "liveportrait",
+            performance_id: wrap.querySelector("#mv2-perf")?.value || "",
+            driving_multiplier: Number(wrap.querySelector("#mv2-mult")?.value || 1.0),
+          }),
+        }).then((r) => r.json()).catch((e) => ({ ok: false, error: String(e) }));
+        if (badge) badge.textContent = res.ok ? `Rendered ${res.frames}f (${res.elapsed_s}s)` : `Error: ${res.error || "failed"}`;
+        if (res.ok) {
+          wrap.remove();
+          ensureMotionV2Ui();
+        }
+      });
+      wrap.querySelector("#mv2-rollback")?.addEventListener("click", async () => {
+        const cid = wrap.querySelector("#mv2-clip")?.value || "wink";
+        const res = await fetch("/v1/motion/v2/rollback", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ entity: st.entity, clip_id: cid }),
+        }).then((r) => r.json()).catch(() => ({ ok: false }));
+        const badge = wrap.querySelector("#mv2-status");
+        if (badge) badge.textContent = res.ok ? `Rolled back ${cid}` : `No LTX rollback for ${cid}`;
+        if (res.ok) updateCompare();
+      });
+    } catch {}
+  }
+
+  ensureMemoryTabButton();
+  if (paneEl) {
+    new MutationObserver(() => {
+      ensureMemoryTabButton();
+      if (isMemoryTabOpen() && !document.getElementById("strix-mem-wrap")) renderMemoryTab();
+      if (isMotionTabOpen() && !document.getElementById("strix-mv2-wrap")) ensureMotionV2Ui();
+    }).observe(paneEl, { childList: true });
+  }
+  new MutationObserver(() => { ensureMemoryTabButton(); }).observe(document.body, { attributes: true, attributeFilter: ["data-scene", "class"] });
+  if (tabsEl) {
+    tabsEl.addEventListener("click", () => setTimeout(() => {
+      ensureMemoryTabButton();
+      if (isMemoryTabOpen()) renderMemoryTab();
+      if (isMotionTabOpen()) ensureMotionV2Ui();
+    }, 35));
+  }
+
   if (!pip.hidden && state) render(false);
 })();
 </script>
@@ -1134,6 +1424,14 @@ def rebrand_index_html(html: str) -> str:
         "StrixLive performs what it says and does.",
     )
     out = out.replace("in a SparkLive folder.", "in a StrixLive folder.")
+    out = out.replace(
+        'const ENGINE_MOOD = { thoughtful: "think", playful: "smug", excited: "amped", soft: "warm" };',
+        'const ENGINE_MOOD = { thoughtful: "think", playful: "smug", excited: "amped", soft: "soft" };',
+    )
+    out = out.replace(
+        'const studioMood = (m) => Object.keys(ENGINE_MOOD).find((k) => ENGINE_MOOD[k] === m && k !== "soft") || m;',
+        'const studioMood = (m) => Object.keys(ENGINE_MOOD).find((k) => ENGINE_MOOD[k] === m) || m;',
+    )
     if "</style>" in out and "pip-custom" not in out:
         out = out.replace("</style>", _PIP_ENHANCE_CSS + "</style>", 1)
     if "</body>" in out and "strixlive.pip.v1" not in out:
@@ -1141,12 +1439,13 @@ def rebrand_index_html(html: str) -> str:
     return out
 
 
-def _install_strixlive_branding(app: Any, sparklive_root: Path) -> None:
+def _install_strixlive_branding(app: Any, sparklive_root: Path, *, engine_url: str = "") -> None:
     if getattr(app, "_strixlive_branding_installed", False):
         return
     from aiohttp import web
 
     index_path = sparklive_root / "web" / "index.html"
+    proxy_base = engine_url.rstrip("/")
 
     def _get_av_mgr(app_obj: Any) -> Any:
         return app_obj.get("_halolive_av_mgr")
@@ -1297,6 +1596,28 @@ def _install_strixlive_branding(app: Any, sparklive_root: Path) -> None:
                 content_type="image/jpeg",
                 headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
             )
+        if proxy_base and (
+            request.path.startswith("/v1/memory/") or request.path.startswith("/v1/motion/v2/")
+        ):
+            import aiohttp
+
+            target = f"{proxy_base}{request.rel_url}"
+            req_body = await request.read()
+            fwd_headers = {}
+            if request.content_type:
+                fwd_headers["Content-Type"] = request.headers.get("Content-Type", "application/json")
+            try:
+                async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=180.0)) as sess:
+                    async with sess.request(request.method, target, data=req_body or None, headers=fwd_headers) as up:
+                        raw_out = await up.read()
+                        return web.Response(
+                            status=up.status,
+                            body=raw_out,
+                            content_type=up.content_type or "application/json",
+                            headers={"Cache-Control": "no-store"},
+                        )
+            except Exception as exc:
+                return web.json_response({"ok": False, "error": f"engine proxy error: {exc}"}, status=502)
         return await handler(request)
 
     app.middlewares.insert(0, _branding_middleware)
@@ -1317,7 +1638,7 @@ def main() -> None:
         def _mount_moshi_routes(app: Any, *, engine_url: str, hub: Any = None, initial_config: Any = None) -> Any:
             from halolive.local_av import start_local_av_if_enabled
 
-            _install_strixlive_branding(app, sparklive_root)
+            _install_strixlive_branding(app, sparklive_root, engine_url=engine_url)
             bridge_obj = orig_mount(app, engine_url=engine_url, hub=hub, initial_config=initial_config)
             worker_box: dict[str, Any] = {"worker": None, "feeders": []}
 
@@ -1363,7 +1684,7 @@ def main() -> None:
         def _mount_cascade_routes(app: Any, *, engine_url: str, hub: Any = None, initial_config: Any = None) -> Any:
             from halolive.local_av import start_local_av_if_enabled
 
-            _install_strixlive_branding(app, sparklive_root)
+            _install_strixlive_branding(app, sparklive_root, engine_url=engine_url)
             bridge_obj = orig_mount(app, engine_url=engine_url, hub=hub, initial_config=initial_config)
             latency_box: dict[str, Any] = {
                 "first_audio_ms": None,

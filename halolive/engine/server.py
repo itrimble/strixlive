@@ -40,7 +40,17 @@ from halolive.engine.audio import floats_to_s16, wav_to_mono_float
 from halolive.engine.backends import normalize_mood, open_backend
 from halolive.engine.interface import BackendNotReady, EngineBackend, EngineError, require_unverified
 from halolive.mind.agent import stream_chat_with_tools
-from halolive.mind.memory import load_context_block
+from halolive.mind.memory import (
+    active_entity,
+    delete_episode,
+    forget_fact,
+    get_memory_settings,
+    load_context_block,
+    remember_fact,
+    search_memory,
+    summarize_session_now,
+    update_memory_settings,
+)
 from halolive.mind.openai_compatible import MindError, iter_content_deltas, iter_sentences
 
 
@@ -130,6 +140,39 @@ class EngineHandler(BaseHTTPRequestHandler):
                     self._json(200, self.backend.ltx_prompts())
                     return
                 self._json(200, {"ok": True, "prompts": [], "active_prompt": None, "amd_verified": False})
+                return
+            if path == "/v1/memory/overview":
+                qs = parse_qs(urlparse(self.path).query)
+                ent = str((qs.get("entity") or [""])[0] or getattr(self.backend, "_entity", active_entity()))
+                q = str((qs.get("q") or [""])[0] or "")
+                res = search_memory(q, entity=ent, top_k=60)
+                res["settings"] = get_memory_settings()
+                res["amd_verified"] = False
+                self._json(200, res)
+                return
+            if path == "/v1/motion/v2/status":
+                qs = parse_qs(urlparse(self.path).query)
+                ent = str((qs.get("entity") or [""])[0] or getattr(self.backend, "_entity", active_entity()))
+                if hasattr(self.backend, "motion_v2_status"):
+                    self._json(200, self.backend.motion_v2_status(ent))
+                    return
+                self._json(200, {"ok": True, "entity": ent, "liveportrait_ready": False, "performances": [], "clips": [], "amd_verified": False})
+                return
+            if path == "/v1/motion/v2/preview":
+                from pathlib import Path
+
+                from halolive.video.motion_forge import MotionForgeEngine
+
+                qs = parse_qs(urlparse(self.path).query)
+                ent = str((qs.get("entity") or [""])[0] or getattr(self.backend, "_entity", active_entity()))
+                clip = str((qs.get("clip") or [""])[0] or "wink")
+                kind = str((qs.get("kind") or ["active"])[0] or "active")
+                forge = self.backend._get_motion_forge() if hasattr(self.backend, "_get_motion_forge") else MotionForgeEngine()
+                p: Path | None = forge.preview_path(ent, clip, kind=kind)
+                if p is None or not p.is_file():
+                    self._json(404, {"ok": False, "error": f"preview not found for {ent}/{clip} ({kind})"})
+                    return
+                self._bytes(200, p.read_bytes(), {"Content-Type": "video/mp4", "Cache-Control": "no-store"})
                 return
             self._json(404, {"ok": False, "error": f"no route {path}"})
         except BackendNotReady as exc:
@@ -283,6 +326,79 @@ class EngineHandler(BaseHTTPRequestHandler):
                     return
                 self._json(200, {"ok": True, "prompts": [], "active_prompt": None, "amd_verified": False})
                 return
+            if path == "/v1/memory/facts":
+                body = _json_body(raw)
+                res = remember_fact(
+                    str(body.get("key") or ""),
+                    str(body.get("value") or ""),
+                    category=str(body.get("category") or ""),
+                    scope=str(body.get("scope") or "shared"),
+                )
+                self._json(200 if res.get("ok") else 400, {**res, "amd_verified": False})
+                return
+            if path == "/v1/memory/facts/delete":
+                body = _json_body(raw)
+                fid = body.get("id")
+                res = forget_fact(
+                    str(body.get("key") or ""),
+                    fact_id=int(fid) if fid is not None else None,
+                    scope=str(body.get("scope") or "") or None,
+                )
+                self._json(200 if res.get("ok") else 400, {**res, "amd_verified": False})
+                return
+            if path == "/v1/memory/episodes/delete":
+                body = _json_body(raw)
+                eid = body.get("id")
+                if eid is None:
+                    raise EngineError("id is required")
+                self._json(200, {**delete_episode(int(eid)), "amd_verified": False})
+                return
+            if path == "/v1/memory/episodes/summarize":
+                body = _json_body(raw)
+                ent = str(body.get("entity") or getattr(self.backend, "_entity", active_entity()))
+                self._json(200, {**summarize_session_now(entity=ent), "amd_verified": False})
+                return
+            if path == "/v1/memory/settings":
+                body = _json_body(raw)
+                res = update_memory_settings(
+                    auto_memory_enabled=body.get("auto_memory_enabled") if "auto_memory_enabled" in body else None,
+                    session_private=body.get("session_private") if "session_private" in body else None,
+                    retention_days=int(body["retention_days"]) if body.get("retention_days") is not None else None,
+                )
+                self._json(200, {"ok": True, "settings": res, "amd_verified": False})
+                return
+            if path == "/v1/motion/v2/import_performance":
+                body = _json_body(raw)
+                if hasattr(self.backend, "import_motion_performance"):
+                    res = self.backend.import_motion_performance(body)
+                    self._json(200 if res.get("ok") else 400, {**res, "amd_verified": False})
+                    return
+                self._json(501, {"ok": False, "error": "motion v2 unavailable", "amd_verified": False})
+                return
+            if path == "/v1/motion/v2/render":
+                body = _json_body(raw)
+                if hasattr(self.backend, "render_motion_v2"):
+                    res = self.backend.render_motion_v2(body)
+                    self._json(200 if res.get("ok") else 400, {**res, "amd_verified": False})
+                    return
+                self._json(501, {"ok": False, "error": "motion v2 unavailable", "amd_verified": False})
+                return
+            if path == "/v1/motion/v2/select_variant":
+                body = _json_body(raw)
+                if hasattr(self.backend, "select_motion_variant"):
+                    res = self.backend.select_motion_variant(body)
+                    self._json(200 if res.get("ok") else 404, {**res, "amd_verified": False})
+                    return
+                self._json(501, {"ok": False, "error": "motion v2 unavailable", "amd_verified": False})
+                return
+            if path == "/v1/motion/v2/rollback":
+                body = _json_body(raw)
+                if hasattr(self.backend, "rollback_motion_clip"):
+                    res = self.backend.rollback_motion_clip(body)
+                    self._json(200 if res.get("ok") else 404, {**res, "amd_verified": False})
+                    return
+                self._json(501, {"ok": False, "error": "motion v2 unavailable", "amd_verified": False})
+                return
             self._json(404, {"ok": False, "error": f"no route {path}"})
         except BackendNotReady as exc:
             self._json(exc.status, {"ok": False, "error": str(exc), "amd_verified": False})
@@ -401,9 +517,26 @@ def _inject_current_time(payload: dict[str, Any]) -> None:
     payload["messages"] = [{"role": "system", "content": note.strip()}] + new_msgs
 
 
-def _inject_runtime_context(payload: dict[str, Any]) -> None:
-    """Append persisted persona.md + memory.json + tool-discipline rules to the system message."""
-    ctx = load_context_block()
+def _extract_last_user_query(msgs: list[Any]) -> str:
+    for msg in reversed(msgs):
+        if isinstance(msg, dict) and msg.get("role") == "user":
+            content = msg.get("content")
+            if isinstance(content, str):
+                return content.strip()[:400]
+            if isinstance(content, list):
+                return " ".join(
+                    str(item.get("text") or "")
+                    for item in content
+                    if isinstance(item, dict) and item.get("type") == "text"
+                ).strip()[:400]
+    return ""
+
+
+def _inject_runtime_context(payload: dict[str, Any], *, entity: str | None = None) -> None:
+    """Append persisted persona.md + semantic/FTS memory + past conversations + tool rules."""
+    msgs = payload.get("messages")
+    query = _extract_last_user_query(msgs) if isinstance(msgs, list) else ""
+    ctx = load_context_block(query=query, entity=entity)
     tool_rule = ""
     if os.environ.get("HALOLIVE_TOOLS", "1").strip() != "0":
         tool_rule = (
@@ -414,7 +547,6 @@ def _inject_runtime_context(payload: dict[str, Any]) -> None:
     combined = "\n\n".join(p for p in (ctx, tool_rule) if p)
     if not combined:
         return
-    msgs = payload.get("messages")
     if not isinstance(msgs, list):
         return
     new_msgs = [dict(m) if isinstance(m, dict) else m for m in msgs]
@@ -442,7 +574,7 @@ def _proxy_chat_completions(handler: EngineHandler, body: dict[str, Any]) -> Non
     if os.environ.get("HALOLIVE_MIND_THINKING", "0").strip() != "1":
         payload.setdefault("chat_template_kwargs", {"enable_thinking": False})
     _inject_current_time(payload)
-    _inject_runtime_context(payload)
+    _inject_runtime_context(payload, entity=str(getattr(handler.backend, "_entity", "") or "") or None)
 
     endpoint = mind_url.rstrip("/")
     if not endpoint.endswith("/chat/completions"):
@@ -465,9 +597,10 @@ def _proxy_chat_completions(handler: EngineHandler, body: dict[str, Any]) -> Non
         and os.environ.get("HALOLIVE_TOOLS", "1").strip() != "0"
         and "tools" not in payload
     )
+    no_memory = (handler.headers.get("X-StrixLive-NoMemory") or "").strip() == "1"
     if use_tools:
         try:
-            gen = stream_chat_with_tools(endpoint, headers, payload)
+            gen = stream_chat_with_tools(endpoint, headers, payload, no_memory=no_memory)
             first_chunk = next(gen, None)
             handler.send_response(200)
             handler.send_header("Content-Type", "text/event-stream; charset=utf-8")

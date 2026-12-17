@@ -5,9 +5,11 @@ from __future__ import annotations
 
 import base64
 import gc
+import json
 import math
 import os
 import re
+import shutil
 import threading
 import time
 from pathlib import Path
@@ -397,6 +399,105 @@ class MotionForgeEngine:
                 return cand
         return None
 
+    def read_clip_meta(self, entity: str, clip_id: str) -> dict[str, Any]:
+        slug = _sanitize_slug(entity)
+        cid = _sanitize_slug(clip_id)
+        for name in (cid, cid.replace("_", "-"), cid.replace("-", "_")):
+            meta_p = motion_clips_root() / slug / f"{name}.meta.json"
+            if meta_p.is_file():
+                try:
+                    data = json.loads(meta_p.read_text(encoding="utf-8"))
+                    if isinstance(data, dict):
+                        return data
+                except Exception:
+                    pass
+        return {}
+
+    def list_variants(self, entity: str, clip_id: str) -> list[dict[str, Any]]:
+        slug = _sanitize_slug(entity)
+        cid = _sanitize_slug(clip_id)
+        folder = motion_clips_root() / slug
+        if not folder.is_dir():
+            return []
+        variants: list[dict[str, Any]] = []
+        for p in sorted(folder.glob(f"{cid}__*.mp4")):
+            if p.stat().st_size <= 1024:
+                continue
+            v_name = p.stem[len(cid) + 2 :]
+            meta_p = p.with_suffix(".meta.json")
+            meta = {}
+            if meta_p.is_file():
+                try:
+                    meta = json.loads(meta_p.read_text(encoding="utf-8"))
+                except Exception:
+                    meta = {}
+            variants.append(
+                {
+                    "variant": v_name,
+                    "path": str(p),
+                    "renderer": str(meta.get("renderer") or "liveportrait"),
+                    "duration_s": meta.get("duration_s"),
+                    "frames": meta.get("frames"),
+                }
+            )
+        return variants
+
+    def select_variant(self, entity: str, clip_id: str, variant: str) -> dict[str, Any]:
+        slug = _sanitize_slug(entity)
+        cid = _sanitize_slug(clip_id)
+        var = _sanitize_slug(variant)
+        folder = motion_clips_root() / slug
+        src = folder / f"{cid}__{var}.mp4"
+        if not src.is_file():
+            return {"ok": False, "error": f"variant {var!r} not found for {cid!r}"}
+        dst = folder / f"{cid}.mp4"
+        rollback_dir = folder / "rollback_ltx"
+        rollback_p = rollback_dir / f"{cid}.mp4"
+        active_meta = self.read_clip_meta(slug, cid)
+        if dst.is_file() and not rollback_p.exists() and str(active_meta.get("renderer") or "ltx") == "ltx":
+            rollback_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(dst, rollback_p)
+        tmp_dst = folder / f".{cid}.tmp.mp4"
+        shutil.copy2(src, tmp_dst)
+        os.replace(tmp_dst, dst)
+        src_meta = src.with_suffix(".meta.json")
+        if src_meta.is_file():
+            shutil.copy2(src_meta, folder / f"{cid}.meta.json")
+        return {"ok": True, "entity": slug, "clip_id": cid, "variant": var, "path": str(dst)}
+
+    def rollback_clip(self, entity: str, clip_id: str) -> dict[str, Any]:
+        slug = _sanitize_slug(entity)
+        cid = _sanitize_slug(clip_id)
+        folder = motion_clips_root() / slug
+        rb = folder / "rollback_ltx" / f"{cid}.mp4"
+        if not rb.is_file():
+            return {"ok": False, "error": f"no LTX rollback backup for {cid!r}"}
+        dst = folder / f"{cid}.mp4"
+        tmp_dst = folder / f".{cid}.tmp.mp4"
+        shutil.copy2(rb, tmp_dst)
+        os.replace(tmp_dst, dst)
+        meta = {
+            "renderer": "ltx",
+            "variant": "rollback",
+            "rolled_back_at": int(time.time()),
+            "has_ltx_rollback": True,
+        }
+        (folder / f"{cid}.meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+        return {"ok": True, "entity": slug, "clip_id": cid, "renderer": "ltx", "path": str(dst)}
+
+    def preview_path(self, entity: str, clip_id: str, kind: str = "active") -> Path | None:
+        slug = _sanitize_slug(entity)
+        cid = _sanitize_slug(clip_id)
+        folder = motion_clips_root() / slug
+        k = (kind or "active").strip().lower()
+        if k == "rollback":
+            p = folder / "rollback_ltx" / f"{cid}.mp4"
+            return p if p.is_file() else None
+        if k == "master":
+            m = sorted((folder / "masters").glob(f"{cid}*.mp4")) if (folder / "masters").is_dir() else []
+            return m[-1] if m else None
+        return self.find_clip_mp4(slug, cid)
+
     def list_clips(self, entity: str) -> dict[str, Any]:
         slug = _sanitize_slug(entity)
         found: dict[str, Path] = {}
@@ -407,17 +508,27 @@ class MotionForgeEngine:
             if not folder.is_dir():
                 continue
             for p in sorted(folder.glob("*.mp4")):
+                if "__" in p.stem:
+                    continue
                 if p.stat().st_size > 1024:
                     found.setdefault(p.stem.lower(), p)
 
         standard: list[dict[str, Any]] = []
         dynamic_clips: list[dict[str, Any]] = []
+        rollback_dir = motion_clips_root() / slug / "rollback_ltx"
         for cid, path in sorted(found.items()):
+            meta = self.read_clip_meta(slug, cid)
+            variants = self.list_variants(slug, cid)
             entry = {
                 "id": cid,
                 "status": "ready",
                 "title": cid.replace("_", " ").title(),
                 "path": str(path),
+                "renderer": str(meta.get("renderer") or "ltx"),
+                "variant": meta.get("variant") or "",
+                "variants": variants,
+                "has_rollback": (rollback_dir / f"{cid}.mp4").is_file(),
+                "meta": meta,
             }
             if cid in STANDARD_CLIP_PROMPTS:
                 standard.append(entry)

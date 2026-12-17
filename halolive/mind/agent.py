@@ -11,7 +11,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Iterator
 
-from halolive.mind.memory import maybe_auto_remember_turn
+from halolive.mind.memory import maybe_auto_remember_turn, record_conversation_turn
 from halolive.mind.tools import TOOL_SCHEMAS, execute_tool
 
 
@@ -47,6 +47,14 @@ def _merge_tool_call_delta(
                 entry["function"]["arguments"] += args
 
 
+_REDACTED_LOG_TOOLS = {
+    "remember_fact",
+    "forget_fact",
+    "recall_memory",
+    "set_conversation_privacy",
+}
+
+
 def _run_tools_parallel(
     tool_calls: list[dict[str, Any]],
     executor: Callable[[str, str | dict[str, Any]], str],
@@ -58,7 +66,8 @@ def _run_tools_parallel(
         t0 = time.monotonic()
         res = executor(name, args)
         dt_ms = (time.monotonic() - t0) * 1000.0
-        print(f"[halolive-tool] {name}({args[:80]}) -> {dt_ms:.0f}ms", flush=True)
+        arg_preview = "<redacted>" if name in _REDACTED_LOG_TOOLS else args[:80]
+        print(f"[halolive-tool] {name}({arg_preview}) -> {dt_ms:.0f}ms", flush=True)
         return call, res, dt_ms
 
     if len(tool_calls) == 1:
@@ -110,6 +119,7 @@ def stream_chat_with_tools(
     executor: Callable[[str, str | dict[str, Any]], str] | None = None,
     max_rounds: int = 2,
     timeout: float = 120.0,
+    no_memory: bool = False,
 ) -> Iterator[bytes]:
     """Stream SSE chat completions, executing native OpenAI tool_calls if requested.
 
@@ -211,7 +221,7 @@ def stream_chat_with_tools(
             continue
 
         yield b"data: [DONE]\n\n"
-        if os.environ.get("HALOLIVE_AUTO_MEMORY", "1").strip() != "0":
+        if not no_memory:
             last_user_text = ""
             for msg in reversed(messages):
                 if isinstance(msg, dict) and msg.get("role") == "user":
@@ -225,10 +235,18 @@ def stream_chat_with_tools(
                             if isinstance(item, dict) and item.get("type") == "text"
                         ).strip()
                     break
+            assistant_text = "".join(content_parts).strip()
             if last_user_text:
+                def _persist_turn() -> None:
+                    try:
+                        record_conversation_turn(last_user_text, assistant_text, no_memory=False)
+                        if os.environ.get("HALOLIVE_AUTO_MEMORY", "1").strip() != "0":
+                            maybe_auto_remember_turn(last_user_text)
+                    except Exception:
+                        pass
+
                 threading.Thread(
-                    target=maybe_auto_remember_turn,
-                    args=(last_user_text,),
+                    target=_persist_turn,
                     daemon=True,
                     name="halolive-auto-mem",
                 ).start()

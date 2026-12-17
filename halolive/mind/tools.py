@@ -20,7 +20,12 @@ from pathlib import Path
 import threading
 from typing import Any
 
-from halolive.mind.memory import forget_fact, recall_memory, remember_fact
+from halolive.mind.memory import (
+    forget_fact,
+    recall_memory,
+    remember_fact,
+    set_session_private,
+)
 from halolive.mind.projects_index import search_fts
 
 DEFAULT_HOME_LOCATION = "Gonzales, LA 70737"
@@ -998,6 +1003,16 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                 "properties": {
                     "key": {"type": "string", "description": "Short fact label, e.g. 'favorite_coffee' or 'dog_name'."},
                     "value": {"type": "string", "description": "Fact value to remember."},
+                    "category": {
+                        "type": "string",
+                        "enum": ["personal", "preference", "person_place", "project", "relationship"],
+                        "description": "Optional memory category (default inferred automatically).",
+                    },
+                    "scope": {
+                        "type": "string",
+                        "enum": ["shared", "avatar"],
+                        "description": "Use 'shared' for user facts across avatars, or 'avatar' for relationship/persona-specific memories.",
+                    },
                 },
                 "required": ["key", "value"],
             },
@@ -1011,7 +1026,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "key": {"type": "string", "description": "Fact key to delete."}
+                    "key": {"type": "string", "description": "Fact key or phrase describing the fact to delete."}
                 },
                 "required": ["key"],
             },
@@ -1021,12 +1036,26 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "recall_memory",
-            "description": "Look up saved facts from persistent memory.",
+            "description": "Search persistent user facts, preferences, and summaries of past conversations.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "query": {"type": "string", "description": "Optional search keyword (leave blank to list saved facts)."}
+                    "query": {"type": "string", "description": "Topic, keyword, or question to recall (leave blank to list saved facts and recent conversations)."}
                 },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "set_conversation_privacy",
+            "description": "Call whenever the user says 'Don't remember this conversation', 'Off the record', or wants memory paused for this call.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "private": {"type": "boolean", "description": "True to pause saving facts or conversation summaries in this session."}
+                },
+                "required": ["private"],
             },
         },
     },
@@ -1134,9 +1163,15 @@ def execute_tool(name: str, raw_args: str | dict[str, Any]) -> str:
         "get_weather": lambda a: get_weather(str(a.get("location") or "")),
         "find_local_places": lambda a: find_local_places(str(a.get("query") or ""), str(a.get("location") or "")),
         "web_search": lambda a: web_search(str(a.get("query") or ""), int(a.get("max_results") or 5)),
-        "remember_fact": lambda a: remember_fact(str(a.get("key") or ""), str(a.get("value") or "")),
+        "remember_fact": lambda a: remember_fact(
+            str(a.get("key") or ""),
+            str(a.get("value") or ""),
+            category=str(a.get("category") or ""),
+            scope=str(a.get("scope") or ""),
+        ),
         "forget_fact": lambda a: forget_fact(str(a.get("key") or "")),
         "recall_memory": lambda a: recall_memory(str(a.get("query") or "")),
+        "set_conversation_privacy": lambda a: set_session_private(bool(a.get("private", True))),
         "list_projects": lambda a: list_projects(str(a.get("subdir") or ""), int(a.get("limit") or 40)),
         "search_projects": lambda a: search_projects(
             str(a.get("query") or ""), str(a.get("project") or ""), int(a.get("max_hits") or 15)

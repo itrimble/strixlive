@@ -197,13 +197,27 @@ class AvatarForcingWorker:
         return out
 
     def enqueue_motion_clip(
-        self, frames_rgb24: list[bytes], clip_id: str, *, smooth_bridge: int = 5
+        self,
+        frames_rgb24: list[bytes],
+        clip_id: str,
+        *,
+        smooth_bridge: int = 5,
+        pose_matched: bool = False,
     ) -> int:
-        """Queue pre-rendered 512x512 RGB24 frames as 10-frame silent SAL1 chunks with smooth entry/exit."""
+        """Queue pre-rendered 512x512 RGB24 frames as 10-frame silent SAL1 chunks.
+
+        When ``pose_matched=True`` (LivePortrait clips that enter and exit cleanly on
+        the canonical neutral pose), skip full-frame cross-fades when entry/exit poses
+        match closely, and trim excess frames rather than padding repeated frozen tails.
+        """
         if not frames_rgb24:
             return 0
+        from halolive.engine.interface import FRAME_H, FRAME_W
+        from halolive.video.pose_match import extract_frame_pose, pose_distance
+
         seq: list[bytes] = list(frames_rgb24)
-        if smooth_bridge > 0:
+        bridge = 2 if pose_matched else max(0, int(smooth_bridge))
+        if bridge > 0 or pose_matched:
             with self._lock:
                 prev_flat = (
                     self._last_emitted_frame
@@ -211,17 +225,42 @@ class AvatarForcingWorker:
                     else self._idle_loop_first_frame
                 )
                 home_flat = self._idle_loop_first_frame
-            entry = self._smooth_blend_frames(prev_flat, seq[0], smooth_bridge) if prev_flat is not None else []
+
+            entry: list[bytes] = []
+            if prev_flat is not None and prev_flat.size == FRAME_H * FRAME_W * 3:
+                if pose_matched:
+                    p_prev = extract_frame_pose(prev_flat.reshape(FRAME_H, FRAME_W, 3))
+                    p_first = extract_frame_pose(
+                        np.frombuffer(seq[0], dtype=np.uint8).reshape(FRAME_H, FRAME_W, 3)
+                    )
+                    d_in = pose_distance(p_prev, p_first)
+                    if d_in >= 0.45:
+                        entry = self._smooth_blend_frames(prev_flat, seq[0], 2)
+                else:
+                    entry = self._smooth_blend_frames(prev_flat, seq[0], bridge)
+
             exit_frames: list[bytes] = []
-            if home_flat is not None:
+            if home_flat is not None and home_flat.size == FRAME_H * FRAME_W * 3:
                 last_src = np.frombuffer(seq[-1], dtype=np.uint8)
                 if last_src.size == home_flat.size:
-                    exit_frames = self._smooth_blend_frames(last_src, home_flat.tobytes(), smooth_bridge)
+                    if pose_matched:
+                        p_last = extract_frame_pose(last_src.reshape(FRAME_H, FRAME_W, 3))
+                        p_home = extract_frame_pose(home_flat.reshape(FRAME_H, FRAME_W, 3))
+                        d_out = pose_distance(p_last, p_home)
+                        if d_out >= 0.45:
+                            exit_frames = self._smooth_blend_frames(last_src, home_flat.tobytes(), 2)
+                    else:
+                        exit_frames = self._smooth_blend_frames(last_src, home_flat.tobytes(), bridge)
             seq = entry + seq + exit_frames
+
         padded = seq
         rem = len(padded) % BLOCK_FRAMES
         if rem:
-            padded.extend([padded[-1]] * (BLOCK_FRAMES - rem))
+            if pose_matched and len(padded) > BLOCK_FRAMES:
+                # Trim tail to exact block boundary instead of repeating frozen frames.
+                padded = padded[: len(padded) - rem]
+            else:
+                padded.extend([padded[-1]] * (BLOCK_FRAMES - rem))
         silence44 = b"\x00" * BLOCK_PCM44_BYTES
         chunks: list[tuple[str, MediaChunk]] = []
         for idx in range(0, len(padded), BLOCK_FRAMES):
@@ -275,12 +314,16 @@ class AvatarForcingWorker:
                     with self._lock:
                         self._last_idle_clip_at = time.monotonic()
                     return
-                cid, frames = provided
+                if len(provided) == 3:
+                    cid, frames, pose_matched = provided
+                else:
+                    cid, frames = provided
+                    pose_matched = False
                 with self._lock:
                     if self._speech_in or self._speech_out or self._rendering_speech or self._motion_out:
                         self._last_idle_clip_at = time.monotonic()
                         return
-                self.enqueue_motion_clip(frames, cid)
+                self.enqueue_motion_clip(frames, cid, pose_matched=bool(pose_matched))
             except Exception:
                 with self._lock:
                     self._last_idle_clip_at = time.monotonic()

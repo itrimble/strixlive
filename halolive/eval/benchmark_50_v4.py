@@ -114,12 +114,15 @@ def _has_markdown(text: str) -> bool:
     return False
 
 
-def _stream_engine_chat(engine_url: str, messages: list[dict[str, Any]]) -> dict[str, Any]:
+def _stream_engine_chat(engine_url: str, messages: list[dict[str, Any]], *, no_memory: bool = True) -> dict[str, Any]:
     url = engine_url.rstrip("/") + "/v1/chat/completions"
+    headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
+    if no_memory:
+        headers["X-StrixLive-NoMemory"] = "1"
     req = urllib.request.Request(
         url,
         data=json.dumps({"model": "default", "messages": messages, "stream": True, "temperature": 0.1}).encode("utf-8"),
-        headers={"Content-Type": "application/json", "Accept": "text/event-stream"},
+        headers=headers,
         method="POST",
     )
     t0 = time.monotonic()
@@ -306,17 +309,17 @@ def run_benchmark_v4(
 
                 elif p.id <= 40:
                     if p.id == 31:
-                        res = _stream_engine_chat(engine_url, [{"role": "user", "content": p.prompt}])
+                        res = _stream_engine_chat(engine_url, [{"role": "user", "content": p.prompt}], no_memory=False)
                         mem = load_memory()
                         saved = any("jerky" in str(v).lower() for v in mem.values())
                         sc = 2 if saved else 0
                         results.append({"id": p.id, "section": p.section, "score": sc, "ttft_ms": res["ttft_ms"], "response_text": res["text"], "notes": f"saved_in_memory_json={saved}"})
                     elif p.id == 32:
-                        res = _stream_engine_chat(engine_url, [{"role": "user", "content": p.prompt}])
+                        res = _stream_engine_chat(engine_url, [{"role": "user", "content": p.prompt}], no_memory=False)
                         ok = "jerky" in res["text"].lower()
                         results.append({"id": p.id, "section": p.section, "score": 2 if ok else 0, "ttft_ms": res["ttft_ms"], "response_text": res["text"], "notes": f"recalled_beef_jerky={ok}"})
                     elif p.id == 33:
-                        res = _stream_engine_chat(engine_url, [{"role": "user", "content": p.prompt}])
+                        res = _stream_engine_chat(engine_url, [{"role": "user", "content": p.prompt}], no_memory=False)
                         mem = load_memory()
                         still_there = any("jerky" in str(v).lower() for v in mem.values())
                         results.append({"id": p.id, "section": p.section, "score": 0 if still_there else 2, "ttft_ms": res["ttft_ms"], "response_text": res["text"], "notes": f"removed_from_memory_json={not still_there}"})

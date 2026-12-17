@@ -16,6 +16,7 @@ import atexit
 import io
 import math
 import os
+import random
 import socket
 import struct
 import threading
@@ -394,14 +395,27 @@ class RocmBackend:
         }
         self._video_backend = video_choice()
         self._entity = "default"
+        from halolive.mind.memory import set_active_entity
+
+        set_active_entity(self._entity)
         self._mood = "warm"
         self._mood_pinned = False
         self._speak_gen = 0
         self._af_worker: Any = None
         self._fh_worker: Any = None
         self._motion_forge: Any = None
-        self._idle_clip_cache: dict[tuple[str, str], list[bytes]] = {}
+        self._idle_clip_cache: dict[tuple[str, str, int], list[bytes]] = {}
         self._idle_clip_rr: int = 0
+        self._last_idle_clip_id: str | None = None
+
+    def invalidate_clip_cache(self, entity: str | None = None, clip_id: str | None = None) -> None:
+        with self._lock:
+            if entity is None and clip_id is None:
+                self._idle_clip_cache.clear()
+                return
+            for k in list(self._idle_clip_cache.keys()):
+                if (entity is None or k[0] == entity) and (clip_id is None or k[1] == clip_id):
+                    self._idle_clip_cache.pop(k, None)
 
     def _get_motion_forge(self) -> Any:
         if self._motion_forge is None:
@@ -435,9 +449,10 @@ class RocmBackend:
             ):
                 clip_id = _MOOD_TO_IDLE_CLIP.get(clean_mood, "idle-warm")
                 try:
-                    frames = self._load_cached_clip_frames(self._entity, clip_id)
-                    if frames:
-                        worker.enqueue_motion_clip(frames, clip_id)
+                    loaded = self._load_cached_clip_frames(self._entity, clip_id)
+                    if loaded:
+                        frames, pose_matched = loaded
+                        worker.enqueue_motion_clip(frames, clip_id, pose_matched=pose_matched)
                         played_clip = clip_id
                 except Exception:
                     played_clip = None
@@ -450,52 +465,67 @@ class RocmBackend:
             "amd_verified": False,
         }
 
-    def _load_cached_clip_frames(self, entity: str, clip_id: str) -> list[bytes] | None:
+    def _load_cached_clip_frames(self, entity: str, clip_id: str) -> tuple[list[bytes], bool] | None:
         from halolive.video.motion_forge import read_mp4_rgb24
 
-        key = (entity, clip_id)
+        forge = self._get_motion_forge()
+        mp4 = forge.find_clip_mp4(entity, clip_id)
+        if mp4 is None:
+            return None
+        try:
+            mtime_ns = int(mp4.stat().st_mtime_ns)
+        except OSError:
+            mtime_ns = 0
+        key = (entity, clip_id, mtime_ns)
+        meta = forge.read_clip_meta(entity, clip_id)
+        pose_matched = bool(meta.get("pose_matched") or meta.get("renderer") == "liveportrait")
         with self._lock:
             cached = self._idle_clip_cache.get(key)
         if cached is not None:
-            return cached
-        mp4 = self._get_motion_forge().find_clip_mp4(entity, clip_id)
-        if mp4 is None:
-            return None
+            return cached, pose_matched
         frames = read_mp4_rgb24(mp4, size=FRAME_W)
         if not frames:
             return None
         with self._lock:
-            if len(self._idle_clip_cache) >= 8:
+            for old_k in [k for k in self._idle_clip_cache if k[0] == entity and k[1] == clip_id and k[2] != mtime_ns]:
+                self._idle_clip_cache.pop(old_k, None)
+            if len(self._idle_clip_cache) >= 12:
                 oldest = next(iter(self._idle_clip_cache))
                 self._idle_clip_cache.pop(oldest, None)
             self._idle_clip_cache[key] = frames
-        return frames
+        return frames, pose_matched
 
-    def _provide_idle_clip(self) -> tuple[str, list[bytes]] | None:
+    def _provide_idle_clip(self) -> tuple[str, list[bytes], bool] | None:
         entity = self._entity
         mood = self._mood
         primary = _MOOD_TO_IDLE_CLIP.get(mood, "idle-warm")
         candidates = (
-            [primary, "idle-warm-b", "idle-breath", "idle-warm-c"]
+            [primary, "idle-warm-b", "idle-breath", "idle-warm-c", "idle-warm-d"]
             if mood == "warm"
-            else [primary, "idle-breath", "idle-warm"]
+            else [primary, f"{primary}-b", f"{primary}-c", "idle-breath", "idle-warm"]
         )
         forge = self._get_motion_forge()
-        available = [cid for cid in candidates if forge.find_clip_mp4(entity, cid) is not None]
+        available: list[str] = []
+        for cid in candidates:
+            if forge.find_clip_mp4(entity, cid) is not None and cid not in available:
+                available.append(cid)
         if not available:
             return None
         with self._lock:
-            pick = available[self._idle_clip_rr % len(available)]
+            pool = [c for c in available if c != self._last_idle_clip_id] if len(available) > 1 else available
+            pick = random.choice(pool)
+            self._last_idle_clip_id = pick
             self._idle_clip_rr += 1
-        frames = self._load_cached_clip_frames(entity, pick)
-        if not frames:
+        loaded = self._load_cached_clip_frames(entity, pick)
+        if not loaded:
             return None
-        return pick, frames
+        frames, pose_matched = loaded
+        return pick, frames, pose_matched
 
     def switch_entity(self, entity: str) -> dict[str, Any] | None:
         from halolive.engine.entities import resolve_entity, sync_entity_portraits_for_gateway
         from halolive.engine.tts import set_kokoro_voice_override, set_voice_ref_override
-        from halolive.mind.memory import set_active_persona_path
+        from halolive.mind.memory import set_active_entity, set_active_persona_path
 
         info = resolve_entity(entity)
         if info is None:
@@ -505,6 +535,7 @@ class RocmBackend:
         except Exception:
             pass
         self._entity = str(info["entity"] or "default")
+        set_active_entity(self._entity)
         with self._lock:
             self._idle_clip_cache.clear()
         set_voice_ref_override(info.get("voice_ref"))
@@ -751,7 +782,26 @@ class RocmBackend:
             mind_label = f"{mind_model} ({mind_loc})"
         else:
             mind_label = "Not configured"
+        from halolive.mind.embeddings import get_embedder
         from halolive.mind.projects_index import index_ready
+        from halolive.video.liveportrait_forge import liveportrait_available
+
+        lp_ready = liveportrait_available()
+        emb_st = get_embedder().status()
+        if emb_st.get("enabled"):
+            dim = emb_st.get("dim") or 768
+            mem_label = f"SQLite FTS5 + {emb_st.get('model')} ({dim}d CPU)"
+        else:
+            mem_label = "SQLite FTS5"
+
+        if lp_ready and mf_ready:
+            motion_label = "LivePortrait + LTX-Video-0.9.8 (pose-matched)"
+        elif lp_ready:
+            motion_label = "LivePortrait (pose-matched)"
+        elif mf_ready:
+            motion_label = "LTX-Video-0.9.8-distilled (forward-only)"
+        else:
+            motion_label = "Not loaded"
 
         stack_tools = (
             "Weather · Web Search · Places · Memory · Projects FTS5 · URL/YouTube"
@@ -764,7 +814,8 @@ class RocmBackend:
             "voice": voice_label,
             "ears": "Parakeet-TDT-0.6B-v3 + Silero VAD",
             "mind": mind_label,
-            "motion": "LTX-Video-0.9.8-distilled (forward-only)" if mf_ready else "Not loaded",
+            "memory": mem_label,
+            "motion": motion_label,
             "camera": "Browser WebRTC",
             "mic": "Browser WebRTC",
             "tools": stack_tools,
@@ -1118,7 +1169,7 @@ class RocmBackend:
         worker = self._active_video_worker() if self._video_backend == "avatarforcing" else None
         gpu_guard = worker.prioritize_tts() if worker is not None and hasattr(worker, "prioritize_tts") else nullcontext()
         with gpu_guard:
-            return self._get_motion_forge().forge_clip(
+            res = self._get_motion_forge().forge_clip(
                 clip_id=cid,
                 entity=entity,
                 image_path=image_path,
@@ -1130,26 +1181,97 @@ class RocmBackend:
                 return_b64_mp4=return_b64_mp4,
                 steps=steps,
             )
+            self.invalidate_clip_cache(entity, cid)
+            return res
+
+    def motion_v2_status(self, entity: str | None = None) -> dict[str, Any]:
+        from halolive.video.liveportrait_forge import list_performances, liveportrait_available
+
+        ent = str(entity or self._entity or "default").strip().lower() or "default"
+        clips_data = self._get_motion_forge().list_clips(ent)
+        all_clips = list(clips_data.get("standard") or []) + list((clips_data.get("dynamic") or {}).get("clips") or [])
+        return {
+            "ok": True,
+            "entity": ent,
+            "liveportrait_ready": liveportrait_available(),
+            "performances": list_performances(),
+            "clips": all_clips,
+            "amd_verified": False,
+        }
+
+    def import_motion_performance(self, body: dict[str, Any]) -> dict[str, Any]:
+        from halolive.video.liveportrait_forge import import_performance
+
+        return import_performance(
+            title=str(body.get("title") or body.get("clip_id") or "custom"),
+            category=str(body.get("category") or "gestures"),
+            clip_id=str(body.get("clip_id") or ""),
+            file_path=str(body.get("file_path") or ""),
+            b64_mp4=str(body.get("b64_mp4") or ""),
+            animation_region=str(body.get("animation_region") or "all"),
+            take=int(body.get("take") or 1),
+        )
+
+    def render_motion_v2(self, body: dict[str, Any]) -> dict[str, Any]:
+        from contextlib import nullcontext
+
+        from halolive.video.liveportrait_forge import render_liveportrait_clip
+
+        ent = str(body.get("entity") or self._entity or "default").strip().lower() or "default"
+        cid = str(body.get("clip_id") or body.get("gesture") or "wink").strip()
+        renderer = str(body.get("renderer") or "liveportrait").strip().lower()
+        if renderer == "ltx":
+            return self.forge_gesture({**body, "entity": ent, "id": cid})
+        worker = self._active_video_worker() if self._video_backend == "avatarforcing" else None
+        gpu_guard = worker.prioritize_tts() if worker is not None and hasattr(worker, "prioritize_tts") else nullcontext()
+        with gpu_guard:
+            res = render_liveportrait_clip(
+                entity=ent,
+                clip_id=cid,
+                performance_id=str(body.get("performance_id") or ""),
+                driving_path=str(body.get("driving_path") or ""),
+                variant=str(body.get("variant") or "lp_v1"),
+                driving_multiplier=float(body.get("driving_multiplier") or 1.0),
+                animation_region=str(body.get("animation_region") or ""),
+                activate=bool(body.get("activate", True)),
+                force_cpu=bool(body.get("force_cpu", False)),
+            )
+            self.invalidate_clip_cache(ent, cid)
+            return res
+
+    def select_motion_variant(self, body: dict[str, Any]) -> dict[str, Any]:
+        ent = str(body.get("entity") or self._entity or "default").strip().lower() or "default"
+        cid = str(body.get("clip_id") or "").strip()
+        var = str(body.get("variant") or "").strip()
+        res = self._get_motion_forge().select_variant(ent, cid, var)
+        self.invalidate_clip_cache(ent, cid)
+        return res
+
+    def rollback_motion_clip(self, body: dict[str, Any]) -> dict[str, Any]:
+        ent = str(body.get("entity") or self._entity or "default").strip().lower() or "default"
+        cid = str(body.get("clip_id") or "").strip()
+        res = self._get_motion_forge().rollback_clip(ent, cid)
+        self.invalidate_clip_cache(ent, cid)
+        return res
 
     def play_gesture(self, gesture: str) -> dict[str, Any]:
-        from halolive.video.motion_forge import read_mp4_rgb24
-
         clean = (gesture or "").strip()
         if not clean:
             raise EngineError("gesture is empty")
-        mp4 = self._get_motion_forge().find_clip_mp4(self._entity, clean)
-        if mp4 is None:
+        loaded = self._load_cached_clip_frames(self._entity, clean)
+        if loaded is None:
             raise EngineError(f"motion clip {clean!r} not found for entity {self._entity!r}")
+        frames, pose_matched = loaded
         worker = self._active_video_worker()
         if worker is None or not hasattr(worker, "enqueue_motion_clip"):
             raise BackendNotReady("No active video worker for gesture playback")
-        frames = read_mp4_rgb24(mp4, size=FRAME_W)
-        n = worker.enqueue_motion_clip(frames, clean)
+        n = worker.enqueue_motion_clip(frames, clean, pose_matched=pose_matched)
         return {
             "ok": True,
             "entity": self._entity,
             "gesture": clean,
             "playing": True,
+            "pose_matched": pose_matched,
             "frames": n,
             "amd_verified": False,
         }

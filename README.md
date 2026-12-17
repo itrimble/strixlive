@@ -10,6 +10,8 @@ Native single-box ROCm engine, WebRTC/WebSocket gateway, streaming voice/VAD cas
 
 <p align="center">
   <a href="docs/STRIX_HALO_SETUP.md"><strong>Complete Strix Halo Setup Guide</strong></a> ·
+  <a href="HANDOFF.md"><strong>Engineering Handoff &amp; Resume Guide</strong></a> ·
+  <a href="#live-video-examples-rendered-on-strix1"><strong>Live Video Examples</strong></a> ·
   <a href="#comparable-software-comparison"><strong>Comparable Software Comparison</strong></a> ·
   <a href="#measured-benchmarks-on-strix1"><strong>Benchmarks (v2 / v3 / v4)</strong></a> ·
   <a href="#repository-layout"><strong>Repository Layout</strong></a>
@@ -17,6 +19,55 @@ Native single-box ROCm engine, WebRTC/WebSocket gateway, streaming voice/VAD cas
 
 > **No model weights or personal images are included in this repository.**
 > StrixLive intentionally keeps checkpoints (`weights/`), personal portraits, SQLite caches, and memory files outside Git. Follow [docs/STRIX_HALO_SETUP.md](docs/STRIX_HALO_SETUP.md) to populate local open-weight models and custom personas cleanly. Note also that ROCm integration metrics in this repo keep `amd_verified: false` inside server health flags unless explicitly benchmarked by your own local harness.
+
+---
+
+## Live Video Examples (Rendered on `strix1`)
+
+Every clip below was generated end-to-end on a **single AMD Strix Halo machine (`strix1`)** with zero cloud GPUs—combining StrixLive's **Kokoro-82M** TTS, **AvatarForcing (`NFE=12`, 25 fps)** talking head, and **Motion Forge v2 (`LivePortrait` Human + Animal ROCm)** over synthetic original studio portraits *(click **Watch MP4 with audio** on any card for the full 512×512 AAC-muxed video)*:
+
+<table>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <a href="docs/assets/demos/90s-rock-frontman.mp4">
+        <img src="docs/assets/demos/90s-rock-frontman.gif" alt="90s Rock Frontman speaking demo rendered with AvatarForcing and Kokoro-82M on strix1" width="256">
+      </a>
+      <br>
+      <strong>90s Rock Frontman</strong> · <a href="docs/assets/demos/90s-rock-frontman.mp4">Watch MP4 with audio (11.6 s, 1.4 MB)</a>
+      <br>
+      <sub><code>AvatarForcing</code> (NFE=12) + <code>Kokoro-82M</code> (<code>bm_george</code>) — expressive jaw, sunglasses reflection &amp; full-face lip sync on a synthetic 90s arena-rock character.</sub>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <a href="docs/assets/demos/orange-alley-cat.mp4">
+        <img src="docs/assets/demos/orange-alley-cat.gif" alt="Orange Alley Cat stylized animal avatar animated with LivePortrait Animal and Kokoro-82M on strix1" width="256">
+      </a>
+      <br>
+      <strong>Orange Alley Cat (Stylized Animal)</strong> · <a href="docs/assets/demos/orange-alley-cat.mp4">Watch MP4 with audio (9.6 s, 1.6 MB)</a>
+      <br>
+      <sub><code>LivePortraitWrapperAnimal</code> (<code>fp32</code> ROCm) + <code>Kokoro-82M</code> (<code>am_puck</code>) — genuine feline jaw/fang articulation, winking, and whisker preservation on an original ginger tabby.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <a href="docs/assets/demos/declaration-of-independence.mp4">
+        <img src="docs/assets/demos/declaration-of-independence.gif" alt="Elder gentleman reciting the Declaration of Independence with AvatarForcing and Kokoro-82M on strix1" width="256">
+      </a>
+      <br>
+      <strong>Declaration of Independence Recital</strong> · <a href="docs/assets/demos/declaration-of-independence.mp4">Watch MP4 with audio (14.8 s, 949 KB)</a>
+      <br>
+      <sub><code>AvatarForcing</code> (NFE=12) + <code>Kokoro-82M</code> (<code>bm_lewis</code>) — 14.8 s sustained multi-clause recitation with natural blinks, identity lock, and zero drift.</sub>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <a href="docs/assets/demos/expressions-moods-showcase.mp4">
+        <img src="docs/assets/demos/expressions-moods-showcase.gif" alt="Young man cycling live speech into LivePortrait expressions and moods on strix1" width="256">
+      </a>
+      <br>
+      <strong>Live Speech + Expressions &amp; Moods</strong> · <a href="docs/assets/demos/expressions-moods-showcase.mp4">Watch MP4 with audio (20.0 s, 1.3 MB)</a>
+      <br>
+      <sub><strong>Speech</strong> (<code>AvatarForcing</code> + <code>am_michael</code>) flowing into <strong>Motion Forge v2</strong> (<code>LivePortrait ROCm fp16</code>): <em>Wink</em>, <em>Nod</em>, <em>Head Shake</em>, <em>Smile</em>, <em>Curious</em>, <em>Thoughtful</em>, and <em>Calm Presence</em>.</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 
@@ -34,7 +85,7 @@ Native single-box ROCm engine, WebRTC/WebSocket gateway, streaming voice/VAD cas
       <h3>Real-Time Face, Gestures &amp; Audio</h3>
       <ul>
         <li><strong>~51 FPS Face Synthesis:</strong> <code>AvatarForcing</code> (<code>NFE=12</code>) renders 512×512@25 fps 10-frame chunks in <code>~195 ms</code> (2× real time) with <strong>0%-GPU idle cache</strong> and smoothstep speech→idle settles.</li>
-        <li><strong>Forward-Only LTX-Video Gestures:</strong> Generates natural expressions/gestures via <code>ltxv-2b-0.9.8-distilled</code> with smooth CPU entry/exit transitions, then unloads back to <code>0 GiB</code> VRAM.</li>
+        <li><strong>Motion Forge v2 (LivePortrait + LTX-Video):</strong> Generates pose-matched, identity-locked gestures (<code>wink</code>, <code>nod</code>, <code>head-shake</code>, <code>smile</code>, mood idles) via isolated <code>LivePortrait ROCm fp16</code> (<code>12–26 s/clip</code>) or <code>ltxv-2b-0.9.8-distilled</code>, with LTX rollback and block-aligned playback.</li>
         <li><strong>Pluggable TTS + Pause Splicing:</strong> Ships <strong>Kokoro-82M</strong> default (<code>132–246 ms</code>, per-persona voice blends), plus hot-swappable <strong>Chatterbox Turbo 350M</strong> and <strong>Qwen3-TTS-0.6B-Base</strong>, with true acoustic silence splicing on <code>[pause Ns]</code>.</li>
         <li><strong>Echo-Guarded VAD &amp; Barge-In:</strong> CPU <strong>Silero VAD ONNX</strong> + <code>Parakeet-TDT-0.6B-v3</code> clears queued audio in <strong>0.8–3.0 ms</strong> while rejecting quiet bleed, plus an <code>IncompleteTurnMerger</code> for dangling clauses across pauses.</li>
       </ul>
@@ -43,7 +94,7 @@ Native single-box ROCm engine, WebRTC/WebSocket gateway, streaming voice/VAD cas
       <h3>Local Intelligence, Camera I/O &amp; Live HUD</h3>
       <ul>
         <li><strong>Tool-Calling 35B MoE Mind:</strong> Streams any local OpenAI endpoint (<code>halogen-qwen4-35b-a3b</code> at <code>102–136 tok/s</code>) with parallel tool execution and slow-tool voice acks.</li>
-        <li><strong>Sub-5 ms Read-Only Projects Search:</strong> Incremental <strong>SQLite FTS5</strong> pre-index (<code>5,452</code> files across <code>325</code> repos in <code>0.4–5.0 ms</code>) with traversal, <code>.env</code>, SSRF, and <code>*tax*</code> blocks.</li>
+        <li><strong>Sub-5 ms Projects Search &amp; Persistent Memory v2:</strong> Incremental <strong>SQLite FTS5</strong> project index (<code>5,453</code> files in <code>0.4–5.0 ms</code>) plus durable <strong>Memory v2</strong> (<code>SQLite WAL + FTS5 + EmbeddingGemma-2 768d CPU</code> at <code>87.0 ms</code> warm / <code>0%</code> GPU, episodic call summaries, avatar-scoped facts, privacy mode, and Studio <strong>Memory</strong> tab).</li>
         <li><strong>Always-On 20–30 FPS USB Webcam + Switcher:</strong> Direct hardware MJPEG passthrough (<code>/v1/local/camera.mjpg</code>) at <code>3.5%</code> CPU, runtime host/browser camera &amp; mic switcher, draggable/resizable PiP box, and <strong>⇄ mirror toggle</strong>.</li>
         <li><strong>Live Hostname, Latency &amp; Stack UI:</strong> Top-bar telemetry pill (<code>strix1 · 195 ms chunk</code>) and Engine drawer <strong>Stack</strong> readout synced live with <code>/health</code> and persona switches.</li>
       </ul>
@@ -81,7 +132,9 @@ All figures below were measured directly on **Bosgame M5 (`strix1`)** running `h
 | **Voice TTS (Cloning)** | `Chatterbox Turbo 350M` / `Qwen3-TTS-0.6B` | `~2,149 ms` warm (`0.55–0.76× RTF`) | On demand |
 | **Ears (ASR + VAD)** | `Parakeet-TDT-0.6B-v3` + `Silero ONNX` | **`78.9–162.9 ms`** ASR · `0.055 ms/frame` VAD | Inside engine proc |
 | **Local LLM Mind** | `halogen-qwen4-35b-a3b` (256K ctx) | **`102–136 tok/s`** · **`~58–95 ms`** direct warm TTFT | `24.8 GiB` (separate container) |
-| **Projects Search** | SQLite FTS5 (`5,452` docs, `325` repos) | **`0.4–5.0 ms`** (vs. `8,528 ms` SMB tree walk) | `58 MB` disk cache |
+| **Projects Search** | SQLite FTS5 (`5,453` docs, `325` repos) | **`0.4–5.0 ms`** (vs. `8,528 ms` SMB tree walk) | `85 MB` disk cache |
+| **Memory Embeddings** | `EmbeddingGemma-2` (CPU `bfloat16`, `768d`) + `SQLite FTS5` | **`35.2 ms`** encode · **`87.0 ms`** warm paraphrase recall (`0%` GPU) | CPU RAM only |
+| **Motion Forge v2** | `LivePortrait` (`ROCm fp16`) + `LTX-Video-0.9.8-distilled` | **`12.3–22.5 s`** offline per 10–110f clip (0% live GPU playback) | Isolated `.venv-liveportrait` |
 | **USB Camera Preview** | Logitech C922 `/dev/video0` MJPEG stream | **`20.3 fps`** live stream (`3.5%` gateway CPU) | Zero-copy passthrough |
 | **Idle Chip Draw** | `HSA_ENABLE_INTERRUPT=1` + 0%-GPU idle cache | **`21 W`** whole-chip (`49–53°C` GPU edge, **`85.1 GiB` free**) | `31.3 GiB` total / `116.4 GiB` |
 
@@ -93,7 +146,7 @@ We track three progressive 50-question harnesses under [`halolive/eval/`](haloli
 |---|---|---|---|
 | [`benchmark_50.py`](halolive/eval/benchmark_50.py) (`bench50_v2`) | Baseline accuracy, Parakeet ASR, Kokoro RTF, barge-in, session recall | **`81–83 / 88`** *(peak `39×2, 5×1, 0×0`; latest `38×2, 5×1, 1×0`)* | Barge-in stop **`0.8–3.0 ms`**; Parakeet 5/5 technical names (`SwiftUI`, `SpriteKit`, `WebRTC`, `DGX Spark`, `Glitter`) & Spanish switch pass. |
 | [`benchmark_50_v3.py`](halolive/eval/benchmark_50_v3.py) (`bench50_v3`) | Strict component isolation, formatting, multi-step state swaps, forbidden-tool enforcement (`= 0`) | **`66 / 88`** auto · **`2 / 6`** live (`#48`, `#50` PASS) | Enforces `0` on unauthorized tool calls & premature commits; exposed real gaps on 1–2s pause framing (`#45`/`#46`), unprompted `[pause]` omission (`#47`), and one diagnostics miss (`#36`). |
-| [`benchmark_50_v4.py`](halolive/eval/benchmark_50_v4.py) (`bench50_v4`) | Full StrixLive stack: Live Weather (`LA` vs `TX`), YouTube/Web readers, `Golfprompt` FTS5, SSRF/secret blocks, personas, memory | **`72 / 88`** auto · **`2 / 6`** live (`#48`, `#50` PASS) | Live weather (`49°F` LA / `63.2°F` TX), YouTube `fetch_url` (**`556.7 ms`**), `Golfprompt` FTS5 (**`5.02 ms`**), SSRF / `*tax*` / `.env` / `../../etc/passwd` blocks, `amanda`/`velvet` switching all PASS. Exposed smart-vision wording mismatch (`#37`) & direct-proxy memory timing (`#31–32`). |
+| [`benchmark_50_v4.py`](halolive/eval/benchmark_50_v4.py) (`bench50_v4`) | Full StrixLive stack: Live Weather (`LA` vs `TX`), YouTube/Web readers, `Golfprompt` FTS5, SSRF/secret blocks, personas, memory | **`81 / 88`** auto (`38×2, 5×1, 1×0`) · **`2 / 6`** live (`#48`, `#50` PASS) | Improved from `72 / 88` after fixing `#37` smart-vision regex, `#31–32` memory tool calling, `#44` latency history tool, `#23` FTS5 `README` ranking, and `#3` TTS tag stripping. |
 
 ---
 
@@ -147,9 +200,10 @@ python -m halolive.engine.server --backend mock --host 127.0.0.1 --port 8791
 | Path | Purpose |
 |---|---|
 | [`halolive/engine/`](halolive/engine/) | ROCm/CPU/mock backends (`backends.py`), HTTP server (`server.py`), Kokoro/Chatterbox/Qwen3 TTS routing & acoustic pause splicing (`tts.py`), Parakeet ASR (`hip_nemo.py`), entity personas (`entities.py`). |
-| [`halolive/video/`](halolive/video/) | `AvatarForcing` streaming ROCm worker (`avatarforcing_worker.py`) & forward-only `LTX-Video` gesture forge (`motion_forge.py`). |
-| [`halolive/mind/`](halolive/mind/) | OpenAI tool-calling loop (`agent.py`), background auto-memory (`memory.py`), **SQLite FTS5** project indexer (`projects_index.py`), and weather/web/places/YouTube/SSRF-guarded tools (`tools.py`). |
-| [`halolive/gateway_launcher.py`](halolive/gateway_launcher.py) | Middleware wrapper around SparkLive: UI branding, draggable/resizable/mirrored PiP, Engine Stack & AV Sources controls, MJPEG passthrough, incomplete-clause merge hook, and real-time latency telemetry. |
+| [`halolive/video/`](halolive/video/) | `AvatarForcing` streaming ROCm worker (`avatarforcing_worker.py`), **Motion Forge v2** `LivePortrait` human/animal renderer (`liveportrait_forge.py`, `_liveportrait_worker.py`), pose matching (`pose_match.py`), and `LTX-Video` forge (`motion_forge.py`). |
+| [`halolive/mind/`](halolive/mind/) | OpenAI tool-calling loop (`agent.py`), **Persistent Memory v2** SQLite+FTS5+episodic store (`memory.py`), **EmbeddingGemma-2 / Qwen3** CPU embedder (`embeddings.py`), **SQLite FTS5** project indexer (`projects_index.py`), and weather/web/places/YouTube/SSRF-guarded tools (`tools.py`). |
+| [`halolive/gateway_launcher.py`](halolive/gateway_launcher.py) | Middleware wrapper around SparkLive: UI branding, draggable/resizable/mirrored PiP, **Memory** & **Motion Forge v2** UI tabs, Engine Stack & AV Sources controls, MJPEG passthrough, incomplete-clause merge hook, and real-time latency telemetry. |
+| [`HANDOFF.md`](HANDOFF.md) | Complete engineering resume & operations guide for continuing development from any harness. |
 | [`halolive/local_av.py`](halolive/local_av.py) | Always-on V4L2 MJPEG camera passthrough (`30 fps` / zero-reencode), ALSA mic discovery, and runtime `LocalAVManager`. |
 | [`halolive/vad.py`](halolive/vad.py) | Silero VAD ONNX wrapper with speaking echo-guard and `IncompleteTurnMerger`. |
 | [`halolive/eval/`](halolive/eval/) | Reproducible 50-prompt benchmark harnesses (`benchmark_50.py`, `benchmark_50_v3.py`, `benchmark_50_v4.py`). |
