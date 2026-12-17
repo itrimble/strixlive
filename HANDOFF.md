@@ -33,8 +33,8 @@ Use this document to resume work cleanly in **any** coding harness (Claude Code,
 ### Core Live Pipeline (`strix1`)
 - **Face (`AvatarForcing`, `NFE=12`):** `~194–196 ms` per 10-frame 400 ms chunk (`~51 FPS`, >2× real time) at `512×512 @ 25 fps`, with a 0%-GPU idle ping-pong loop and CPU smoothstep speech→idle settles.
 - **Voice (`Kokoro-82M` default / `Chatterbox Turbo 350M` / `Qwen3-TTS-0.6B-Base`):** Hot-swappable via `/v1/live/tts` and Studio UI; first-clause splitting + `[pause Ns]` acoustic silence splicing (`halolive/engine/tts.py`).
-- **Ears (`Parakeet-TDT-0.6B-v3` + `Silero VAD ONNX`):** `~79–163 ms` ROCm ASR, `0.055 ms/frame` CPU VAD, speaking echo-guard, `IncompleteTurnMerger`, and `0.8–3.0 ms` barge-in (`halolive/vad.py`).
-- **Mind (`halogen-qwen4-35b-a3b` on `:18102`):** Native OpenAI streaming tool loop (`halolive/mind/agent.py`), parallel tool dispatch, slow-tool voice acks, **19 built-in tools** (`tools.py`: weather/places/web, YouTube/webpage reader, SSRF & `*tax*`/dotfile guards, `SQLite FTS5` projects search across `5,453` docs, avatar self-control `play_gesture`/`set_mood`/`switch_entity`, read-only `get_lab_status` via `amdgpu_top`/`rocm-smi`, and spoken countdown timers `set_timer`/`list_timers`/`cancel_timer`), plus lightweight stdio/HTTP **MCP Client Bridge** (`halolive/mind/mcp.py`, `~/.config/halolive/mcp.json`, default read-only allowlist, ~4s timeouts).
+- **Mind (`halogen-qwen4-35b-a3b` on `:18102`):** Native OpenAI streaming tool loop (`halolive/mind/agent.py`, `DEFAULT_VOICE_SYSTEM_PROMPT`, `_StreamProseCleaner` stripping markdown bullets/headings while preserving codes & `[pause Ns]` tags), parallel tool dispatch, slow-tool voice acks, **19 built-in tools** (`tools.py`: weather/places/web, YouTube/webpage reader, SSRF & `*tax*`/dotfile guards, `SQLite FTS5` projects search across `5,453` docs, avatar self-control `play_gesture`/`set_mood`/`switch_entity`, read-only `get_lab_status` via `amdgpu_top`/`rocm-smi`, and spoken countdown timers `set_timer`/`list_timers`/`cancel_timer`), plus lightweight stdio/HTTP **MCP Client Bridge** (`halolive/mind/mcp.py`, `~/.config/halolive/mcp.json`, default read-only allowlist, ~4s timeouts).
+- **Ears (`Parakeet-TDT-0.6B-v3` + `Silero VAD ONNX`):** `~79–163 ms` ROCm ASR, `0.055 ms/frame` CPU VAD (`HALOLIVE_VAD_HANGOVER_MS=550`), speaking echo-guard, `IncompleteTurnMerger`, and `0.8–3.0 ms` barge-in (`halolive/vad.py`).
 - **Always-On Camera & Gateway UI (`halolive/local_av.py`, `halolive/gateway_launcher.py`):** Direct Logitech C922 `/dev/video0` MJPEG passthrough (`20.3 fps`, `3.5%` gateway CPU), Host/Browser video & mic switcher, draggable/resizable/mirrored PiP, top-bar hostname+latency pill (`strix1 · ... ms`), and live Engine **Stack** readout (`Memory`, `Tools`, `MCP` synced dynamically from `/health`).
 
 ### Persistent Memory v2 (`halolive/mind/memory.py`, `halolive/mind/embeddings.py`)
@@ -102,7 +102,7 @@ rsync -az --exclude '__pycache__' --exclude '*.pyc' --exclude '._*' \
   /Volumes/nas/projects/halolive-0.2/HANDOFF.md \
   strix1:~/halolive-0.2/
 
-# 2. Run full test suite on strix1 (latest: 91 passed, 0 failed)
+# 2. Run full test suite on strix1 (latest: 92 passed, 0 failed)
 ssh strix1 'cd ~/halolive-0.2 && .venv/bin/pytest -v'
 
 # 3. Restart StrixLive cleanly on strix1 (leaves halogen-18102 untouched)
@@ -123,9 +123,14 @@ ssh strix2 'pgrep -af "halolive\.engine|halolive\.gateway_launcher|webrtc_gatewa
 
 ---
 
-## 6. Recommended Next Workstreams
+## 6. Recommended Next Workstreams & Latest Benchmark Baseline
 
-1. **Post-Upgrade `bench50_v4` + Prompt Polish:** Run a fresh `bench50_v4` baseline on the current build (`Memory v2` + `Motion v2` + 19 built-in tools + `mcp.py`), then tighten `#3` (`Wait—don't say the word excited.` echo), `#44` (`"only two"` phrasing), and `#45–#47` VAD pause-continuation / literal `[pause]` tuning (`50_v4` live 2/6 → target 5–6/6).
+- **Latest Verified Scores on `strix1` (`amanda` · `Kokoro-82M` · `VAD=550 ms`):**
+  - `bench50_v4`: **`84 / 88`** auto (`41×2, 2×1, 1×0`) · **`4 / 6`** live (and `6 / 6` live reached prior to `#31–33` memory check adjustment; remaining misses: `#33` sporadic LLM skip on `forget_fact`, `#46` `"Seventeen"` word vs `"17"` digit grader normalization, `#47` `2.52s` just above `2.50s` due to Kokoro's trailing silence before `[pause 2s]`).
+  - `bench50_v3`: **`78 / 88`** auto (`39×2, 0×1, 5×0`, up from `66 / 88`) · **`5 / 6`** live (remaining 5 logic/edge items: `#2`, `#3`, `#7`, `#11`, `#24`).
+  - `bench50_v2`: **`82 / 88`** (`39×2, 4×1, 1×0`).
+  - `pytest -v`: **`92 passed`** on `strix1`.
+1. **Tighten Acoustic `[pause Ns]` Tail Trimming & `bench50_v3` `#46` Word-Number Check:** Trim >100 ms trailing Kokoro silence before splicing `[pause Ns]` in `halolive/engine/tts.py` so `2s` pauses hit `~2.0s` inside `1.5–2.5s` reliably (`#47`), and normalize `"seventeen"` in `benchmark_50_v3.py` `#46` (`final_ok`) so live passes hit `6 / 6` consistently.
 2. **Optional `~/.config/halolive/mcp.json` on `strix1`:** Configure any local read-only MCP servers when desired and confirm they surface under Engine `STACK -> MCP` without impacting latency.
 3. **Record Custom Consented Performer Clips on C922:** Record 3 natural takes per mood/gesture (`neutral`, `listening`, `thinking`, `happiness`, `gestures`, `personality`) into `~/.config/halolive/performances/` and batch-render Amanda's full variant bank in `.venv-liveportrait` so `wink`, `nod`, `smile`, and all mood idles rotate seamlessly with randomized repeat-avoidance.
 4. **Live Visual Walkthrough on `http://localhost:8795`:** Open Express, Motion (v2 Active vs LTX Rollback comparison), Memory tab (fact edit/delete, search, `"Don't remember call"`, `"Summarize now"`), Engine Stack (`Tools` & `MCP`), and C922 `⇄` mirror toggle in browser.

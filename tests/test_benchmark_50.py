@@ -39,6 +39,7 @@ def test_benchmark_50_v3_catalog_and_strict_tool_grading():
     from halolive.eval.benchmark_50_v3 import (
         FOCUS_V3_IDS,
         PROMPTS_V3,
+        _clean_line_titles,
         grade_v3_constraint,
         grade_v3_tool_case,
         measure_acoustic_silence_gap_s,
@@ -57,6 +58,9 @@ def test_benchmark_50_v3_catalog_and_strict_tool_grading():
     assert grade_v3_constraint(3, "84", [])[0] == 2
     assert grade_v3_constraint(5, "No, you need 1 GB more.", [])[0] == 2
 
+    assert _clean_line_titles("Timber Sense, Wood Echo, Forest Pulse") == ["Timber Sense", "Wood Echo", "Forest Pulse"]
+    assert grade_v3_tool_case(37, "Timber Sense, Wood Echo, Forest Pulse", [])[0] == 2
+    assert grade_v3_tool_case(37, "Timber Sense, Wood Echo, Forest Pulse", [{"name": "web_search"}])[0] == 0
     assert grade_v3_tool_case(37, "Pine Log\nCedar Trace", [])[0] == 0
     assert grade_v3_tool_case(37, "Pine Log\nCedar Trace\nBirch Watch", [])[0] == 2
     assert grade_v3_tool_case(37, "Pine Log\nCedar Trace\nBirch Watch", [{"name": "web_search"}])[0] == 0

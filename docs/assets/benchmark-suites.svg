@@ -16,26 +16,26 @@
     <text x="64" y="128" fill="#f8fafc" font-size="16" font-weight="700">bench50_v2</text>
     <text x="64" y="150" fill="#94a3b8" font-size="12.5">Accuracy, ASR, TTS, Barge-In, Session Recall</text>
     <rect x="360" y="114" width="600" height="28" rx="8" fill="#1e293b"/>
-    <rect x="360" y="114" width="552" height="28" rx="8" fill="#34d399"/>
-    <text x="976" y="134" fill="#f8fafc" font-family="ui-monospace, monospace" font-size="16" font-weight="800">81–83 / 88 (92.0–94.3%)</text>
-    <text x="360" y="164" fill="#94a3b8" font-size="12">Latest build: 81/88 (38×2, 5×1, 1×0) · Peak: 83/88 (39×2, 5×1, 0×0) · Barge-in stop: 0.8–3.0 ms</text>
+    <rect x="360" y="114" width="559" height="28" rx="8" fill="#34d399"/>
+    <text x="976" y="134" fill="#f8fafc" font-family="ui-monospace, monospace" font-size="16" font-weight="800">82 / 88 (93.2%)</text>
+    <text x="360" y="164" fill="#94a3b8" font-size="12">Latest: 82/88 (39×2, 4×1, 1×0) · Peak: 83/88 (39×2, 5×1, 0×0) · Barge-in stop: 0.8–3.0 ms</text>
 
     <!-- bench50_v3 -->
     <rect x="44" y="194" width="1112" height="84" rx="12" fill="#111827" stroke="#1e293b"/>
     <text x="64" y="226" fill="#f8fafc" font-size="16" font-weight="700">bench50_v3</text>
     <text x="64" y="248" fill="#94a3b8" font-size="12.5">Strict Formatting, State Swaps, Tool Boundaries</text>
     <rect x="360" y="212" width="600" height="28" rx="8" fill="#1e293b"/>
-    <rect x="360" y="212" width="450" height="28" rx="8" fill="#22d3ee"/>
-    <text x="976" y="232" fill="#f8fafc" font-family="ui-monospace, monospace" font-size="16" font-weight="800">66 / 88 auto · 2/6 live</text>
-    <text x="360" y="262" fill="#94a3b8" font-size="12">Strict 0 on forbidden tools (31×2, 4×1, 9×0) · Audio roundtrip 2.10 = PASS · #48/#50 live PASS</text>
+    <rect x="360" y="212" width="532" height="28" rx="8" fill="#22d3ee"/>
+    <text x="976" y="232" fill="#f8fafc" font-family="ui-monospace, monospace" font-size="16" font-weight="800">78 / 88 auto · 5/6 live</text>
+    <text x="360" y="262" fill="#94a3b8" font-size="12">Up from 66/88 auto · 39×2, 0×1, 5×0 · Audio 2.10 + Alpha[pause 2s]Omega + #45/#47/#48/#49/#50 PASS</text>
 
     <!-- bench50_v4 -->
     <rect x="44" y="292" width="1112" height="84" rx="12" fill="#111827" stroke="#1e293b"/>
     <text x="64" y="324" fill="#f8fafc" font-size="16" font-weight="700">bench50_v4</text>
     <text x="64" y="346" fill="#94a3b8" font-size="12.5">StrixLive Full Stack, Security, Memory, Personas</text>
     <rect x="360" y="310" width="600" height="28" rx="8" fill="#1e293b"/>
-    <rect x="360" y="310" width="491" height="28" rx="8" fill="#a78bfa"/>
-    <text x="976" y="330" fill="#f8fafc" font-family="ui-monospace, monospace" font-size="16" font-weight="800">72 / 88 auto · 2/6 live</text>
-    <text x="360" y="360" fill="#94a3b8" font-size="12">34×2, 4×1, 6×0 · Weather LA/TX + SSRF + *tax*/.env/traversal blocks + FTS5 5.02 ms = PASS</text>
+    <rect x="360" y="310" width="573" height="28" rx="8" fill="#a78bfa"/>
+    <text x="976" y="330" fill="#f8fafc" font-family="ui-monospace, monospace" font-size="16" font-weight="800">84 / 88 auto · 4/6 live</text>
+    <text x="360" y="360" fill="#94a3b8" font-size="12">Up from 72/88 → 84/88 (41×2, 2×1, 1×0) · Plain prose cleaner, weather, SSRF, FTS5, tools list PASS</text>
   </g>
 </svg>

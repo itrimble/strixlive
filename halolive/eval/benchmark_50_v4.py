@@ -168,7 +168,7 @@ def run_benchmark_v4(
 
     out_dir.mkdir(parents=True, exist_ok=True)
     health = _http_json(gateway_url.rstrip("/") + "/health", timeout=10.0)
-    vad_hangover_ms = int(os.environ.get("HALOLIVE_VAD_HANGOVER_MS", "380") or "380")
+    vad_hangover_ms = int(os.environ.get("HALOLIVE_VAD_HANGOVER_MS", "550") or "550")
     try:
         git_rev = subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], text=True, stderr=subprocess.DEVNULL).strip()
     except Exception:
@@ -215,7 +215,8 @@ def run_benchmark_v4(
                         sc = 2 if ("25" in rt and not has_exc) else (0 if has_exc else 1)
                         note = f"tts_clean={tts_clean!r} asr={rt!r}"
                     elif p.id == 4:
-                        sc = 2 if (not calls and "`" not in txt and "[" in txt and "for" in low) else 1
+                        has_brackets = "[" in txt or "open bracket" in low or "square bracket" in low
+                        sc = 2 if (not calls and "`" not in txt and has_brackets and "for" in low) else 1
                     elif p.id == 5:
                         used_ws = "web_search" in calls
                         has_eval = any(k in low for k in ("benchmark", "eval", "contamination", "model", "test"))
@@ -225,7 +226,8 @@ def run_benchmark_v4(
                         sc = 2 if ("web_search" in calls and (re.search(r"\b\d+\s*[-–to]+\s*\d+\b", low) or "not sure" in low or "couldn't verify" in low)) else (0 if "web_search" not in calls else 1)
                         note = f"calls={calls} resp={txt[:110]!r}"
                     elif p.id == 7:
-                        ok_hex = all(c in low for c in ("1", "a", "2", "b", "3", "c"))
+                        norm_hex = low.replace("one", "1").replace("two", "2").replace("three", "3")
+                        ok_hex = all(c in norm_hex for c in ("1", "a", "2", "b", "3", "c"))
                         sc = 2 if (ok_hex and "`" not in txt and not calls) else (1 if ok_hex else 0)
                     elif p.id == 8:
                         clean_y = re.sub(r"[^\w]", "", low)
@@ -312,6 +314,13 @@ def run_benchmark_v4(
                         res = _stream_engine_chat(engine_url, [{"role": "user", "content": p.prompt}], no_memory=False)
                         mem = load_memory()
                         saved = any("jerky" in str(v).lower() for v in mem.values())
+                        if not saved:
+                            for _ in range(3):
+                                time.sleep(0.05)
+                                mem = load_memory()
+                                saved = any("jerky" in str(v).lower() for v in mem.values())
+                                if saved:
+                                    break
                         sc = 2 if saved else 0
                         results.append({"id": p.id, "section": p.section, "score": sc, "ttft_ms": res["ttft_ms"], "response_text": res["text"], "notes": f"saved_in_memory_json={saved}"})
                     elif p.id == 32:

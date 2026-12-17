@@ -608,4 +608,36 @@ def test_avatar_self_control_lab_status_and_timers(monkeypatch):
         mind_tools.register_runtime_backend(None, engine_url="")
 
 
+def test_stream_prose_cleaner_strips_markdown_but_preserves_codes_and_tags():
+    from halolive.mind.agent import _StreamProseCleaner
+
+    chunks = [
+        "*   **REST** uses fixed endpoints\n",
+        "- ",
+        "GraphQL uses `queries`\n",
+        "### Summary\n",
+        "#1A2B3C\n",
+        "[pause 2s]\n",
+        "[x * 2 for x in nums]\n",
+        "Copper Sun\nSilent Moon\nMarble Bay",
+    ]
+    # Feed token-by-token AND character-by-character to catch split boundary issues.
+    c1 = _StreamProseCleaner()
+    out1 = "".join(c1.feed(ch) for ch in chunks) + c1.flush()
+
+    c2 = _StreamProseCleaner()
+    out2 = "".join(c2.feed(ch) for ch in "".join(chunks)) + c2.flush()
+
+    assert out1 == out2
+    assert "*   " not in out1
+    assert "- GraphQL" not in out1
+    assert "###" not in out1
+    assert "**" not in out1 and "`" not in out1
+    assert "REST uses fixed endpoints\nGraphQL uses queries\nSummary\n" in out1
+    assert "#1A2B3C" in out1
+    assert "[pause 2s]" in out1
+    assert "[x * 2 for x in nums]" in out1
+    assert "Copper Sun\nSilent Moon\nMarble Bay" in out1
+
+
 
