@@ -9,6 +9,7 @@ Native single-box ROCm engine, WebRTC/WebSocket gateway, streaming voice/VAD cas
 </p>
 
 <p align="center">
+  <a href="https://itrimble.github.io/strixlive/"><strong>Live Project Site</strong></a> ·
   <a href="docs/STRIX_HALO_SETUP.md"><strong>Complete Strix Halo Setup Guide</strong></a> ·
   <a href="HANDOFF.md"><strong>Engineering Handoff &amp; Resume Guide</strong></a> ·
   <a href="#live-video-examples-rendered-on-strix1"><strong>Live Video Examples</strong></a> ·
@@ -84,9 +85,9 @@ Every clip below was generated end-to-end on a **single AMD Strix Halo machine (
     <td width="50%" valign="top">
       <h3>Real-Time Face, Gestures &amp; Audio</h3>
       <ul>
-        <li><strong>~51 FPS Face Synthesis:</strong> <code>AvatarForcing</code> (<code>NFE=12</code>) renders 512×512@25 fps 10-frame chunks in <code>~195 ms</code> (2× real time) with <strong>0%-GPU idle cache</strong> and smoothstep speech→idle settles.</li>
-        <li><strong>Motion Forge v2 (LivePortrait + LTX-Video):</strong> Generates pose-matched, identity-locked gestures (<code>wink</code>, <code>nod</code>, <code>head-shake</code>, <code>smile</code>, mood idles) via isolated <code>LivePortrait ROCm fp16</code> (<code>12–26 s/clip</code>) or <code>ltxv-2b-0.9.8-distilled</code>, with LTX rollback and block-aligned playback.</li>
-        <li><strong>Pluggable TTS + Pause Splicing:</strong> Ships <strong>Kokoro-82M</strong> default (<code>132–246 ms</code>, per-persona voice blends), plus hot-swappable <strong>Chatterbox Turbo 350M</strong> and <strong>Qwen3-TTS-0.6B-Base</strong>, with true acoustic silence splicing on <code>[pause Ns]</code>.</li>
+        <li><strong>~51 FPS Face Synthesis &amp; DIS Flow Joins:</strong> <code>AvatarForcing</code> (<code>NFE=12</code>) renders 512×512@25 fps 10-frame chunks in <code>~195 ms</code> (2× real time) with <strong>0%-GPU idle cache</strong>, pause-gated RoPE KV reanchoring, and DIS optical-flow transitions (<code>inset_joins</code>, <code>inset_entry_join</code>, <code>flow_bridge</code>) that cut abrupt &gt;20 px boundary jumps from <code>52</code> to <code>0</code> in offline audits.</li>
+        <li><strong>Motion Forge v2 (LivePortrait + LTX-Video):</strong> Generates pose-matched, identity-locked gestures (<code>wink</code>, <code>nod</code>, <code>head-shake</code>, <code>smile</code>, mood idles) via isolated <code>LivePortrait ROCm fp16</code> (<code>12–26 s/clip</code>) or <code>ltxv-2b-0.9.8-distilled</code>, with LTX rollback, explicit user preemption over background idles, and block-aligned playback.</li>
+        <li><strong>Pluggable TTS + Pause Splicing:</strong> Ships <strong>Kokoro-82M</strong> default (<code>132–246 ms</code>, per-persona voice blends), plus hot-swappable <strong>Chatterbox Turbo 350M</strong> and <strong>Qwen3-TTS-12Hz-0.6B-Base</strong> (<code>1.08× RTF</code> warm on <code>strix1</code> with <code>trim_speech_silence</code> &amp; auto entity-ref reload), acoustic silence splicing on <code>[pause Ns]</code>, and speaker-synced live captions.</li>
         <li><strong>Echo-Guarded VAD &amp; Barge-In:</strong> CPU <strong>Silero VAD ONNX</strong> + <code>Parakeet-TDT-0.6B-v3</code> clears queued audio in <strong>0.8–3.0 ms</strong> while rejecting quiet bleed, plus an <code>IncompleteTurnMerger</code> for dangling clauses across pauses.</li>
       </ul>
     </td>
@@ -94,7 +95,7 @@ Every clip below was generated end-to-end on a **single AMD Strix Halo machine (
       <h3>Local Intelligence, Camera I/O &amp; Live HUD</h3>
       <ul>
         <li><strong>Tool-Calling 35B MoE Mind + MCP Bridge:</strong> Streams any local OpenAI endpoint (<code>halogen-qwen4-35b-a3b</code> at <code>102–136 tok/s</code>) across <strong>19 built-in tools</strong>—weather, places, web/YouTube readers, avatar self-control (<code>play_gesture</code>, <code>set_mood</code>, <code>switch_entity</code>), read-only host telemetry (<code>get_lab_status</code>), and local countdown timers—plus an optional read-only <strong>MCP Client Bridge</strong> (<code>mcp.py</code>, stdio &amp; HTTP/SSE) with ~4s timeouts.</li>
-        <li><strong>Sub-5 ms Projects Search &amp; Persistent Memory v2:</strong> Incremental <strong>SQLite FTS5</strong> project index (<code>5,453</code> files in <code>0.4–5.0 ms</code>) plus durable <strong>Memory v2</strong> (<code>SQLite WAL + FTS5 + EmbeddingGemma-2 768d CPU</code> at <code>87.0 ms</code> warm / <code>0%</code> GPU, episodic call summaries, avatar-scoped facts, privacy mode, and Studio <strong>Memory</strong> tab).</li>
+        <li><strong>Sub-5 ms Projects Search &amp; Persistent Memory v2:</strong> Incremental <strong>SQLite FTS5</strong> project index (<code>5,453</code> files in <code>0.4–5.0 ms</code>) plus durable <strong>Memory v2</strong> (<code>SQLite WAL + FTS5 + EmbeddingGemma-2 768d CPU</code> at <code>87.0 ms</code> warm / <code>0%</code> GPU, episodic call summaries, avatar-scoped facts, <code>X-StrixLive-NoMemory: 1</code> benchmark isolation, reliable forget/corrections, and Studio <strong>Memory</strong> tab).</li>
         <li><strong>Always-On 20–30 FPS USB Webcam + Switcher:</strong> Direct hardware MJPEG passthrough (<code>/v1/local/camera.mjpg</code>) at <code>3.5%</code> CPU, runtime host/browser camera &amp; mic switcher, draggable/resizable PiP box, and <strong>⇄ mirror toggle</strong>.</li>
         <li><strong>Live Hostname, Latency &amp; Dynamic Stack UI:</strong> Top-bar telemetry pill (<code>strix1 · 195 ms chunk</code>) and Engine drawer <strong>Stack</strong> readout synced live with <code>/health</code> (active tool count + connected MCP servers) and persona switches.</li>
       </ul>
@@ -105,6 +106,12 @@ Every clip below was generated end-to-end on a **single AMD Strix Halo machine (
 ---
 
 ## Performance Gains & Benchmarks on `strix1`
+
+<p align="center">
+  <img src="docs/assets/avatar-benchmark-card.png" alt="StrixLive Avatar Benchmark card measured on 1x AMD Strix Halo showing Studio Speech (51 FPS, 195 ms, 84/88), Long-Form Recital (51 FPS, 132 ms, 82/88), Motion + DIS Flow (25 FPS, 131 ms DIS join, 0 Jumps), and Stylized Animal (25 FPS, 246 ms, 135/135 pytest)" width="100%">
+  <br>
+  <sub><strong>StrixLive Avatar Benchmark Summary</strong> — Visual pipeline scorecard rendered directly from measured <code>strix1</code> performance and evaluation runs (<a href="https://itrimble.github.io/strixlive/">interactive version on the live site</a>).</sub>
+</p>
 
 <table>
   <tr>
@@ -129,11 +136,13 @@ All figures below were measured directly on **Bosgame M5 (`strix1`)** running `h
 |---|---|---|---|
 | **Face Engine** | `AvatarForcing` (`NFE=12`, 512×512 @ 25 fps) | **`194.0–196.3 ms`** / 10-frame chunk (**~51 FPS**) | `~6.4–6.7 GiB` (shared engine proc) |
 | **Voice TTS (Default)** | `Kokoro-82M` (`0.9.4`, blended voice) | **`132.1–246.4 ms`** short utterances (`0.03–0.04× RTF`) | Inside engine proc |
-| **Voice TTS (Cloning)** | `Chatterbox Turbo 350M` / `Qwen3-TTS-0.6B` | `~2,149 ms` warm (`0.55–0.76× RTF`) | On demand |
+| **Voice TTS (Cloning)** | `Chatterbox Turbo 350M` / `Qwen3-TTS-12Hz-0.6B-Base` | Qwen3 **`3.75 s` (`1.08× RTF`)** warm · Chatterbox `2.15 s` | On demand (`trim_speech_silence`) |
 | **Ears (ASR + VAD)** | `Parakeet-TDT-0.6B-v3` + `Silero ONNX` | **`78.9–162.9 ms`** ASR · `0.055 ms/frame` VAD | Inside engine proc |
 | **Local LLM Mind** | `halogen-qwen4-35b-a3b` (256K ctx) | **`102–136 tok/s`** · **`~58–95 ms`** direct warm TTFT | `24.8 GiB` (separate container) |
 | **Projects Search** | SQLite FTS5 (`5,453` docs, `325` repos) | **`0.4–5.0 ms`** (vs. `8,528 ms` SMB tree walk) | `85 MB` disk cache |
 | **Memory Embeddings** | `EmbeddingGemma-2` (CPU `bfloat16`, `768d`) + `SQLite FTS5` | **`35.2 ms`** encode · **`87.0 ms`** warm paraphrase recall (`0%` GPU) | CPU RAM only |
+| **Transition Continuity** | DIS Optical Flow (`inset_joins`, `inset_entry_join`, `flow_bridge`) | **`131 ms`** median CPU join · **`0`** &gt;20 px jumps offline | Inside engine proc · RoPE reanchor |
+| **Test Suite** | `pytest` unit, contract, tool, memory &amp; motion audits (`strix1`) | **`135 / 135` passing** (`0` failures, `0` skipped) | CI / local verification |
 | **Motion Forge v2** | `LivePortrait` (`ROCm fp16`) + `LTX-Video-0.9.8-distilled` | **`12.3–22.5 s`** offline per 10–110f clip (0% live GPU playback) | Isolated `.venv-liveportrait` |
 | **USB Camera Preview** | Logitech C922 `/dev/video0` MJPEG stream | **`20.3 fps`** live stream (`3.5%` gateway CPU) | Zero-copy passthrough |
 | **Idle Chip Draw** | `HSA_ENABLE_INTERRUPT=1` + 0%-GPU idle cache | **`21 W`** whole-chip (`49–53°C` GPU edge, **`85.1 GiB` free**) | `31.3 GiB` total / `116.4 GiB` |
