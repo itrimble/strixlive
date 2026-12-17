@@ -26,6 +26,36 @@ import numpy as np
 from halolive.vad import HaloVAD, IncompleteTurnMerger
 
 
+def _estimate_spoken_duration_ms(text: str) -> int:
+    """Estimate spoken audio duration in milliseconds for fallback caption pacing."""
+    clean = " ".join(str(text or "").split()).strip()
+    if not clean:
+        return 0
+    punct = sum(120 for c in clean if c in ",;:") + sum(240 for c in clean if c in ".!?")
+    ms = int(round((len(clean) / 14.5) * 1000.0 + punct))
+    return max(700, min(30000, ms))
+
+
+def _fetch_last_spoken_duration_ms(engine_url: str, spoken_text: str) -> int:
+    """Fetch measured audio duration from engine /health (80 ms timeout) with safe fallback."""
+    url = (engine_url or "").strip().rstrip("/")
+    if url:
+        try:
+            with urllib.request.urlopen(f"{url}/health", timeout=0.08) as resp:
+                h = json.loads(resp.read().decode("utf-8", errors="replace"))
+            ls = h.get("last_spoken")
+            if isinstance(ls, dict) and ls.get("duration_ms"):
+                ls_txt = " ".join(str(ls.get("text") or "").split())
+                if not ls_txt or ls_txt == spoken_text or spoken_text in ls_txt or ls_txt in spoken_text:
+                    return max(400, int(round(float(ls["duration_ms"]))))
+            tts = h.get("tts")
+            if isinstance(tts, dict) and tts.get("last_audio_s"):
+                return max(400, int(round(float(tts["last_audio_s"]) * 1000.0)))
+        except Exception:
+            pass
+    return _estimate_spoken_duration_ms(spoken_text)
+
+
 def _ensure_sparklive_path() -> Path:
     repo_root = Path(__file__).resolve().parents[1]
     sparklive_root = repo_root / "third_party" / "sparklive"
@@ -372,10 +402,15 @@ def _install_cascade_hooks(
         print(f"[halolive-call] barge_in reason={reason} rms={rms:.0f} prob={prob:.2f}", flush=True)
         await orig_barge_in(reason=reason)
         lat["barge_in_ms"] = round((time.monotonic() - tb0) * 1000.0, 1)
+        try:
+            await orig_broadcast({"type": "assistant.barge_in", "reason": reason})
+        except Exception:
+            pass
 
     async def _logged_broadcast(payload: dict[str, Any]) -> None:
         ev_type = payload.get("type")
         vad = getattr(bridge_obj, "vad", None)
+        out_payload = payload
         if ev_type == "user.speech_start":
             _cancel_hold()
             rms = float(getattr(vad, "last_rms", 0.0) or 0.0)
@@ -392,23 +427,38 @@ def _install_cascade_hooks(
                 f"[halolive-call] user.transcript text={str(payload.get('text') or '')!r} vad={stats}",
                 flush=True,
             )
-        elif ev_type == "assistant.speak_segment" and payload.get("index") == 0:
-            dt_ms = (time.monotonic() - state["turn_t0"]) * 1000.0 if state["turn_t0"] > 0.0 else -1.0
-            if dt_ms >= 0.0:
-                lat["first_audio_ms"] = round(dt_ms, 1)
-                from halolive.mind.tools import record_turn_latency
+        elif ev_type == "assistant.speak_segment":
+            from halolive.engine.tts import clean_for_tts
 
-                record_turn_latency(dt_ms)
-            print(
-                f"[halolive-call] speak_seg0 dt_ms={dt_ms:.1f} text={str(payload.get('text') or '')!r}",
-                flush=True,
-            )
+            spoken_text = clean_for_tts(str(payload.get("text") or ""), backend="kokoro")
+            raw_dur = payload.get("duration_ms")
+            if isinstance(raw_dur, (int, float)) and raw_dur > 0:
+                dur_ms = int(round(float(raw_dur)))
+            elif spoken_text:
+                eng_url = str(getattr(bridge_obj, "engine_url", "") or "")
+                dur_ms = await asyncio.to_thread(_fetch_last_spoken_duration_ms, eng_url, spoken_text)
+            else:
+                dur_ms = 0
+            out_payload = dict(payload)
+            out_payload["spoken_text"] = spoken_text
+            out_payload["duration_ms"] = dur_ms
+            if payload.get("index") == 0:
+                dt_ms = (time.monotonic() - state["turn_t0"]) * 1000.0 if state["turn_t0"] > 0.0 else -1.0
+                if dt_ms >= 0.0:
+                    lat["first_audio_ms"] = round(dt_ms, 1)
+                    from halolive.mind.tools import record_turn_latency
+
+                    record_turn_latency(dt_ms)
+                print(
+                    f"[halolive-call] speak_seg0 dt_ms={dt_ms:.1f} dur_ms={dur_ms} text={spoken_text!r}",
+                    flush=True,
+                )
         elif ev_type == "assistant.turn_end":
             dt_ms = (time.monotonic() - state["turn_t0"]) * 1000.0 if state["turn_t0"] > 0.0 else -1.0
             if dt_ms >= 0.0:
                 lat["turn_total_ms"] = round(dt_ms, 1)
             print(f"[halolive-call] turn_end dt_ms={dt_ms:.1f}", flush=True)
-        await orig_broadcast(payload)
+        await orig_broadcast(out_payload)
 
     bridge_obj.ingest_mic_pcm16k = _guarded_ingest
     bridge_obj.barge_in = _logged_barge_in
@@ -1416,8 +1466,155 @@ _PIP_ENHANCE_JS = """<script>
 """
 
 
+_UPSTREAM_WIRE_FN = """function wire(client) {
+  let said = "";
+  client.addEventListener("telemetry", (e) => {
+    const t = e.detail || {};
+    document.body.classList.toggle("speaking", t.state === "speaking");
+    if (t.mood && t.mood !== (ENGINE_MOOD[S.mood] || S.mood)) { S.mood = studioMood(t.mood); drawTag(); if (S.tab === "express") renderDrawer(); }
+  });
+  client.addEventListener("state", (e) => {
+    const st = e.detail?.state;
+    if (st === "failed" || st === "disconnected") setLive("bad", "Connection lost");
+  });
+  client.addEventListener("event", (e) => {
+    const ev = e.detail || {};
+    if (ev.type === "user.speech_start") setCaption("…", { you: true });
+    else if (ev.type === "user.transcript" && ev.text) { said = ""; setCaption(ev.text, { you: true }); }
+    else if (ev.type === "assistant.text_delta" && ev.text) { said += ev.text; setCaption(spoken(said)); }
+    else if (ev.type === "assistant.turn_end") { if (ev.text) setCaption(spoken(ev.text), { fade: 7000 }); said = ""; }
+    else if (ev.type === "call.error") toast(ev.error);
+    else if (ev.type === "bridge.agent_connected" || ev.type === "bridge.agent_disconnected") refreshRuntime();
+  });
+}"""
+
+_STRIX_SYNCED_WIRE_FN = """function wire(client) {
+  let saidDelta = "";
+  let capQueue = [];
+  let activeSeg = null;
+  let lastSpokenText = "";
+  let sawSpeakSegment = false;
+  let turnEnded = false;
+  let speakingNow = false;
+  let capTick = null;
+  let anchorWaitTimer = null;
+
+  function clearCapSchedule() {
+    if (capTick) { clearInterval(capTick); capTick = null; }
+    if (anchorWaitTimer) { clearTimeout(anchorWaitTimer); anchorWaitTimer = null; }
+  }
+  function resetCaptions({ hide = false } = {}) {
+    clearCapSchedule();
+    capQueue = [];
+    activeSeg = null;
+    lastSpokenText = "";
+    saidDelta = "";
+    sawSpeakSegment = false;
+    turnEnded = false;
+    if (hide) setCaption("");
+  }
+  function pumpCaption() {
+    if (!activeSeg) {
+      clearCapSchedule();
+      if (!capQueue.length && turnEnded && lastSpokenText) setCaption(lastSpokenText, { fade: 3500 });
+      return;
+    }
+    const now = performance.now();
+    const elapsed = Math.max(0, now - activeSeg.startedAt);
+    const dur = Math.max(400, activeSeg.durationMs || 1500);
+    const frac = Math.min(1, Math.max(0.08, (elapsed + 60) / dur));
+    const nWords = Math.max(1, Math.ceil(frac * activeSeg.words.length));
+    const shown = activeSeg.words.slice(0, nWords).join(" ");
+    const combined = lastSpokenText ? `${lastSpokenText} ${shown}` : shown;
+    setCaption(combined);
+    if (elapsed >= dur) {
+      lastSpokenText = lastSpokenText ? `${lastSpokenText} ${activeSeg.text}` : activeSeg.text;
+      activeSeg = capQueue.length ? capQueue.shift() : null;
+      if (activeSeg) {
+        activeSeg.startedAt = now;
+      } else {
+        clearCapSchedule();
+        if (turnEnded || !speakingNow) setCaption(lastSpokenText, { fade: 3500 });
+      }
+    }
+  }
+  function beginActiveSegment() {
+    if (activeSeg || !capQueue.length) return;
+    if (anchorWaitTimer) { clearTimeout(anchorWaitTimer); anchorWaitTimer = null; }
+    activeSeg = capQueue.shift();
+    activeSeg.startedAt = performance.now();
+    pumpCaption();
+    if (!capTick) capTick = setInterval(pumpCaption, 50);
+  }
+  function scheduleSegmentStart() {
+    if (activeSeg || !capQueue.length) return;
+    if (speakingNow) {
+      beginActiveSegment();
+    } else if (!anchorWaitTimer) {
+      anchorWaitTimer = setTimeout(() => {
+        anchorWaitTimer = null;
+        beginActiveSegment();
+      }, 450);
+    }
+  }
+
+  client.addEventListener("telemetry", (e) => {
+    const t = e.detail || {};
+    const wasSpeaking = speakingNow;
+    speakingNow = t.state === "speaking";
+    document.body.classList.toggle("speaking", speakingNow);
+    if (speakingNow && !wasSpeaking && !activeSeg && capQueue.length) {
+      beginActiveSegment();
+    } else if (!speakingNow && wasSpeaking && !activeSeg && !capQueue.length && lastSpokenText) {
+      setCaption(lastSpokenText, { fade: 3500 });
+    }
+    if (t.mood && t.mood !== (ENGINE_MOOD[S.mood] || S.mood)) { S.mood = studioMood(t.mood); drawTag(); if (S.tab === "express") renderDrawer(); }
+  });
+  client.addEventListener("state", (e) => {
+    const st = e.detail?.state;
+    if (st === "failed" || st === "disconnected") { resetCaptions(); setLive("bad", "Connection lost"); }
+  });
+  client.addEventListener("event", (e) => {
+    const ev = e.detail || {};
+    if (ev.type === "user.speech_start") { resetCaptions(); setCaption("…", { you: true }); }
+    else if (ev.type === "user.transcript" && ev.text) { resetCaptions(); setCaption(ev.text, { you: true }); }
+    else if (ev.type === "assistant.barge_in") { resetCaptions({ hide: true }); }
+    else if (ev.type === "assistant.speak_segment") {
+      if (ev.index === 0) resetCaptions();
+      sawSpeakSegment = true;
+      const clean = spoken(ev.spoken_text || ev.text || "");
+      if (clean) {
+        const durMs = Number(ev.duration_ms) > 0
+          ? Number(ev.duration_ms)
+          : Math.max(700, Math.min(30000, Math.round((clean.length / 14.5) * 1000)));
+        capQueue.push({ text: clean, words: clean.split(/\\s+/), durationMs: durMs });
+        scheduleSegmentStart();
+      }
+    }
+    else if (ev.type === "assistant.text_delta" && ev.text) {
+      saidDelta += ev.text;
+      if (!sawSpeakSegment && !capQueue.length && !activeSeg) {
+        const clean = spoken(saidDelta);
+        if (clean) setCaption(clean);
+      }
+    }
+    else if (ev.type === "assistant.turn_end") {
+      turnEnded = true;
+      if (!sawSpeakSegment && ev.text) {
+        setCaption(spoken(ev.text), { fade: 5000 });
+        saidDelta = "";
+      } else if (!activeSeg && !capQueue.length && lastSpokenText) {
+        setCaption(lastSpokenText, { fade: 3500 });
+      }
+    }
+    else if (ev.type === "call.error") toast(ev.error);
+    else if (ev.type === "bridge.agent_connected" || ev.type === "bridge.agent_disconnected") refreshRuntime();
+  });
+}"""
+
+
 def rebrand_index_html(html: str) -> str:
-    """Rewrite visible SparkLive UI branding to StrixLive and inject PiP move/resize controls."""
+    """Rewrite visible SparkLive UI branding to StrixLive and inject PiP & caption sync."""
     out = html.replace("<title>SparkLive</title>", "<title>StrixLive</title>")
     out = out.replace("</svg>\n    SparkLive\n", "</svg>\n    StrixLive\n")
     out = out.replace("</svg>\r\n    SparkLive\r\n", "</svg>\r\n    StrixLive\r\n")
@@ -1438,6 +1635,8 @@ def rebrand_index_html(html: str) -> str:
         'const studioMood = (m) => Object.keys(ENGINE_MOOD).find((k) => ENGINE_MOOD[k] === m && k !== "soft") || m;',
         'const studioMood = (m) => Object.keys(ENGINE_MOOD).find((k) => ENGINE_MOOD[k] === m) || m;',
     )
+    out = out.replace(_UPSTREAM_WIRE_FN, _STRIX_SYNCED_WIRE_FN)
+    out = out.replace(_UPSTREAM_WIRE_FN.replace("\n", "\r\n"), _STRIX_SYNCED_WIRE_FN)
     if "</style>" in out and "pip-custom" not in out:
         out = out.replace("</style>", _PIP_ENHANCE_CSS + "</style>", 1)
     if "</body>" in out and "strixlive.pip.v1" not in out:

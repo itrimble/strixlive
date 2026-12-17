@@ -28,6 +28,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--device", default="cuda:0")
     args = parser.parse_args(argv)
 
+    proto_out = sys.stdout
+    # Keep JSON protocol on proto_out while routing third-party banners/warnings to stderr.
+    sys.stdout = sys.stderr
+
+    def _emit(payload: dict[str, object]) -> None:
+        proto_out.write(json.dumps(payload) + "\n")
+        proto_out.flush()
+
     import numpy as np
     import torch
     from qwen_tts import Qwen3TTSModel
@@ -44,8 +52,7 @@ def main(argv: list[str] | None = None) -> int:
         ref_text=args.ref_txt.strip() or None,
         x_vector_only_mode=use_xvec,
     )
-    sys.stdout.write(json.dumps({"ready": True}) + "\n")
-    sys.stdout.flush()
+    _emit({"ready": True})
 
     for line in sys.stdin:
         raw = line.strip()
@@ -54,14 +61,12 @@ def main(argv: list[str] | None = None) -> int:
         try:
             req = json.loads(raw)
         except json.JSONDecodeError as exc:
-            sys.stdout.write(json.dumps({"ok": False, "error": str(exc)}) + "\n")
-            sys.stdout.flush()
+            _emit({"ok": False, "error": str(exc)})
             continue
 
         text = str(req.get("text") or "").strip()
         if not text:
-            sys.stdout.write(json.dumps({"ok": False, "error": "empty text"}) + "\n")
-            sys.stdout.flush()
+            _emit({"ok": False, "error": "empty text"})
             continue
 
         try:
@@ -73,14 +78,9 @@ def main(argv: list[str] | None = None) -> int:
                 )
             arr = np.asarray(wavs[0], dtype=np.float32).reshape(-1)
             b64 = base64.b64encode(arr.tobytes()).decode("ascii")
-            sys.stdout.write(
-                json.dumps({"ok": True, "sr": int(sr), "n": int(arr.size), "f32_b64": b64})
-                + "\n"
-            )
-            sys.stdout.flush()
+            _emit({"ok": True, "sr": int(sr), "n": int(arr.size), "f32_b64": b64})
         except Exception as exc:
-            sys.stdout.write(json.dumps({"ok": False, "error": f"{type(exc).__name__}: {exc}"}) + "\n")
-            sys.stdout.flush()
+            _emit({"ok": False, "error": f"{type(exc).__name__}: {exc}"})
     return 0
 
 

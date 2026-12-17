@@ -640,4 +640,62 @@ def test_stream_prose_cleaner_strips_markdown_but_preserves_codes_and_tags():
     assert "Copper Sun\nSilent Moon\nMarble Bay" in out1
 
 
+def test_speaker_synced_caption_injection_and_hooks():
+    import asyncio
+    from pathlib import Path
+
+    from halolive.gateway_launcher import (
+        _UPSTREAM_WIRE_FN,
+        _estimate_spoken_duration_ms,
+        _install_cascade_hooks,
+        rebrand_index_html,
+    )
+
+    sample = f"<html><head><style></style></head><body><div id='pip'></div><script>{_UPSTREAM_WIRE_FN}</script></body></html>"
+    out = rebrand_index_html(sample)
+    assert "capQueue" in out
+    assert "assistant.speak_segment" in out
+    assert "assistant.barge_in" in out
+    assert 'else if (ev.type === "assistant.text_delta" && ev.text) { said += ev.text; setCaption(spoken(said)); }' not in out
+
+    # Also verify exact match against the real vendored web/index.html if present
+    idx_file = Path(__file__).resolve().parents[1] / "third_party" / "sparklive" / "web" / "index.html"
+    if idx_file.is_file():
+        real_out = rebrand_index_html(idx_file.read_text(encoding="utf-8"))
+        assert "capQueue" in real_out
+        assert "assistant.barge_in" in real_out
+        assert 'else if (ev.type === "assistant.text_delta" && ev.text) { said += ev.text; setCaption(spoken(said)); }' not in real_out
+
+    assert _estimate_spoken_duration_ms("Hello there.") >= 700
+
+    broadcasted: list[dict[str, object]] = []
+
+    class _FakeBridge:
+        engine_url = ""
+        vad = None
+
+        async def ingest_mic_pcm16k(self, pcm: bytes) -> None:
+            pass
+
+        async def barge_in(self, *, reason: str = "user_interrupt") -> None:
+            pass
+
+        async def broadcast(self, payload: dict[str, object]) -> None:
+            broadcasted.append(payload)
+
+    bridge = _FakeBridge()
+    _install_cascade_hooks(bridge, hub=None)
+    loop = asyncio.new_event_loop()
+    try:
+        loop.run_until_complete(
+            bridge.broadcast({"type": "assistant.speak_segment", "index": 0, "text": "(warmly) Alpha [pause 2s] omega."})
+        )
+        assert broadcasted[-1]["spoken_text"] == "Alpha omega."
+        assert int(broadcasted[-1]["duration_ms"]) >= 700
+        loop.run_until_complete(bridge.barge_in(reason="user_interrupt"))
+        assert broadcasted[-1]["type"] == "assistant.barge_in"
+    finally:
+        loop.close()
+
+
 

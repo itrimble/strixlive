@@ -700,9 +700,16 @@ def test_mood_persistence_context_and_kokoro_voice_override(tmp_path, monkeypatc
                 )
             ],
         )
-        sp_res = backend.speak("Testing.", mood="warm")
+        sp_res = backend.speak("Testing [pause 1s] one two.", mood="warm")
         assert sp_res["mood"] == "curious"
-        assert backend.health()["mood"] == "curious"
+        assert sp_res["spoken_text"] == "Testing one two."
+        assert sp_res["duration_ms"] >= 600
+        h_sp = backend.health()
+        assert h_sp["mood"] == "curious"
+        assert h_sp["last_spoken"]["text"] == "Testing one two."
+        assert h_sp["last_spoken"]["duration_ms"] >= 600
+        backend.barge_in()
+        assert backend.health()["last_spoken"] is None
         backend.set_mood("warm", trigger_clip=False)
         assert "Current mood:" not in load_context_block()
 

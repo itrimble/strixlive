@@ -44,19 +44,38 @@ _MOOD_ALIASES = {
     "smile": "warm",
     "happy": "warm",
     "calm": "soft",
+    "tender": "soft",
+    "gentle": "soft",
+    "quiet": "soft",
     "neutral": "warm",
     "think": "thoughtful",
     "thinking": "thoughtful",
+    "reflective": "thoughtful",
+    "pensive": "thoughtful",
+    "intrigued": "curious",
+    "wondering": "curious",
     "smug": "playful",
-    "amped": "excited",
     "laugh": "playful",
+    "amused": "playful",
+    "teasing": "playful",
+    "chuckle": "playful",
+    "amped": "excited",
+    "delighted": "excited",
+    "enthusiastic": "excited",
+    "energized": "excited",
 }
 
 
 def normalize_mood(raw: Any) -> str:
-    """Map SparkLive mood dicts or alias strings onto Halo Live's MOODS."""
+    """Map SparkLive mood/register dicts or alias strings onto Halo Live's MOODS."""
     if isinstance(raw, dict):
-        raw = raw.get("name")
+        for k in ("mood", "register", "voice_register", "tone", "name"):
+            val = raw.get(k)
+            if val is not None and str(val).strip():
+                raw = val
+                break
+        else:
+            raw = ""
     key = str(raw or "").strip().lower()
     if not key:
         return "warm"
@@ -167,6 +186,7 @@ class _SyntheticBackend:
         self._entity = "default"
         self._mood = "warm"
         self._mood_pinned = False
+        self._last_spoken: dict[str, Any] | None = None
 
     def list_entities(self) -> list[str]:
         return ["default"]
@@ -227,6 +247,7 @@ class _SyntheticBackend:
                 "voice_encode": False,
             },
             "models": _MODEL_STATUS,
+            "last_spoken": self._last_spoken,
             "tools": {
                 "total": t_sum["total_count"],
                 "builtin": t_sum["builtin_count"],
@@ -250,10 +271,14 @@ class _SyntheticBackend:
         }
 
     def speak(self, text: str, *, mood: str = "warm") -> dict[str, Any]:
+        from halolive.engine.tts import clean_for_tts
+
         spoken = (text or "").strip()
         if not spoken:
             raise EngineError("text is empty")
         mood = normalize_mood(mood)
+        caption_text = clean_for_tts(spoken, backend="kokoro")
+        duration_ms = max(800, int((len(caption_text) / 14.5) * 1000)) if caption_text else 0
         # Two frames keep the test payload small (about 1.5 MB of RGB).
         frames = [solid_frame((32, 64, 128)), solid_frame((48, 80, 144))]
         chunk = MediaChunk(
@@ -268,11 +293,14 @@ class _SyntheticBackend:
         with self._lock:
             generation = self._generation
             self._queue.append((generation, chunk))
+            self._last_spoken = {"seq": generation + 1, "text": caption_text, "duration_ms": duration_ms}
         return {
             "ok": True,
             "queued": True,
             "mood": mood,
             "chars": len(spoken),
+            "spoken_text": caption_text,
+            "duration_ms": duration_ms,
             "backend": self.name,
             "lip_sync": False,
             "amd_verified": False,
@@ -318,6 +346,7 @@ class _SyntheticBackend:
             dropped = len(self._queue)
             self._generation += 1
             self._queue.clear()
+            self._last_spoken = None
         return {
             "ok": True,
             "dropped_chunks": dropped,
@@ -411,6 +440,7 @@ class RocmBackend:
         self._mood = "warm"
         self._mood_pinned = False
         self._speak_gen = 0
+        self._last_spoken: dict[str, Any] | None = None
         self._af_worker: Any = None
         self._fh_worker: Any = None
         self._motion_forge: Any = None
@@ -462,8 +492,14 @@ class RocmBackend:
                     loaded = self._load_cached_clip_frames(self._entity, clip_id)
                     if loaded:
                         frames, pose_matched = loaded
-                        worker.enqueue_motion_clip(frames, clip_id, pose_matched=pose_matched)
-                        played_clip = clip_id
+                        queued = worker.enqueue_motion_clip(
+                            frames,
+                            clip_id,
+                            pose_matched=pose_matched,
+                            preempt_motion=True,
+                        )
+                        if queued:
+                            played_clip = clip_id
                 except Exception:
                     played_clip = None
         return {
@@ -850,6 +886,7 @@ class RocmBackend:
             ),
             "mood": self._mood,
             "queued_speech_chunks": queued,
+            "last_spoken": self._last_spoken,
             "chunk_ms": chunk_ms,
             "voice_ms_per_frame": voice_ms_per_frame,
             "latency": {
@@ -975,6 +1012,7 @@ class RocmBackend:
         cue = extract_gesture_cue(spoken)
         tts_name = active_tts_backend()
         cleaned = clean_for_tts(spoken, backend=tts_name)
+        caption_text = clean_for_tts(spoken, backend="kokoro")
         if not cleaned:
             if cue and self._get_motion_forge().find_clip_mp4(self._entity, cue) is not None:
                 try:
@@ -1025,6 +1063,18 @@ class RocmBackend:
             if tts_name == "kokoro":
                 self._loaded["kokoro"] = True
             info = tts_health_info()
+            if total_frames > 0:
+                base_ms = (total_frames / FPS) * 1000.0
+                if len(clauses) > 1 and len(clauses[0]) > 0:
+                    duration_ms = round(base_ms * (len(cleaned) / max(1, len(clauses[0]))))
+                else:
+                    duration_ms = round(base_ms)
+            elif info.get("last_audio_s"):
+                duration_ms = max(600, round(float(info["last_audio_s"]) * 1000.0))
+            else:
+                duration_ms = max(800, int((len(caption_text) / 14.5) * 1000))
+            with self._lock:
+                self._last_spoken = {"seq": speak_gen, "text": caption_text, "duration_ms": duration_ms}
             return {
                 "ok": True,
                 "queued": True,
@@ -1032,6 +1082,8 @@ class RocmBackend:
                 "clauses": len(clauses),
                 "mood": mood,
                 "chars": len(cleaned),
+                "spoken_text": caption_text,
+                "duration_ms": duration_ms,
                 "backend": self.name,
                 "video_backend": self._video_backend,
                 "tts_backend": tts_name,
@@ -1042,17 +1094,26 @@ class RocmBackend:
             }
 
         chunks = synthesize(cleaned, mood=mood)
+        info = tts_health_info()
+        duration_ms = (
+            max(600, round(float(info["last_audio_s"]) * 1000.0))
+            if info.get("last_audio_s")
+            else max(800, int((len(caption_text) / 14.5) * 1000))
+        )
         with self._lock:
             generation = self._generation
             for chunk in chunks:
                 self._queue.append((generation, chunk))
             self._loaded["kokoro"] = True
+            self._last_spoken = {"seq": speak_gen, "text": caption_text, "duration_ms": duration_ms}
         return {
             "ok": True,
             "queued": True,
             "chunks": len(chunks),
             "mood": mood,
             "chars": len(cleaned),
+            "spoken_text": caption_text,
+            "duration_ms": duration_ms,
             "backend": self.name,
             "voice": "hexgrad/Kokoro-82M",
             "lip_sync": False,
@@ -1111,6 +1172,7 @@ class RocmBackend:
             self._generation += 1
             self._speak_gen += 1
             self._queue.clear()
+            self._last_spoken = None
         return {
             "ok": True,
             "dropped_chunks": dropped,
@@ -1278,12 +1340,23 @@ class RocmBackend:
         worker = self._active_video_worker()
         if worker is None or not hasattr(worker, "enqueue_motion_clip"):
             raise BackendNotReady("No active video worker for gesture playback")
-        n = worker.enqueue_motion_clip(frames, clean, pose_matched=pose_matched)
+        speech_busy = False
+        if hasattr(worker, "queued_speech_chunks") and worker.queued_speech_chunks() > 0:
+            speech_busy = True
+        elif hasattr(worker, "_speech_in") and bool(getattr(worker, "_speech_in", None)):
+            speech_busy = True
+        n = worker.enqueue_motion_clip(
+            frames,
+            clean,
+            pose_matched=pose_matched,
+            preempt_motion=True,
+        )
         return {
             "ok": True,
             "entity": self._entity,
             "gesture": clean,
-            "playing": True,
+            "status": "skipped" if not n else ("preempted_by_speech" if speech_busy else "queued"),
+            "playing": bool(n) and not speech_busy,
             "pose_matched": pose_matched,
             "frames": n,
             "amd_verified": False,

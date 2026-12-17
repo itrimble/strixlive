@@ -12,7 +12,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Iterator
 
-from halolive.mind.memory import maybe_auto_remember_turn, record_conversation_turn
+from halolive.mind.memory import is_session_private, maybe_auto_remember_turn, record_conversation_turn
 from halolive.mind.tools import all_tool_schemas, execute_tool
 
 DEFAULT_VOICE_SYSTEM_PROMPT = (
@@ -220,7 +220,24 @@ def stream_chat_with_tools(
     first iteration before yielding bytes so HTTP/URL errors surface cleanly.
     """
     active_tools = all_tool_schemas() if tools is None else tools
-    run_tool = executor or execute_tool
+    base_executor = executor or execute_tool
+    if no_memory:
+        active_tools = [
+            t
+            for t in active_tools
+            if str((t.get("function") or {}).get("name") or "") not in _REDACTED_LOG_TOOLS
+        ]
+
+        def run_tool(tname: str, targs: str | dict[str, Any]) -> str:
+            if tname in _REDACTED_LOG_TOOLS:
+                return json.dumps({"ok": False, "blocked": True, "reason": "no_memory_mode"})
+            return base_executor(tname, targs)
+    else:
+        def run_tool(tname: str, targs: str | dict[str, Any]) -> str:
+            if tname == "remember_fact" and is_session_private():
+                return json.dumps({"ok": False, "blocked": True, "reason": "session_private"})
+            return base_executor(tname, targs)
+
     messages = list(payload.get("messages") or [])
 
     for round_idx in range(max_rounds + 1):

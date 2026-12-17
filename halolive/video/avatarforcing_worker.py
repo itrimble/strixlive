@@ -8,6 +8,7 @@ thread-local and GPU execution never contends across threads.
 from __future__ import annotations
 
 import logging
+import os
 import queue
 import threading
 import time
@@ -77,6 +78,10 @@ class AvatarForcingWorker:
         self._lock = threading.Lock()
         self._cv = threading.Condition(self._lock)
         self._generation = 0
+        self._inset_joins = os.environ.get("HALOLIVE_AF_INSET_JOINS", "0") == "1"
+        self._flow_settle = os.environ.get("HALOLIVE_AF_FLOW_SETTLE", "1") != "0"
+        self._flow_onset = os.environ.get("HALOLIVE_AF_FLOW_ONSET", "1") != "0"
+        self._in_speech_utterance = False
         self._speech_in: deque[tuple[int, bytes, np.ndarray]] = deque()
         self._speech_out: deque[tuple[int, MediaChunk]] = deque()
         self._idle_out: deque[MediaChunk] = deque(maxlen=max_idle_chunks)
@@ -196,6 +201,26 @@ class AvatarForcingWorker:
             out.append(blended.tobytes())
         return out
 
+    def _join_anchors_locked(
+        self, *, allow_motion_preempt: bool = False
+    ) -> tuple[int, np.ndarray, MediaChunk] | None:
+        """Snapshot immutable buffers under the lock so optical-flow alignment runs lock-free."""
+        if (
+            self._stop.is_set()
+            or self._idle_mode != "loop"
+            or not self._idle_loop
+            or self._last_emitted_frame is None
+            or self._settle_chunk is not None
+            or (not allow_motion_preempt and bool(self._motion_out))
+            or self._pending_ref_image is not None
+            or self._speech_in
+            or self._speech_out
+            or self._rendering_speech
+            or self._tts_active
+        ):
+            return None
+        return self._generation, self._last_emitted_frame, self._idle_loop[self._idle_loop_idx]
+
     def enqueue_motion_clip(
         self,
         frames_rgb24: list[bytes],
@@ -203,20 +228,138 @@ class AvatarForcingWorker:
         *,
         smooth_bridge: int = 5,
         pose_matched: bool = False,
+        preempt_motion: bool = False,
     ) -> int:
         """Queue pre-rendered 512x512 RGB24 frames as 10-frame silent SAL1 chunks.
 
-        When ``pose_matched=True`` (LivePortrait clips that enter and exit cleanly on
-        the canonical neutral pose), skip full-frame cross-fades when entry/exit poses
-        match closely, and trim excess frames rather than padding repeated frozen tails.
+        When ``HALOLIVE_AF_INSET_JOINS=1`` and ``pose_matched=True`` for supported listening/reaction
+        clips, align up to 9 inward frames at both ends to the last emitted frame and next idle block.
+        Otherwise fall back to interior thinning when block alignment runs so return tails are kept.
         """
         if not frames_rgb24:
             return 0
-        from halolive.engine.interface import FRAME_H, FRAME_W
+        from halolive.engine.interface import FRAME_BYTES, FRAME_H, FRAME_W
         from halolive.video.pose_match import extract_frame_pose, pose_distance
 
         seq: list[bytes] = list(frames_rgb24)
         bridge = 2 if pose_matched else max(0, int(smooth_bridge))
+        def _build_chunks(
+            frame_seq: list[bytes], *, entry_count: int = 0, exit_count: int = 0
+        ) -> tuple[list[bytes], list[tuple[str, MediaChunk]]]:
+            padded = frame_seq
+            rem = len(padded) % BLOCK_FRAMES
+            if rem:
+                if pose_matched and len(padded) > BLOCK_FRAMES:
+                    # Drop interior frames to hit block boundary so smooth entry & return-to-neutral tail stay intact.
+                    n_cur = len(padded)
+                    start_keep = min(entry_count, max(0, n_cur - BLOCK_FRAMES))
+                    tail_keep = max(4, exit_count + 2)
+                    lo = start_keep if start_keep > 0 else 1
+                    hi = n_cur - tail_keep
+                    if hi - lo < rem:
+                        lo = 1
+                        hi = max(lo, n_cur - 2)
+                    span = hi - lo
+                    if span >= rem and rem > 0:
+                        drop_idxs = {lo + (i * span) // rem for i in range(rem)}
+                        padded = [f for idx, f in enumerate(padded) if idx not in drop_idxs]
+                    else:
+                        padded = padded[: len(padded) - rem]
+                else:
+                    padded.extend([padded[-1]] * (BLOCK_FRAMES - rem))
+            silence44 = b"\x00" * BLOCK_PCM44_BYTES
+            built: list[tuple[str, MediaChunk]] = []
+            for idx in range(0, len(padded), BLOCK_FRAMES):
+                blk = padded[idx : idx + BLOCK_FRAMES]
+                built.append(
+                    (
+                        clip_id,
+                        MediaChunk(
+                            sal1=pack_sal1(blk, silence44, speech=False),
+                            speech=False,
+                            lip_sync=True,
+                            backend="rocm",
+                            amd_verified=False,
+                            note=f"motion:{clip_id}",
+                            n_frames=BLOCK_FRAMES,
+                        ),
+                    )
+                )
+            return padded, built
+
+        inset_mode = (
+            getattr(self, "_inset_joins", False)
+            and pose_matched
+            and clip_id in {"smile", "idle-curious", "idle-think", "idle-warm"}
+        )
+        if inset_mode:
+            from halolive.video import clip_joins
+
+            if len(seq) % BLOCK_FRAMES:
+                log.warning("inset_joins skip clip=%s reason=bad_len frames=%d", clip_id, len(seq))
+                return 0
+            for attempt in range(2):
+                with self._lock:
+                    anchors = self._join_anchors_locked(allow_motion_preempt=preempt_motion)
+                    if anchors is None:
+                        blockers = {
+                            "stop": self._stop.is_set(),
+                            "idle_mode": self._idle_mode,
+                            "idle_loop_len": len(self._idle_loop),
+                            "has_last_emitted": self._last_emitted_frame is not None,
+                            "has_settle": self._settle_chunk is not None,
+                            "motion_out_len": len(self._motion_out),
+                            "pending_ref": self._pending_ref_image,
+                            "speech_in": len(self._speech_in),
+                            "speech_out": len(self._speech_out),
+                            "rendering_speech": self._rendering_speech,
+                            "tts_active": self._tts_active,
+                        }
+                if anchors is None:
+                    log.warning("inset_joins skip clip=%s reason=anchors_none attempt=%d blockers=%s", clip_id, attempt, blockers)
+                    return 0
+                _, previous, following = anchors
+                if following.speech or following.sal1[:4] != b"SAL1":
+                    log.warning("inset_joins skip clip=%s reason=non_idle_following", clip_id)
+                    return 0
+                first = following.sal1[16 : 16 + FRAME_BYTES]
+                try:
+                    joined = clip_joins.inset_joins(seq, previous.tobytes(), first)
+                except (ImportError, AttributeError):
+                    log.exception("The optional reaction join requires OpenCV with DIS support")
+                    return 0
+                if not joined:
+                    log.warning(
+                        "inset_joins skip clip=%s reason=distance_or_empty d_in=%.2f d_out=%.2f",
+                        clip_id,
+                        clip_joins._center_luma_diff(previous.tobytes(), seq[0]),
+                        clip_joins._center_luma_diff(first, seq[-1]),
+                    )
+                    return 0
+                padded, chunks = _build_chunks(joined)
+                with self._lock:
+                    now = self._join_anchors_locked(allow_motion_preempt=preempt_motion)
+                    if (
+                        now is not None
+                        and now[0] == anchors[0]
+                        and now[1] is anchors[1]
+                        and now[2] is anchors[2]
+                    ):
+                        self._motion_out.clear()
+                        self._motion_out.extend(chunks)
+                        self._active_clip = clip_id
+                        self._last_idle_clip_at = time.monotonic()
+                        self._cv.notify_all()
+                        self._wake.set()
+                        return len(padded)
+                    # Only retry once if an idle chunk ticked forward within the same generation.
+                    if now is None or now[0] != anchors[0] or attempt == 1:
+                        log.warning("inset_joins skip clip=%s reason=anchor_changed attempt=%d", clip_id, attempt)
+                        return 0
+            return 0
+
+        entry_count = 0
+        exit_count = 0
         if bridge > 0 or pose_matched:
             with self._lock:
                 prev_flat = (
@@ -251,34 +394,11 @@ class AvatarForcingWorker:
                             exit_frames = self._smooth_blend_frames(last_src, home_flat.tobytes(), 2)
                     else:
                         exit_frames = self._smooth_blend_frames(last_src, home_flat.tobytes(), bridge)
+            entry_count = len(entry)
+            exit_count = len(exit_frames)
             seq = entry + seq + exit_frames
 
-        padded = seq
-        rem = len(padded) % BLOCK_FRAMES
-        if rem:
-            if pose_matched and len(padded) > BLOCK_FRAMES:
-                # Trim tail to exact block boundary instead of repeating frozen frames.
-                padded = padded[: len(padded) - rem]
-            else:
-                padded.extend([padded[-1]] * (BLOCK_FRAMES - rem))
-        silence44 = b"\x00" * BLOCK_PCM44_BYTES
-        chunks: list[tuple[str, MediaChunk]] = []
-        for idx in range(0, len(padded), BLOCK_FRAMES):
-            blk = padded[idx : idx + BLOCK_FRAMES]
-            chunks.append(
-                (
-                    clip_id,
-                    MediaChunk(
-                        sal1=pack_sal1(blk, silence44, speech=False),
-                        speech=False,
-                        lip_sync=True,
-                        backend="rocm",
-                        amd_verified=False,
-                        note=f"motion:{clip_id}",
-                        n_frames=BLOCK_FRAMES,
-                    ),
-                )
-            )
+        padded, chunks = _build_chunks(seq, entry_count=entry_count, exit_count=exit_count)
         with self._lock:
             self._motion_out.clear()
             self._motion_out.extend(chunks)
@@ -340,6 +460,7 @@ class AvatarForcingWorker:
             self._motion_out.clear()
             self._settle_chunk = None
             self._active_clip = None
+            self._in_speech_utterance = False
             self._cv.notify_all()
         self._wake.set()
 
@@ -353,6 +474,7 @@ class AvatarForcingWorker:
             self._motion_out.clear()
             self._active_clip = None
             self._settle_chunk = None
+            self._in_speech_utterance = False
             self._cv.notify_all()
         self._wake.set()
         return dropped
@@ -560,6 +682,15 @@ class AvatarForcingWorker:
                 "flow_s": getattr(st, "flow_s", None),
             }
             frames = [rgb_u8[i].tobytes() for i in range(BLOCK_FRAMES)]
+            if b == 0 and not getattr(self, "_in_speech_utterance", False):
+                with self._lock:
+                    onset_prev = self._last_emitted_frame
+                    use_flow_onset = bool(getattr(self, "_flow_onset", False))
+                if use_flow_onset and onset_prev is not None:
+                    from halolive.video.clip_joins import inset_entry_join
+
+                    frames = inset_entry_join(frames, onset_prev.tobytes(), count=4)
+                self._in_speech_utterance = True
             pcm_slice = pcm44[b * BLOCK_PCM44_BYTES : (b + 1) * BLOCK_PCM44_BYTES]
             chunk = MediaChunk(
                 sal1=pack_sal1(frames, pcm_slice, speech=True),
@@ -584,16 +715,16 @@ class AvatarForcingWorker:
                         and item_gen == self._generation
                     )
                     dst_frame = self._idle_loop_first_frame
+                    use_flow_settle = bool(getattr(self, "_flow_settle", False))
                 if need_settle and dst_frame is not None:
-                    src = np.asarray(rgb_u8[-1], dtype=np.uint8).reshape(-1).astype(np.float32)
-                    dst = dst_frame.astype(np.float32)
-                    if src.size == dst.size:
-                        blend_frames: list[bytes] = []
-                        for i in range(BLOCK_FRAMES):
-                            t = (i + 1) / float(BLOCK_FRAMES + 1)
-                            alpha = t * t * (3.0 - 2.0 * t)
-                            frame = np.clip(src * (1.0 - alpha) + dst * alpha, 0.0, 255.0).round().astype(np.uint8)
-                            blend_frames.append(frame.tobytes())
+                    src = np.asarray(rgb_u8[-1], dtype=np.uint8).reshape(-1)
+                    if src.size == dst_frame.size:
+                        if use_flow_settle:
+                            from halolive.video.clip_joins import flow_bridge
+
+                            blend_frames = flow_bridge(src.tobytes(), dst_frame.tobytes(), BLOCK_FRAMES)
+                        else:
+                            blend_frames = self._smooth_blend_frames(src, dst_frame.tobytes(), BLOCK_FRAMES)
                         silence44 = b"\x00" * BLOCK_PCM44_BYTES
                         settle = MediaChunk(
                             sal1=pack_sal1(blend_frames, silence44, speech=False),
@@ -601,12 +732,20 @@ class AvatarForcingWorker:
                             lip_sync=True,
                             backend="rocm",
                             amd_verified=False,
-                            note="AvatarForcing CPU smoothstep speech-to-idle settle",
+                            note="AvatarForcing flow-aligned speech-to-idle settle"
+                            if use_flow_settle
+                            else "AvatarForcing CPU smoothstep speech-to-idle settle",
                             n_frames=BLOCK_FRAMES,
                         )
                         with self._lock:
                             if not self._speech_in and item_gen == self._generation:
                                 self._settle_chunk = settle
+                with self._lock:
+                    turn_done = not self._speech_in and item_gen == self._generation
+                if turn_done:
+                    self._in_speech_utterance = False
+                    if hasattr(runner, "maybe_reanchor_idle"):
+                        runner.maybe_reanchor_idle(threshold=600)
 
     def _render_idle_frames(self, runner: VideoBlockRunner) -> tuple[list[bytes], MediaChunk]:
         wa_blk, self._silence_phase = runner.silence_slice(self._silence_phase, BLOCK_FRAMES)

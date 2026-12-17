@@ -10,7 +10,8 @@ import sqlite3
 import threading
 import time
 import urllib.request
-from datetime import datetime, timezone
+import uuid
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -30,8 +31,18 @@ _ACTIVE_SESSION_ID: str = ""
 
 _SESSION_BUFFERS: dict[str, dict[str, Any]] = {}
 _PRIVATE_SESSIONS: set[str] = set()
+_SESSION_PRIVACY_GEN: dict[str, int] = {}
+_DELETED_SESSION_IDS: set[str] = set()
 
 _VALID_CATEGORIES = ("personal", "preference", "person_place", "project", "relationship")
+_OBJECT_QUALIFIERS = frozenset({
+    "grinder", "machine", "maker", "pot", "mug", "cup", "shop", "table",
+    "roaster", "filter", "scale", "kettle", "mill", "bag", "bean", "beans", "pod", "pods",
+})
+_TOPIC_STOPWORDS = frozenset({
+    "the", "a", "an", "my", "fact", "that", "about", "user", "what", "with",
+    "little", "some", "preferred", "preference", "prefer", "favorite", "fav",
+})
 
 
 def _utc_now_iso() -> str:
@@ -78,12 +89,32 @@ def set_active_mood(mood: str | None) -> None:
         _ACTIVE_MOOD = clean or "warm"
 
 
+def _mint_session_id_unlocked(entity: str | None = None) -> str:
+    ent = re.sub(r"[^a-z0-9_-]+", "", str(entity or _ACTIVE_ENTITY or "default").strip().lower()) or "default"
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    return f"{ent}-{stamp}-{uuid.uuid4().hex[:6]}"
+
+
+def start_new_session(entity: str | None = None) -> str:
+    """Start a fresh distinct session ID for the active (or specified) entity."""
+    global _ACTIVE_ENTITY, _ACTIVE_SESSION_ID
+    with _MEM_LOCK:
+        if entity is not None:
+            clean = re.sub(r"[^a-z0-9_-]+", "", str(entity or "default").strip().lower())
+            _ACTIVE_ENTITY = clean or "default"
+        _ACTIVE_SESSION_ID = _mint_session_id_unlocked(_ACTIVE_ENTITY)
+        _PRIVATE_SESSIONS.discard(_ACTIVE_SESSION_ID)
+        return _ACTIVE_SESSION_ID
+
+
 def set_active_entity(entity: str | None) -> str:
     """Record the active avatar persona slug for scoped facts & episodic history."""
-    global _ACTIVE_ENTITY
+    global _ACTIVE_ENTITY, _ACTIVE_SESSION_ID
     with _MEM_LOCK:
-        clean = re.sub(r"[^a-z0-9_-]+", "", str(entity or "default").strip().lower())
-        _ACTIVE_ENTITY = clean or "default"
+        clean = re.sub(r"[^a-z0-9_-]+", "", str(entity or "default").strip().lower()) or "default"
+        if clean != _ACTIVE_ENTITY:
+            _ACTIVE_ENTITY = clean
+            _ACTIVE_SESSION_ID = ""
         return _ACTIVE_ENTITY
 
 
@@ -100,10 +131,11 @@ def set_active_session_id(session_id: str | None) -> str:
 
 
 def active_session_id() -> str:
+    global _ACTIVE_SESSION_ID
     with _MEM_LOCK:
-        if _ACTIVE_SESSION_ID:
-            return _ACTIVE_SESSION_ID
-        return f"{_ACTIVE_ENTITY or 'default'}-live"
+        if not _ACTIVE_SESSION_ID:
+            _ACTIVE_SESSION_ID = _mint_session_id_unlocked(_ACTIVE_ENTITY)
+        return _ACTIVE_SESSION_ID
 
 
 def default_memory_path() -> Path:
@@ -328,6 +360,12 @@ def _write_json_mirror_unlocked(conn: sqlite3.Connection, mirror_path: Path | No
         json.dump(data, handle, indent=2, ensure_ascii=False)
         handle.write("\n")
     os.replace(tmp_name, mirror_path)
+    # Mark this mirror path as already tracked so subsequent calls never re-import our own mirror as shared rows.
+    conn.execute(
+        "INSERT OR REPLACE INTO meta(key, value) VALUES ('migrated_json_path', ?)",
+        (str(mirror_path),),
+    )
+    conn.commit()
 
 
 def _normalize_scope(scope: str | None, entity: str | None = None) -> str:
@@ -422,6 +460,103 @@ def _async_embed_episode(db_path: Path, ep_id: int, text: str) -> None:
     threading.Thread(target=_worker, daemon=True, name="halolive-ep-embed").start()
 
 
+def _retention_cutoff_iso_unlocked(conn: sqlite3.Connection) -> str | None:
+    row = conn.execute("SELECT value FROM meta WHERE key = 'retention_days'").fetchone()
+    if row is None:
+        return None
+    try:
+        days = int(row["value"])
+    except (TypeError, ValueError):
+        return None
+    if days <= 0:
+        return None
+    return (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds")
+
+
+def _ts_gte_cutoff(ts_str: str, cutoff_iso: str | None) -> bool:
+    if not cutoff_iso:
+        return True
+    try:
+        dt = datetime.fromisoformat(str(ts_str).replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        cut = datetime.fromisoformat(cutoff_iso.replace("Z", "+00:00"))
+        if cut.tzinfo is None:
+            cut = cut.replace(tzinfo=timezone.utc)
+        return dt >= cut
+    except Exception:
+        return True
+
+
+def _is_auto_memory_enabled_unlocked(conn: sqlite3.Connection) -> bool:
+    auto_env = os.environ.get("HALOLIVE_AUTO_MEMORY", "1").strip() != "0"
+    row = conn.execute("SELECT value FROM meta WHERE key = 'auto_memory_enabled'").fetchone()
+    if row is None:
+        return auto_env
+    return str(row["value"]) != "0"
+
+
+def _preference_subject(key: str) -> str | None:
+    """Return normalized subject word if ``key`` is a pure preference/favorite key without object qualifiers."""
+    words = [w for w in re.findall(r"[a-z0-9]+", str(key or "").lower()) if w]
+    if not words:
+        return None
+    if any(w in _OBJECT_QUALIFIERS for w in words):
+        return None
+    is_pref = (
+        words[0] in ("preference", "favorite", "fav", "preferred")
+        or words[-1] in ("preference", "pref")
+    )
+    if not is_pref:
+        return None
+    sig = [w for w in words if w not in ("preference", "prefer", "preferred", "favorite", "fav", "pref") and w not in _TOPIC_STOPWORDS]
+    return sig[0] if sig else None
+
+
+def _text_matches_terms(text: str, phrases: list[str], token_sets: list[list[str]]) -> bool:
+    low = str(text or "").lower()
+    if not low:
+        return False
+    for ph in phrases:
+        if ph and ph in low:
+            return True
+    words = set(re.findall(r"[a-z0-9]+", low))
+    for toks in token_sets:
+        if toks and all(t in words for t in toks):
+            return True
+    return False
+
+
+def _scrub_episode_text(text: str, phrases: list[str], token_sets: list[list[str]]) -> str:
+    raw = str(text or "").strip()
+    if not raw or not _text_matches_terms(raw, phrases, token_sets):
+        return raw
+    kept_sentences: list[str] = []
+    for sent in re.split(r"(?<=[.!?])\s+|\n+|;\s*", raw):
+        s = sent.strip()
+        if not s:
+            continue
+        if not _text_matches_terms(s, phrases, token_sets):
+            kept_sentences.append(s)
+            continue
+        # Try clause-level pruning inside a compound sentence so unrelated details survive.
+        had_lead_subject = re.match(r"^(The caller|The user|User|Caller|You|He|She)\b", s, re.IGNORECASE)
+        clauses = re.split(r"\s*,\s*|\s+\b(?:and|but)\b\s+", s, flags=re.IGNORECASE)
+        kept_clauses = [
+            c.strip(" .")
+            for c in clauses
+            if c.strip() and not _text_matches_terms(c, phrases, token_sets)
+        ]
+        if kept_clauses:
+            rebuilt = "; ".join(kept_clauses)
+            if had_lead_subject and re.match(r"^(?:is|was|has|had|are|were|prefers|wants|needs|plans|will)\b", rebuilt, re.IGNORECASE):
+                rebuilt = f"{had_lead_subject.group(1)} {rebuilt}"
+            if rebuilt[-1] not in ".!?":
+                rebuilt += "."
+            kept_sentences.append(rebuilt)
+    return " ".join(kept_sentences).strip()
+
+
 def load_memory(path: Path | None = None, *, entity: str | None = None) -> dict[str, str]:
     """Load active persisted facts as ``{key: value}`` (compat helper)."""
     db_path, _mirror, import_json = _resolve_db_and_mirror(path)
@@ -430,15 +565,20 @@ def load_memory(path: Path | None = None, *, entity: str | None = None) -> dict[
         conn = _open_db(db_path)
         try:
             _import_json_if_needed(conn, import_json)
+            cutoff = _retention_cutoff_iso_unlocked(conn)
             rows = conn.execute(
                 """
-                SELECT key, value FROM facts
+                SELECT key, value, updated_at FROM facts
                 WHERE deleted_at IS NULL AND (scope = 'shared' OR scope = ?)
                 ORDER BY updated_at DESC, id DESC
                 """,
                 (ent,),
             ).fetchall()
-            return {str(r["key"]): str(r["value"]) for r in rows}
+            return {
+                str(r["key"]): str(r["value"])
+                for r in rows
+                if _ts_gte_cutoff(str(r["updated_at"]), cutoff)
+            }
         finally:
             conn.close()
 
@@ -450,6 +590,7 @@ def remember_fact(
     category: str = "",
     scope: str = "",
     session_id: str = "",
+    allow_private: bool = False,
     path: Path | None = None,
 ) -> dict[str, Any]:
     """Store or update a persistent fact across sessions with timestamps & FTS5."""
@@ -464,6 +605,10 @@ def remember_fact(
     db_path, mirror, import_json = _resolve_db_and_mirror(path)
 
     with _MEM_LOCK:
+        sid = (session_id or _ACTIVE_SESSION_ID or "").strip()
+        if not allow_private and sid and sid in _PRIVATE_SESSIONS:
+            return {"ok": False, "blocked": True, "reason": "session_private", "key": clean_k}
+
         conn = _open_db(db_path)
         try:
             _import_json_if_needed(conn, import_json)
@@ -488,10 +633,23 @@ def remember_fact(
                     INSERT INTO facts(scope, category, key, value, source_session_id, created_at, updated_at, last_accessed_at)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (sc, cat, clean_k, clean_v, str(session_id or "")[:120], now, now, now),
+                    (sc, cat, clean_k, clean_v, str(sid)[:120], now, now, now),
                 )
                 fid = int(cur.lastrowid)
             _sync_fact_fts(conn, fid, clean_k, clean_v, cat)
+
+            # Collapse equivalent preference aliases in the same scope (e.g. preference_coffee_* vs coffee_preference).
+            subj = _preference_subject(clean_k)
+            if subj is not None:
+                same_scope_rows = conn.execute(
+                    "SELECT id, key FROM facts WHERE scope = ? AND deleted_at IS NULL AND id != ?",
+                    (sc, fid),
+                ).fetchall()
+                for ar in same_scope_rows:
+                    if _preference_subject(str(ar["key"])) == subj:
+                        aid = int(ar["id"])
+                        conn.execute("UPDATE facts SET deleted_at = ? WHERE id = ?", (now, aid))
+                        _sync_fact_fts(conn, aid, None, None, None)
 
             # Evict oldest updated facts if capacity exceeded (never alphabetically).
             limit = _max_facts_limit(conn)
@@ -541,9 +699,10 @@ def forget_fact(
     *,
     fact_id: int | None = None,
     scope: str | None = None,
+    entity: str | None = None,
     path: Path | None = None,
 ) -> dict[str, Any]:
-    """Soft-delete persisted fact(s) matching ``fact_id`` or ``key``/phrase."""
+    """Soft-delete persisted fact(s) scoped safely to active avatar/shared, scrubbing buffers & episodes."""
     clean_k = str(key or "").strip()
     if not clean_k and fact_id is None:
         return {"ok": False, "error": "key or fact_id is required"}
@@ -553,45 +712,162 @@ def forget_fact(
     removed_keys: list[str] = []
 
     with _MEM_LOCK:
+        ent = re.sub(r"[^a-z0-9_-]+", "", str(entity or _ACTIVE_ENTITY or "default").strip().lower()) or "default"
+        if scope:
+            allowed_scopes: tuple[str, ...] = (_normalize_scope(scope, ent),)
+        else:
+            allowed_scopes = ("shared", ent) if ent != "shared" else ("shared",)
+        placeholders = ",".join("?" for _ in allowed_scopes)
+
         conn = _open_db(db_path)
         try:
             _import_json_if_needed(conn, import_json)
             rows: list[sqlite3.Row] = []
             if fact_id is not None:
-                rows = conn.execute(
-                    "SELECT id, key FROM facts WHERE id = ? AND deleted_at IS NULL",
-                    (int(fact_id),),
-                ).fetchall()
-            else:
                 if scope:
                     rows = conn.execute(
-                        "SELECT id, key FROM facts WHERE scope = ? AND lower(key) = lower(?) AND deleted_at IS NULL",
-                        (_normalize_scope(scope), clean_k),
+                        f"SELECT id, key, value, scope FROM facts WHERE id = ? AND scope IN ({placeholders}) AND deleted_at IS NULL",
+                        (int(fact_id), *allowed_scopes),
                     ).fetchall()
                 else:
                     rows = conn.execute(
-                        "SELECT id, key FROM facts WHERE lower(key) = lower(?) AND deleted_at IS NULL",
-                        (clean_k,),
+                        "SELECT id, key, value, scope FROM facts WHERE id = ? AND deleted_at IS NULL",
+                        (int(fact_id),),
                     ).fetchall()
-                # Fuzzy key/value token match when user says "Forget that beef jerky snack fact"
+            else:
+                rows = conn.execute(
+                    f"SELECT id, key, value, scope FROM facts WHERE scope IN ({placeholders}) AND lower(key) = lower(?) AND deleted_at IS NULL",
+                    (*allowed_scopes, clean_k),
+                ).fetchall()
+                # Also remove equivalent preference aliases in allowed_scopes when deleting an exact preference key.
+                subj = _preference_subject(clean_k)
+                if subj is not None:
+                    seen_ids = {int(r["id"]) for r in rows}
+                    extra_rows = conn.execute(
+                        f"SELECT id, key, value, scope FROM facts WHERE scope IN ({placeholders}) AND deleted_at IS NULL",
+                        allowed_scopes,
+                    ).fetchall()
+                    for er in extra_rows:
+                        if int(er["id"]) not in seen_ids and _preference_subject(str(er["key"])) == subj:
+                            rows.append(er)
+                            seen_ids.add(int(er["id"]))
+                # Scoped topic / token match (never crossing into other avatars, never hitting unrelated compound objects).
                 if not rows:
-                    tokens = [t for t in re.findall(r"[a-z0-9]{3,}", clean_k.lower()) if t not in ("fact", "that", "about", "user")]
+                    tokens = [
+                        t
+                        for t in re.findall(r"[a-z0-9]+", clean_k.lower())
+                        if len(t) >= 3 and t not in _TOPIC_STOPWORDS
+                    ]
                     if tokens:
+                        query_tok_set = set(tokens)
                         candidates = conn.execute(
-                            "SELECT id, key, value FROM facts WHERE deleted_at IS NULL"
+                            f"SELECT id, key, value, scope FROM facts WHERE scope IN ({placeholders}) AND deleted_at IS NULL",
+                            allowed_scopes,
                         ).fetchall()
                         for cand in candidates:
-                            hay = f"{cand['key']} {cand['value']}".lower().replace("_", " ")
-                            if all(tok in hay for tok in tokens) or (len(tokens) >= 2 and sum(tok in hay for tok in tokens) >= max(2, len(tokens) - 1)):
+                            key_words = set(re.findall(r"[a-z0-9]+", str(cand["key"]).lower()))
+                            # Protect distinct compound nouns (e.g. 'coffee_grinder') during broad topic delete ('coffee').
+                            extra_objs = (key_words & _OBJECT_QUALIFIERS) - query_tok_set
+                            if extra_objs:
+                                continue
+                            hay_words = set(
+                                re.findall(
+                                    r"[a-z0-9]+",
+                                    f"{cand['key']} {cand['value']}".lower().replace("_", " "),
+                                )
+                            )
+                            if all(tok in hay_words for tok in tokens) or (
+                                len(tokens) >= 2
+                                and sum(tok in hay_words for tok in tokens) >= max(2, len(tokens) - 1)
+                            ):
                                 rows.append(cand)
             if not rows:
                 return {"ok": True, "removed": False, "key": clean_k}
 
+            phrases: list[str] = []
+            token_sets: list[list[str]] = []
+            affected_scopes: set[str] = set()
             for r in rows:
                 rid = int(r["id"])
+                rkey = str(r["key"])
+                rval = str(r["value"])
+                rscope = str(r["scope"])
+                affected_scopes.add(rscope)
                 conn.execute("UPDATE facts SET deleted_at = ? WHERE id = ?", (now, rid))
                 _sync_fact_fts(conn, rid, None, None, None)
-                removed_keys.append(str(r["key"]))
+                removed_keys.append(rkey)
+                if len(rval.strip()) >= 3:
+                    phrases.append(rval.strip().lower())
+                val_toks = [
+                    t
+                    for t in re.findall(r"[a-z0-9]+", rval.lower())
+                    if len(t) >= 3 and t not in _TOPIC_STOPWORDS
+                ]
+                if val_toks:
+                    token_sets.append(val_toks[:5])
+                key_toks = [
+                    t
+                    for t in re.findall(r"[a-z0-9]+", rkey.lower())
+                    if len(t) >= 3 and t not in _TOPIC_STOPWORDS and t not in _OBJECT_QUALIFIERS
+                ]
+                if len(tokens_q := [
+                    t for t in re.findall(r"[a-z0-9]+", clean_k.lower())
+                    if len(t) >= 3 and t not in _TOPIC_STOPWORDS
+                ]) == 1 and tokens_q[0] not in _OBJECT_QUALIFIERS:
+                    token_sets.append(tokens_q)
+                elif key_toks:
+                    token_sets.append(key_toks)
+
+            # Scrub deleted fact mentions from active episodes in allowed scopes.
+            ep_rows = conn.execute(
+                "SELECT id, entity, summary, open_loops, topics FROM episodes WHERE deleted_at IS NULL"
+            ).fetchall()
+            for er in ep_rows:
+                ep_ent = str(er["entity"]).lower()
+                if "shared" not in affected_scopes and ep_ent not in affected_scopes and ep_ent != ent:
+                    continue
+                new_sum = _scrub_episode_text(str(er["summary"]), phrases, token_sets)
+                new_loops = _scrub_episode_text(str(er["open_loops"]), phrases, token_sets)
+                raw_topics = [t.strip() for t in str(er["topics"]).split(",") if t.strip()]
+                kept_topics = [t for t in raw_topics if not _text_matches_terms(t, phrases, token_sets)]
+                new_topics = ", ".join(kept_topics)
+                if (
+                    new_sum != str(er["summary"])
+                    or new_loops != str(er["open_loops"])
+                    or new_topics != str(er["topics"])
+                ):
+                    eid = int(er["id"])
+                    if not new_sum and not new_loops:
+                        conn.execute("UPDATE episodes SET deleted_at = ? WHERE id = ?", (now, eid))
+                        _sync_episode_fts(conn, eid, None, None, None)
+                    else:
+                        conn.execute(
+                            """
+                            UPDATE episodes
+                            SET summary = ?, open_loops = ?, topics = ?, embedding = NULL, embed_model = ''
+                            WHERE id = ?
+                            """,
+                            (new_sum, new_loops, new_topics, eid),
+                        )
+                        _sync_episode_fts(conn, eid, new_sum, new_loops, new_topics)
+
+            # Scrub matching buffered conversation turns before future summarization.
+            for bsid, buf in list(_SESSION_BUFFERS.items()):
+                bent = str(buf.get("entity") or "").lower()
+                if "shared" not in affected_scopes and bent not in affected_scopes and bent != ent:
+                    continue
+                turns = list(buf.get("turns") or [])
+                filtered = [
+                    (u, a)
+                    for (u, a) in turns
+                    if not _text_matches_terms(f"{u} {a}", phrases, token_sets)
+                ]
+                if len(filtered) != len(turns):
+                    buf["turns"] = filtered
+                    if len(filtered) < 2 and buf.get("timer") is not None:
+                        buf["timer"].cancel()
+                        buf["timer"] = None
+
             conn.commit()
             _write_json_mirror_unlocked(conn, mirror)
         finally:
@@ -681,6 +957,7 @@ def search_memory(
         conn = _open_db(db_path)
         try:
             _import_json_if_needed(conn, import_json)
+            cutoff = _retention_cutoff_iso_unlocked(conn)
             fact_rows = conn.execute(
                 """
                 SELECT id, scope, category, key, value, source_session_id,
@@ -691,36 +968,11 @@ def search_memory(
                 """,
                 (ent,),
             ).fetchall()
+            fact_rows = [r for r in fact_rows if _ts_gte_cutoff(str(r["updated_at"]), cutoff)]
             ep_rows = (
-                conn.execute(
-                    """
-                    SELECT id, session_id, entity, started_at, ended_at, summary,
-                           open_loops, topics, turn_count, embedding, embed_model
-                    FROM episodes
-                    WHERE deleted_at IS NULL AND entity = ?
-                    ORDER BY ended_at DESC, id DESC
-                    """,
-                    (ent,),
-                ).fetchall()
-                if include_episodes
-                else []
-            )
-
-            if clean_q and (fact_rows or ep_rows):
-                _backfill_embeddings_unlocked(conn, entity=ent)
-                if fact_rows:
-                    fact_rows = conn.execute(
-                        """
-                        SELECT id, scope, category, key, value, source_session_id,
-                               created_at, updated_at, last_accessed_at, embedding, embed_model
-                        FROM facts
-                        WHERE deleted_at IS NULL AND (scope = 'shared' OR scope = ?)
-                        ORDER BY updated_at DESC, id DESC
-                        """,
-                        (ent,),
-                    ).fetchall()
-                if ep_rows:
-                    ep_rows = conn.execute(
+                [
+                    r
+                    for r in conn.execute(
                         """
                         SELECT id, session_id, entity, started_at, ended_at, summary,
                                open_loops, topics, turn_count, embedding, embed_model
@@ -730,6 +982,44 @@ def search_memory(
                         """,
                         (ent,),
                     ).fetchall()
+                    if _ts_gte_cutoff(str(r["ended_at"]), cutoff)
+                ]
+                if include_episodes
+                else []
+            )
+
+            if clean_q and (fact_rows or ep_rows):
+                _backfill_embeddings_unlocked(conn, entity=ent)
+                if fact_rows:
+                    fact_rows = [
+                        r
+                        for r in conn.execute(
+                            """
+                            SELECT id, scope, category, key, value, source_session_id,
+                                   created_at, updated_at, last_accessed_at, embedding, embed_model
+                            FROM facts
+                            WHERE deleted_at IS NULL AND (scope = 'shared' OR scope = ?)
+                            ORDER BY updated_at DESC, id DESC
+                            """,
+                            (ent,),
+                        ).fetchall()
+                        if _ts_gte_cutoff(str(r["updated_at"]), cutoff)
+                    ]
+                if ep_rows:
+                    ep_rows = [
+                        r
+                        for r in conn.execute(
+                            """
+                            SELECT id, session_id, entity, started_at, ended_at, summary,
+                                   open_loops, topics, turn_count, embedding, embed_model
+                            FROM episodes
+                            WHERE deleted_at IS NULL AND entity = ?
+                            ORDER BY ended_at DESC, id DESC
+                            """,
+                            (ent,),
+                        ).fetchall()
+                        if _ts_gte_cutoff(str(r["ended_at"]), cutoff)
+                    ]
 
             fts_fact_ranks: dict[int, float] = {}
             fts_ep_ranks: dict[int, float] = {}
@@ -873,6 +1163,7 @@ def list_episodes(
         conn = _open_db(db_path)
         try:
             _import_json_if_needed(conn, import_json)
+            cutoff = _retention_cutoff_iso_unlocked(conn)
             rows = conn.execute(
                 """
                 SELECT id, session_id, entity, started_at, ended_at, summary, open_loops, topics, turn_count
@@ -897,6 +1188,7 @@ def list_episodes(
                     "age": _relative_age_label(str(r["ended_at"])),
                 }
                 for r in rows
+                if _ts_gte_cutoff(str(r["ended_at"]), cutoff)
             ]
         finally:
             conn.close()
@@ -926,20 +1218,25 @@ def save_episode(
     db_path, _mirror, import_json = _resolve_db_and_mirror(path)
 
     with _MEM_LOCK:
+        if clean_sid in _DELETED_SESSION_IDS:
+            return {"ok": False, "skipped": True, "reason": "episode_deleted", "session_id": clean_sid}
         conn = _open_db(db_path)
         try:
             _import_json_if_needed(conn, import_json)
             existing = conn.execute(
-                "SELECT id FROM episodes WHERE session_id = ?",
+                "SELECT id, deleted_at FROM episodes WHERE session_id = ?",
                 (clean_sid,),
             ).fetchone()
             if existing is not None:
+                if existing["deleted_at"] is not None:
+                    _DELETED_SESSION_IDS.add(clean_sid)
+                    return {"ok": False, "skipped": True, "reason": "episode_deleted", "session_id": clean_sid}
                 eid = int(existing["id"])
                 conn.execute(
                     """
                     UPDATE episodes
                     SET entity = ?, ended_at = ?, summary = ?, open_loops = ?, topics = ?,
-                        turn_count = ?, deleted_at = NULL, embedding = NULL, embed_model = ''
+                        turn_count = ?, embedding = NULL, embed_model = ''
                     WHERE id = ?
                     """,
                     (ent, end_ts, clean_sum, open_loops[:400], topics[:240], int(turn_count), eid),
@@ -971,13 +1268,21 @@ def delete_episode(episode_id: int, *, path: Path | None = None) -> dict[str, An
         conn = _open_db(db_path)
         try:
             _import_json_if_needed(conn, import_json)
-            row = conn.execute("SELECT id FROM episodes WHERE id = ? AND deleted_at IS NULL", (int(episode_id),)).fetchone()
+            row = conn.execute(
+                "SELECT id, session_id FROM episodes WHERE id = ? AND deleted_at IS NULL",
+                (int(episode_id),),
+            ).fetchone()
             if row is None:
                 return {"ok": True, "removed": False}
+            sid = str(row["session_id"])
+            _DELETED_SESSION_IDS.add(sid)
+            buf = _SESSION_BUFFERS.pop(sid, None)
+            if buf and buf.get("timer") is not None:
+                buf["timer"].cancel()
             conn.execute("UPDATE episodes SET deleted_at = ? WHERE id = ?", (now, int(episode_id)))
             _sync_episode_fts(conn, int(episode_id), None, None, None)
             conn.commit()
-            return {"ok": True, "removed": True, "id": int(episode_id)}
+            return {"ok": True, "removed": True, "id": int(episode_id), "session_id": sid}
         finally:
             conn.close()
 
@@ -991,7 +1296,7 @@ def get_memory_settings(*, path: Path | None = None) -> dict[str, Any]:
             rows = {str(r["key"]): str(r["value"]) for r in conn.execute("SELECT key, value FROM meta").fetchall()}
         finally:
             conn.close()
-        sid = _ACTIVE_SESSION_ID or f"{_ACTIVE_ENTITY or 'default'}-live"
+        sid = _ACTIVE_SESSION_ID or _mint_session_id_unlocked(_ACTIVE_ENTITY)
         priv = sid in _PRIVATE_SESSIONS
     auto_env = os.environ.get("HALOLIVE_AUTO_MEMORY", "1").strip() != "0"
     auto_db = rows.get("auto_memory_enabled")
@@ -1017,6 +1322,7 @@ def update_memory_settings(
     session_id: str | None = None,
     path: Path | None = None,
 ) -> dict[str, Any]:
+    global _ACTIVE_SESSION_ID
     db_path, _mirror, import_json = _resolve_db_and_mirror(path)
     with _MEM_LOCK:
         conn = _open_db(db_path)
@@ -1035,19 +1341,34 @@ def update_memory_settings(
             conn.commit()
         finally:
             conn.close()
-        sid = (session_id or _ACTIVE_SESSION_ID or f"{_ACTIVE_ENTITY or 'default'}-live").strip()
+        if auto_memory_enabled is False:
+            for buf in _SESSION_BUFFERS.values():
+                tmr = buf.get("timer")
+                if tmr is not None:
+                    tmr.cancel()
+            _SESSION_BUFFERS.clear()
+        if session_id:
+            sid = str(session_id).strip()
+        else:
+            if not _ACTIVE_SESSION_ID:
+                _ACTIVE_SESSION_ID = _mint_session_id_unlocked(_ACTIVE_ENTITY)
+            sid = _ACTIVE_SESSION_ID
         if session_private is True:
             _PRIVATE_SESSIONS.add(sid)
-            _SESSION_BUFFERS.pop(sid, None)
+            _SESSION_PRIVACY_GEN[sid] = _SESSION_PRIVACY_GEN.get(sid, 0) + 1
+            buf = _SESSION_BUFFERS.pop(sid, None)
+            if buf and buf.get("timer") is not None:
+                buf["timer"].cancel()
         elif session_private is False:
             _PRIVATE_SESSIONS.discard(sid)
+            _SESSION_PRIVACY_GEN[sid] = _SESSION_PRIVACY_GEN.get(sid, 0) + 1
     return get_memory_settings(path=path)
 
 
 def is_session_private(session_id: str | None = None) -> bool:
     with _MEM_LOCK:
-        sid = (session_id or _ACTIVE_SESSION_ID or f"{_ACTIVE_ENTITY or 'default'}-live").strip()
-        return sid in _PRIVATE_SESSIONS
+        sid = (session_id or _ACTIVE_SESSION_ID or "").strip()
+        return bool(sid and sid in _PRIVATE_SESSIONS)
 
 
 def set_session_private(private: bool, *, session_id: str | None = None) -> dict[str, Any]:
@@ -1056,12 +1377,34 @@ def set_session_private(private: bool, *, session_id: str | None = None) -> dict
 
 def _fallback_episode_summary(turns: list[tuple[str, str]]) -> tuple[str, str, str]:
     users = [u.strip() for u, _ in turns if u.strip()]
-    summary = "Discussed: " + "; ".join(u[:120] for u in users[:3])
-    if len(turns) > 3:
-        summary += f" (and {len(turns) - 3} more exchanges)"
+    if len(users) <= 3:
+        selected = users
+        summary = "Discussed: " + "; ".join(u[:120] for u in selected)
+    else:
+        salient_re = re.compile(
+            r"\b(?:bug|error|issue|fail|disappear|flicker|deadline|moved|remember|forget|ferry)\b",
+            re.IGNORECASE,
+        )
+        picks: list[int] = [0, 1]
+        mid_candidates = [i for i in range(2, len(users) - 1) if salient_re.search(users[i])]
+        if not mid_candidates:
+            mid_candidates = [len(users) // 2]
+        elif len(mid_candidates) > 3:
+            step = len(mid_candidates) / 3.0
+            mid_candidates = [mid_candidates[int(k * step)] for k in range(3)]
+        for idx in mid_candidates[:3]:
+            if idx not in picks:
+                picks.append(idx)
+        if (len(users) - 1) not in picks:
+            picks.append(len(users) - 1)
+        selected = [users[i][:95] for i in picks]
+        omitted = max(0, len(users) - len(selected))
+        summary = "Discussed: " + "; ".join(selected)
+        if omitted:
+            summary += f" (+{omitted} more)"
     last_u = users[-1][:140] if users else ""
     open_loop = f"Last topic: {last_u}" if last_u else ""
-    topics = ", ".join(sorted(set(re.findall(r"[A-Za-z][a-zA-Z0-9_-]{3,}", " ".join(users[:3]))))[:6])
+    topics = ", ".join(sorted(set(re.findall(r"[A-Za-z][a-zA-Z0-9_-]{3,}", " ".join(users))))[:8])
     return summary[:600], open_loop[:240], topics[:180]
 
 
@@ -1074,11 +1417,30 @@ def summarize_session_now(
     path: Path | None = None,
 ) -> dict[str, Any]:
     """Summarize buffered conversation turns into an episodic memory entry."""
+    global _ACTIVE_SESSION_ID
+    explicit_sid = session_id is not None and bool(str(session_id).strip())
+    db_path, _mirror, import_json = _resolve_db_and_mirror(path)
     with _MEM_LOCK:
+        conn = _open_db(db_path)
+        try:
+            _import_json_if_needed(conn, import_json)
+            auto_ok = _is_auto_memory_enabled_unlocked(conn)
+        finally:
+            conn.close()
         ent = _normalize_scope("avatar", entity) if entity else (_ACTIVE_ENTITY or "default")
-        sid = (session_id or _ACTIVE_SESSION_ID or f"{ent}-live").strip()
+        if explicit_sid:
+            sid = str(session_id).strip()
+        else:
+            if not _ACTIVE_SESSION_ID:
+                _ACTIVE_SESSION_ID = _mint_session_id_unlocked(ent)
+            sid = _ACTIVE_SESSION_ID
+        if not auto_ok:
+            return {"ok": False, "reason": "auto_memory_disabled", "session_id": sid}
         if sid in _PRIVATE_SESSIONS:
             return {"ok": False, "reason": "session_private", "session_id": sid}
+        if sid in _DELETED_SESSION_IDS:
+            return {"ok": False, "reason": "episode_deleted", "session_id": sid}
+        priv_gen = _SESSION_PRIVACY_GEN.get(sid, 0)
         buf = _SESSION_BUFFERS.get(sid)
         if not buf or not buf.get("turns"):
             return {"ok": False, "reason": "no_buffered_turns", "session_id": sid}
@@ -1135,7 +1497,21 @@ def summarize_session_now(
     if not summary_text:
         summary_text, open_loops, topics = _fallback_episode_summary(turns)
 
-    return save_episode(
+    with _MEM_LOCK:
+        conn = _open_db(db_path)
+        try:
+            auto_ok_now = _is_auto_memory_enabled_unlocked(conn)
+        finally:
+            conn.close()
+        if (
+            not auto_ok_now
+            or sid in _PRIVATE_SESSIONS
+            or _SESSION_PRIVACY_GEN.get(sid, 0) != priv_gen
+            or sid in _DELETED_SESSION_IDS
+        ):
+            return {"ok": False, "reason": "session_private_or_disabled", "session_id": sid}
+
+    saved = save_episode(
         session_id=sid,
         entity=ent,
         summary=summary_text,
@@ -1146,6 +1522,14 @@ def summarize_session_now(
         turn_count=len(turns),
         path=path,
     )
+    if saved.get("ok") and not explicit_sid:
+        with _MEM_LOCK:
+            buf_cur = _SESSION_BUFFERS.pop(sid, None)
+            if buf_cur and buf_cur.get("timer") is not None:
+                buf_cur["timer"].cancel()
+            if _ACTIVE_SESSION_ID == sid:
+                _ACTIVE_SESSION_ID = _mint_session_id_unlocked(ent)
+    return saved
 
 
 def record_conversation_turn(
@@ -1155,8 +1539,10 @@ def record_conversation_turn(
     session_id: str | None = None,
     entity: str | None = None,
     no_memory: bool = False,
+    path: Path | None = None,
 ) -> None:
     """Buffer a completed turn and schedule non-blocking episodic summarization after idle."""
+    global _ACTIVE_SESSION_ID
     u = str(user_text or "").strip()
     a = str(assistant_text or "").strip()
     if no_memory or not u:
@@ -1165,10 +1551,23 @@ def record_conversation_turn(
         set_session_private(True, session_id=session_id)
         return
 
+    db_path, _mirror, import_json = _resolve_db_and_mirror(path)
     with _MEM_LOCK:
+        conn = _open_db(db_path)
+        try:
+            _import_json_if_needed(conn, import_json)
+            if not _is_auto_memory_enabled_unlocked(conn):
+                return
+        finally:
+            conn.close()
         ent = _normalize_scope("avatar", entity) if entity else (_ACTIVE_ENTITY or "default")
-        sid = (session_id or _ACTIVE_SESSION_ID or f"{ent}-live").strip()
-        if sid in _PRIVATE_SESSIONS:
+        if session_id and str(session_id).strip():
+            sid = str(session_id).strip()
+        else:
+            if not _ACTIVE_SESSION_ID:
+                _ACTIVE_SESSION_ID = _mint_session_id_unlocked(ent)
+            sid = _ACTIVE_SESSION_ID
+        if sid in _PRIVATE_SESSIONS or sid in _DELETED_SESSION_IDS:
             return
         buf = _SESSION_BUFFERS.setdefault(
             sid,
@@ -1203,6 +1602,7 @@ def load_context_block(
     persona_path: Path | None = None,
     query: str = "",
     entity: str | None = None,
+    include_memory: bool = True,
 ) -> str:
     """Format profile, active persona, mood, relevant+recent facts, and past conversations."""
     with _MEM_LOCK:
@@ -1236,6 +1636,9 @@ def load_context_block(
         parts.append(
             f"Current mood: {active_mood}. Match this emotional tone naturally in your spoken responses."
         )
+
+    if not include_memory:
+        return "\n\n".join(parts)
 
     # Combine query-relevant facts/episodes with recent facts/episodes.
     recent_res = search_memory("", entity=ent, top_k=40, path=memory_path)

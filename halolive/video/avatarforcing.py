@@ -510,6 +510,17 @@ class AvatarForcingRunner:
                 blocks.append(pixels_to_rgb24(pix))
             return blocks
 
+    @property
+    def pos(self) -> int:
+        return int(self._pos)
+
+    def maybe_reanchor_idle(self, *, threshold: int = 600) -> bool:
+        """Reset RoPE KV cache during quiet gaps between turns before hitting mid-speech reanchor."""
+        if self._prev_tail is None or self._pos < int(threshold):
+            return False
+        self.reanchor()
+        return True
+
     def reanchor(self) -> None:
         """Reset KV cache cleanly before RoPE approaches max_seq_len=1024."""
         import torch
