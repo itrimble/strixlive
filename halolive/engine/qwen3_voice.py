@@ -80,7 +80,9 @@ def _ensure_worker() -> subprocess.Popen[str]:
 
         ref_txt_path = ref_wav.with_suffix(".txt")
         ref_txt = ref_txt_path.read_text(encoding="utf-8").strip() if ref_txt_path.is_file() else ""
-        use_xvec = os.environ.get("HALOLIVE_QWEN3_XVEC", "1").strip() != "0"
+        use_xvec = os.environ.get("HALOLIVE_QWEN3_XVEC", "0").strip() == "1"
+        if not ref_txt:
+            use_xvec = True
         key = (str(model_dir), str(ref_wav), ref_txt, use_xvec)
 
         if _PROC is not None and _PROC.poll() is None:

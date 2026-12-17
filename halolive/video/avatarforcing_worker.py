@@ -25,7 +25,7 @@ from halolive.engine.interface import (
     MediaChunk,
     pack_sal1,
 )
-from halolive.video.avatarforcing import DEFAULT_BLOCK_FRAMES
+from halolive.video.avatarforcing import DEFAULT_BLOCK_FRAMES, shaped_pink_noise
 
 log = logging.getLogger("halolive.avatarforcing")
 
@@ -151,7 +151,9 @@ class AvatarForcingWorker:
         need16 = n_blocks * BLOCK_PCM16_SAMPLES
         arr16 = np.asarray(pcm_16k, dtype=np.float32).reshape(-1)
         if arr16.size < need16:
-            arr16 = np.pad(arr16, (0, need16 - arr16.size))
+            # Pad with -50 dBFS pink noise instead of digital zeros (zeros are OOD for wav2vec2).
+            tail16 = shaped_pink_noise(need16 - arr16.size, sample_rate=16000, level_dbfs=-50.0)
+            arr16 = np.concatenate([arr16, tail16]).astype(np.float32, copy=False)
         else:
             arr16 = arr16[:need16]
 
@@ -660,6 +662,20 @@ class AvatarForcingWorker:
             import torch
 
             feats = torch.cat([feats, tail], dim=1)
+        feats = feats[:, :need_frames, :]
+        shift = int(getattr(runner, "audio_shift_frames", 0) or 0)
+        if shift > 0 and feats.shape[1] > 1:
+            import torch
+
+            k = min(shift, feats.shape[1])
+            pad = feats[:, :1, :].repeat(1, k, 1)
+            feats = torch.cat([pad, feats[:, :-k, :]], dim=1)
+        elif shift < 0 and feats.shape[1] > 1:
+            import torch
+
+            k = min(-shift, feats.shape[1])
+            pad = feats[:, -1:, :].repeat(1, k, 1)
+            feats = torch.cat([feats[:, k:, :], pad], dim=1)
 
         for b in range(n_blocks):
             with self._lock:

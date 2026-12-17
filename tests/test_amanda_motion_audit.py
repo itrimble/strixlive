@@ -331,3 +331,42 @@ def test_inset_joins_preempts_idle_motion_only_when_explicit(monkeypatch) -> Non
     # Speech priority still overrides preempt_motion=True.
     w._speech_out.append((w._generation, c0))
     assert w.enqueue_motion_clip(seq, "smile", pose_matched=True, preempt_motion=True) == 0
+
+
+def test_enqueue_speech_uses_pink_noise_tail_and_active_norm(monkeypatch) -> None:
+    import types
+
+    w = _DummyWorker(home_val=40, prev_val=40)
+    w._active_clip = None
+    w._last_note = ""
+    # 1 block = 35280 bytes @ 44.1k, 6400 samples @ 16k; supply 1000 samples so tail is padded with pink noise
+    pcm44 = b"\x01\x00" * 17640
+    pcm16 = np.full(1000, 0.2, dtype=np.float32)
+    frames = w.enqueue_speech(pcm44, pcm16)
+    assert frames == 10
+    _gen, _p44, padded16 = w._speech_in[-1]
+    assert padded16.size == 6400
+    tail = padded16[1000:]
+    # Tail must be non-zero shaped pink noise (around -50 dBFS), not digital zeros
+    rms_tail = float(np.sqrt(np.mean(np.square(tail))))
+    assert 0.001 < rms_tail < 0.01
+
+    # Verify AvatarForcingRunner.encode_audio_16k normalizes on active non-silent audio rather than dilated silence
+    import torch
+
+    captured: list[torch.Tensor] = []
+    runner = AvatarForcingRunner.__new__(AvatarForcingRunner)
+    runner.device = "cpu"
+    runner.fps = 25
+    runner.sample_rate = 16000
+    runner.model = types.SimpleNamespace(
+        audio_encoder=types.SimpleNamespace(
+            inference=lambda t, seq_len=1: (captured.append(t), torch.zeros((1, seq_len, 512)))[1]
+        )
+    )
+    speech = np.sin(np.linspace(0, 40 * np.pi, 3200, dtype=np.float32)) * 0.4
+    long_padded = np.concatenate([speech, np.zeros(12800, dtype=np.float32)])
+    runner.encode_audio_16k(long_padded)
+    active_std = float(torch.std(captured[0][0, :3200]).item())
+    # Standard deviation of active speech stays near ~1.0 rather than blowing up to >> 2.0
+    assert 0.7 < active_std < 1.35

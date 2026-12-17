@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import os
 import threading
 from pathlib import Path
 from typing import Any
@@ -10,6 +11,7 @@ from typing import Any
 import numpy as np
 
 from halolive.engine.interface import BackendNotReady
+from halolive.engine.qwen3_voice import trim_speech_silence
 from halolive.engine.tts import (
     clean_for_tts,
     default_chatterbox_dir,
@@ -97,4 +99,6 @@ def synthesize_pcm(text: str, *, mood: str = "warm") -> tuple[bytes, np.ndarray]
             repetition_penalty=1.2,
         )
     wav_np = wav_t.squeeze(0).detach().cpu().numpy().astype(np.float32)
+    if os.environ.get("HALOLIVE_TTS_TRIM_SILENCE", "1").strip() != "0":
+        wav_np = trim_speech_silence(wav_np, sr=24000)
     return resample_24k_to_44k_16k(wav_np)

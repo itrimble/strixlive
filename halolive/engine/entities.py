@@ -46,6 +46,7 @@ def resolve_entity(slug: str) -> dict[str, str | None] | None:
             "voice_ref": vref,
             "persona": None,
             "kokoro_voice": None,
+            "tts": None,
         }
     folder = entities_dir() / clean
     if not folder.is_dir():
@@ -62,12 +63,20 @@ def resolve_entity(slug: str) -> dict[str, str | None] | None:
             kvoice = kvoice_path.read_text(encoding="utf-8").strip() or None
         except OSError:
             kvoice = None
+    tts_path = folder / "tts.txt"
+    tts_pref: str | None = None
+    if tts_path.is_file():
+        try:
+            tts_pref = tts_path.read_text(encoding="utf-8").strip().lower() or None
+        except OSError:
+            tts_pref = None
     return {
         "entity": clean,
         "portrait": portrait,
         "voice_ref": str(vref_path) if vref_path.is_file() else None,
         "persona": str(persona_path) if persona_path.is_file() else None,
         "kokoro_voice": kvoice,
+        "tts": tts_pref,
     }
 
 

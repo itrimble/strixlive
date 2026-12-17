@@ -226,25 +226,25 @@ def extract_gesture_cue(text: str) -> str | None:
 def split_first_clause(
     text: str,
     *,
-    min_clause_chars: int = 28,
-    min_total_chars: int = 95,
+    min_clause_chars: int = 18,
+    min_total_chars: int = 48,
 ) -> list[str]:
-    """Split a long single utterance at its first natural clause break for lower first-audio latency."""
+    """Split a multi-sentence or multi-clause utterance after clause 1 for lower first-audio latency."""
     clean = " ".join(str(text or "").split()).strip()
     if len(clean) < min_total_chars:
         return [clean] if clean else []
     best_end = -1
-    for sep in (", ", "; ", ": ", " — ", " - "):
+    for sep in (". ", "! ", "? ", ", ", "; ", ": ", " — ", " - "):
         pos = clean.find(sep, min_clause_chars)
-        if pos != -1 and (len(clean) - (pos + len(sep))) >= 24:
-            cand = pos + (1 if sep[0] in (",", ";", ":") else 0)
+        if pos != -1 and (len(clean) - (pos + len(sep))) >= 14:
+            cand = pos + (1 if sep[0] in (".", "!", "?", ",", ";", ":") else 0)
             if best_end == -1 or cand < best_end:
                 best_end = cand
     if best_end == -1:
         return [clean]
     head = clean[:best_end].strip()
     tail = clean[best_end:].lstrip(" ,;:-—").strip()
-    if len(head) < min_clause_chars or len(tail) < 20:
+    if len(head) < min_clause_chars or len(tail) < 12:
         return [clean]
     return [head, tail]
 

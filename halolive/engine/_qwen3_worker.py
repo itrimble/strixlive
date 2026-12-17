@@ -70,12 +70,18 @@ def main(argv: list[str] | None = None) -> int:
             continue
 
         try:
+            gen_kwargs: dict[str, object] = {
+                "text": text,
+                "language": "English",
+                "voice_clone_prompt": prompt,
+                "max_new_tokens": min(1024, max(96, len(text) * 6)),
+            }
             with torch.inference_mode():
-                wavs, sr = model.generate_voice_clone(
-                    text=text,
-                    language="English",
-                    voice_clone_prompt=prompt,
-                )
+                try:
+                    wavs, sr = model.generate_voice_clone(**gen_kwargs)
+                except TypeError:
+                    gen_kwargs.pop("max_new_tokens", None)
+                    wavs, sr = model.generate_voice_clone(**gen_kwargs)
             arr = np.asarray(wavs[0], dtype=np.float32).reshape(-1)
             b64 = base64.b64encode(arr.tobytes()).decode("ascii")
             _emit({"ok": True, "sr": int(sr), "n": int(arr.size), "f32_b64": b64})

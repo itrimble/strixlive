@@ -182,6 +182,8 @@ class AvatarForcingRunner:
         device: str = "cuda:0",
         nfe: int = 10,
         a_cfg_scale: float = 2.0,
+        sharpen: float = 0.0,
+        audio_shift_frames: int = 0,
         flow_dtype: str = "fp32",
         decoder_dtype: str = "fp16",
         fast_decoder: bool = True,
@@ -197,6 +199,8 @@ class AvatarForcingRunner:
         self.device = device
         self.nfe = int(nfe)
         self.a_cfg_scale = float(a_cfg_scale)
+        self.sharpen = max(0.0, float(sharpen))
+        self.audio_shift_frames = int(audio_shift_frames)
         self.flow_dtype_name = flow_dtype
         self.decoder_dtype_name = decoder_dtype
         self.fast_decoder = bool(fast_decoder)
@@ -380,9 +384,11 @@ class AvatarForcingRunner:
         if arr.size == 0:
             return torch.zeros((1, 0, self.dim_w), device=self.device, dtype=torch.float32)
         n_frames = max(1, math.ceil(arr.size * self.fps / self.sample_rate))
-        # Match Wav2Vec2FeatureExtractor zero-mean unit-variance normalization
-        mean = float(arr.mean())
-        std = float(np.sqrt(np.mean((arr - mean) ** 2) + 1e-7))
+        # Normalize on active speech rather than trailing padding so short turns preserve contrast.
+        active = arr[np.abs(arr) > 1e-4]
+        stat = active if active.size >= 1600 else arr
+        mean = float(stat.mean())
+        std = float(np.sqrt(np.mean((stat - mean) ** 2) + 1e-7))
         normed = ((arr - mean) / std).astype(np.float32)
         with torch.inference_mode():
             t = torch.from_numpy(normed).unsqueeze(0).to(device=self.device, dtype=torch.float32)
@@ -600,6 +606,12 @@ class AvatarForcingRunner:
             t2 = time.perf_counter()
 
             pix = self._decode_latents(x_t[:, -self.block_frames :, :])
+            if getattr(self, "sharpen", 0.0) > 0.0:
+                import torch.nn.functional as F
+
+                p4 = pix.squeeze(0).float()
+                blurred = F.avg_pool2d(F.pad(p4, (1, 1, 1, 1), mode="replicate"), kernel_size=3, stride=1, padding=0)
+                pix = (p4 + float(self.sharpen) * (p4 - blurred)).clamp(-1.0, 1.0)
             rgb_u8 = pixels_to_rgb24(pix)
             if sync_timing:
                 torch.cuda.synchronize(self.device)

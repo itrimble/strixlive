@@ -746,6 +746,30 @@ def test_mood_persistence_context_and_kokoro_voice_override(tmp_path, monkeypatc
         assert spoken_parts == ["Alpha", "omega."]
         assert len(pcm44) == (4410 + 88200 + 4410) * 2
         assert abs((len(pcm16) / 16000.0) - 2.2) < 0.02
+
+        from halolive.engine.tts import split_first_clause, active_tts_backend, set_active_tts_backend
+
+        parts_comma = split_first_clause("Checking the studio lighting, everything looks smoother now.")
+        assert len(parts_comma) == 2 and parts_comma[0] == "Checking the studio lighting,"
+        parts_dot = split_first_clause("First short check is ready. Now let us test the full sentence streaming path.")
+        assert len(parts_dot) == 2 and parts_dot[0] == "First short check is ready."
+
+        (ent_dir / "amanda" / "tts.txt").write_text("chatterbox\n", encoding="utf-8")
+        info_tts = resolve_entity("amanda")
+        assert info_tts is not None and info_tts["tts"] == "chatterbox"
+        monkeypatch.setenv("HALOLIVE_TTS", "kokoro")
+        backend._tts_manual_override = False
+        res_ent = backend.switch_entity("amanda")
+        assert res_ent is not None and res_ent["tts"] == "chatterbox"
+        assert active_tts_backend() == "chatterbox"
+        # Switching back to default without manual override restores env default
+        backend.switch_entity("default")
+        assert active_tts_backend() == "kokoro"
+        # Explicit set_tts pins manual override across switch_entity
+        backend.set_tts("kokoro")
+        backend.switch_entity("amanda")
+        assert active_tts_backend() == "kokoro"
     finally:
+        set_active_tts_backend("auto")
         set_kokoro_voice_override(None)
         set_active_mood("warm")

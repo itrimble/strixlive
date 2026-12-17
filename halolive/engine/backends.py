@@ -434,6 +434,7 @@ class RocmBackend:
         }
         self._video_backend = video_choice()
         self._entity = "default"
+        self._tts_manual_override = False
         from halolive.mind.memory import set_active_entity
 
         set_active_entity(self._entity)
@@ -570,7 +571,11 @@ class RocmBackend:
 
     def switch_entity(self, entity: str) -> dict[str, Any] | None:
         from halolive.engine.entities import resolve_entity, sync_entity_portraits_for_gateway
-        from halolive.engine.tts import set_kokoro_voice_override, set_voice_ref_override
+        from halolive.engine.tts import (
+            set_active_tts_backend,
+            set_kokoro_voice_override,
+            set_voice_ref_override,
+        )
         from halolive.mind.memory import set_active_entity, set_active_persona_path
 
         info = resolve_entity(entity)
@@ -586,6 +591,12 @@ class RocmBackend:
             self._idle_clip_cache.clear()
         set_voice_ref_override(info.get("voice_ref"))
         set_kokoro_voice_override(info.get("kokoro_voice"))
+        if not self._tts_manual_override:
+            ent_tts = info.get("tts")
+            try:
+                set_active_tts_backend(ent_tts if ent_tts else "auto")
+            except BackendNotReady:
+                pass
         set_active_persona_path(info.get("persona"))
         if self._af_worker is not None and info.get("portrait"):
             self._af_worker.reload_reference(str(info["portrait"]))
@@ -595,13 +606,15 @@ class RocmBackend:
             "portrait": info.get("portrait"),
             "voice_ref": info.get("voice_ref"),
             "kokoro_voice": info.get("kokoro_voice"),
+            "tts": info.get("tts"),
             "persona": info.get("persona"),
             "amd_verified": False,
         }
 
     def set_tts(self, tts_name: str | None) -> dict[str, Any]:
-        from halolive.engine.tts import set_active_tts_backend
+        from halolive.engine.tts import normalize_tts_name, set_active_tts_backend
 
+        self._tts_manual_override = bool(tts_name and normalize_tts_name(tts_name) != "auto")
         info = set_active_tts_backend(tts_name)
         return {
             "ok": True,
@@ -629,7 +642,10 @@ class RocmBackend:
         from halolive.video.avatarforcing import AvatarForcingRunner
         from halolive.video.avatarforcing_worker import AvatarForcingWorker
 
-        nfe = int(os.environ.get("HALOLIVE_AF_NFE", "6"))
+        nfe = int(os.environ.get("HALOLIVE_AF_NFE", "12"))
+        a_cfg_scale = float(os.environ.get("HALOLIVE_AF_A_CFG", "3.5"))
+        sharpen = float(os.environ.get("HALOLIVE_AF_SHARPEN", "0.12"))
+        audio_shift_frames = int(os.environ.get("HALOLIVE_AF_AUDIO_SHIFT", "0"))
         flow_dtype = os.environ.get("HALOLIVE_AF_FLOW_DTYPE", "fp32").strip().lower() or "fp32"
         decoder_dtype = os.environ.get("HALOLIVE_AF_DEC_DTYPE", "fp16").strip().lower() or "fp16"
 
@@ -646,6 +662,9 @@ class RocmBackend:
         def _make_runner() -> AvatarForcingRunner:
             runner = AvatarForcingRunner(
                 nfe=nfe,
+                a_cfg_scale=a_cfg_scale,
+                sharpen=sharpen,
+                audio_shift_frames=audio_shift_frames,
                 flow_dtype=flow_dtype,
                 decoder_dtype=decoder_dtype,
                 fast_decoder=fast_decoder,
@@ -801,10 +820,11 @@ class RocmBackend:
                 chunk_ms = None
         hostname = socket.gethostname()
         nfe = os.environ.get("HALOLIVE_AF_NFE", "12").strip() or "12"
+        a_cfg = os.environ.get("HALOLIVE_AF_A_CFG", "3.5").strip() or "3.5"
         if self._video_backend == "avatarforcing" and self._loaded["avatarforcing"]:
-            face_label = f"AvatarForcing (NFE={nfe}, {FPS} fps)"
+            face_label = f"AvatarForcing (NFE={nfe}, cfg={a_cfg}, {FPS} fps)"
         elif self._video_backend == "avatarforcing":
-            face_label = f"AvatarForcing (NFE={nfe}, initializing)"
+            face_label = f"AvatarForcing (NFE={nfe}, cfg={a_cfg}, initializing)"
         elif self._video_backend == "flashhead_lite" and self._loaded["flashhead_lite"]:
             face_label = f"SoulX-FlashHead-Lite (2-step, {FPS} fps)"
         elif self._video_backend == "flashhead_lite":
