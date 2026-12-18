@@ -514,7 +514,10 @@ _PIP_ENHANCE_CSS = """
 .strix-mem-actions { display: flex; gap: 6px; flex: none; }
 .strix-mv2-box { margin-top: 18px; padding-top: 14px; border-top: 1px solid rgba(255,255,255,.1); }
 .strix-mv2-compare { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
-.strix-mv2-card { border-radius: 10px; padding: 8px; background: rgba(0,0,0,.32); border: 1px solid rgba(255,255,255,.08); text-align: center; }
+.strix-mv2-card { min-width: 0; overflow-wrap: anywhere; border-radius: 10px; padding: 8px; background: rgba(0,0,0,.32); border: 1px solid rgba(255,255,255,.08); text-align: center; }
+.strix-mv2-box input[type="range"] { margin: 0; min-width: 0; }
+.strix-av-row.strix-take { grid-template-columns: auto minmax(0,1fr) auto; gap: 6px; }
+.strix-mv2-box button:disabled { opacity: .48; cursor: default; }
 .strix-mv2-card video { width: 100%; border-radius: 8px; background: #000; aspect-ratio: 1; object-fit: cover; }
 .strix-mv2-card small { display: block; margin-top: 4px; font: 11px var(--mono, ui-monospace, monospace); color: #94a3b8; }
 """
@@ -1347,7 +1350,7 @@ _PIP_ENHANCE_JS = """<script>
     } catch {}
   }
 
-  async function ensureMotionV2Ui() {
+  async function ensureMotionV2Ui(focusClip = "") {
     if (!isMotionTabOpen()) return;
     const pane = document.getElementById("pane");
     if (!pane || document.getElementById("strix-mv2-wrap")) return;
@@ -1362,7 +1365,7 @@ _PIP_ENHANCE_JS = """<script>
       const st = await fetch(`/v1/motion/v2/status?entity=${ent}`).then((r) => r.json());
       const perfs = st.performances || [];
       const clips = st.clips || [];
-      const clipChoices = ["wink", "nod", "head-shake", "smile", "idle-warm", "idle-breath", "idle-curious", "idle-think", "idle-smug", "idle-amped"];
+      const clipChoices = ["wink", "nod", "head-shake", "smile", "laugh", "idle-warm", "idle-breath", "idle-curious", "idle-think", "idle-smug", "idle-amped"];
       wrap.innerHTML = `
         <p class="cap">Motion Forge v2 (${st.liveportrait_ready ? "LivePortrait Ready" : "LivePortrait Offline"})</p>
         <div class="strix-av-grid">
@@ -1370,45 +1373,111 @@ _PIP_ENHANCE_JS = """<script>
             <option value="liveportrait" ${st.liveportrait_ready ? "selected" : ""}>LivePortrait (Performance)</option>
             <option value="ltx">LTX-Video (Prompt I2V)</option>
           </select></div>
-          <div class="strix-av-row"><label>Clip</label><select id="mv2-clip" class="strix-av-select">
+          <div class="strix-av-row"><label for="mv2-clip">Clip</label><select id="mv2-clip" class="strix-av-select">
             ${clipChoices.map((c) => `<option value="${c}">${c}</option>`).join("")}
           </select></div>
-          <div class="strix-av-row"><label>Driving</label><select id="mv2-perf" class="strix-av-select">
+          <div class="strix-av-row"><label for="mv2-perf">Driving</label><select id="mv2-perf" class="strix-av-select">
             ${perfs.length ? perfs.map((p) => `<option value="${escHtml(p.id)}">${escHtml(p.category)} · ${escHtml(p.title || p.id)}</option>`).join("") : '<option value="">Default bundled performance</option>'}
           </select></div>
-          <div class="strix-av-row"><label>Intensity</label><input id="mv2-mult" type="range" min="0.4" max="1.6" step="0.1" value="1.0" style="width:100%" /></div>
+          <div class="strix-av-row"><label for="mv2-mult">Intensity</label><input id="mv2-mult" type="range" min="0.4" max="1.6" step="0.1" value="1.0" style="width:100%" /></div>
         </div>
         <div class="strix-mem-bar">
           <button type="button" class="pip-btn on" id="mv2-render">Render Clip</button>
           <button type="button" class="pip-btn" id="mv2-rollback">Rollback LTX</button>
           <span class="strix-mem-badge" id="mv2-status">${clips.length} clips · ${perfs.length} performances</span>
         </div>
+        <div class="strix-av-row strix-take"><label for="mv2-variant">Compare</label>
+          <select id="mv2-variant" class="strix-av-select"></select>
+          <button type="button" class="pip-btn" id="mv2-use" disabled>Use take</button>
+        </div>
         <div class="strix-mv2-compare" id="mv2-compare"></div>
       `;
 
+      const clip = wrap.querySelector("#mv2-clip");
+      const compare = wrap.querySelector("#mv2-variant");
+      const use = wrap.querySelector("#mv2-use");
+      const badge = wrap.querySelector("#mv2-status");
+      if (clipChoices.includes(focusClip)) clip.value = focusClip;
+
       function updateCompare() {
-        const cid = wrap.querySelector("#mv2-clip")?.value || "wink";
-        const cInfo = clips.find((c) => c.id === cid) || {};
+        const cid = clip.value;
+        const info = clips.find((c) => c.id === cid) || {};
         const comp = wrap.querySelector("#mv2-compare");
-        if (!comp) return;
+        const variant = compare.value;
+        use.disabled = true;
+        badge.textContent = clips.length + " clips · " + perfs.length + " performances";
         const ts = Date.now();
-        const entQ = encodeURIComponent(st.entity || "default");
-        const cidQ = encodeURIComponent(cid);
-        const variants = cInfo.variants || [];
-        comp.innerHTML = `
-          <div class="strix-mv2-card">
-            <video autoplay loop muted playsinline src="/v1/motion/v2/preview?entity=${entQ}&clip=${cidQ}&kind=active&t=${ts}"></video>
-            <small>Active (${escHtml(cInfo.renderer || "ltx")}${cInfo.variant ? ` · ${escHtml(cInfo.variant)}` : ""})</small>
-          </div>
-          <div class="strix-mv2-card">
-            ${cInfo.has_rollback
-              ? `<video autoplay loop muted playsinline src="/v1/motion/v2/preview?entity=${entQ}&clip=${cidQ}&kind=rollback&t=${ts}"></video><small>Previous LTX</small>`
-              : `<div style="height:120px;display:grid;place-items:center;color:#64748b;font-size:12px">No rollback backup</div><small>Variants: ${variants.length}</small>`}
-          </div>
-        `;
+        const video = (id, kind, label) => {
+          const params = new URLSearchParams({ entity: st.entity, clip: id, kind, t: ts });
+          return `<div class="strix-mv2-card">
+            <video muted playsinline preload="auto" src="/v1/motion/v2/preview?${params}"></video>
+            <small>${escHtml(label)}</small></div>`;
+        };
+        const current = info.id
+          ? video(cid, "active", "Active · " + (info.variant || info.renderer || "ltx"))
+          : '<small>No active clip</small>';
+        // Each saved take is already addressable by its clip__variant basename.
+        const other = variant ? video(cid + "__" + variant, "active", variant)
+          : info.has_rollback ? video(cid, "rollback", "Previous LTX") : "";
+        comp.innerHTML = current + other;
+        const pair = Array.from(comp.querySelectorAll("video"));
+        function replay() {
+          if (!comp.contains(pair[0])) return;
+          for (const v of pair) {
+            v.currentTime = 0;
+            v.play().catch(() => {});
+          }
+        }
+        // Restart together even if the resting frames occur at different times.
+        for (const v of pair) {
+          v.addEventListener("loadeddata", () => {
+            if (!comp.contains(v) || !pair.every((p) => p.readyState >= 2)) return;
+            use.disabled = !variant || variant === info.variant;
+            replay();
+          }, { once: true });
+          v.addEventListener("ended", () => { if (pair.every((p) => p.ended)) replay(); });
+          v.addEventListener("error", () => {
+            if (!comp.contains(v)) return;
+            use.disabled = true;
+            badge.textContent = "Preview unavailable";
+          });
+        }
       }
-      updateCompare();
-      wrap.querySelector("#mv2-clip")?.addEventListener("change", updateCompare);
+      function loadTakes() {
+        const info = clips.find((c) => c.id === clip.value) || {};
+        // Default the driver to the selected gesture. A saved preview never rerenders it.
+        const performance = perfs.find((p) => p.clip_id === clip.value);
+        if (performance) wrap.querySelector("#mv2-perf").value = performance.id;
+        const items = (info.variants || []).filter((v) => v.variant !== info.variant);
+        compare.replaceChildren(new Option(info.has_rollback ? "Previous LTX" : "Choose a saved take", ""));
+        for (const item of items) compare.add(new Option(item.variant, item.variant));
+        compare.disabled = !items.length;
+        wrap.querySelector("#mv2-rollback").disabled = !info.has_rollback;
+        updateCompare();
+      }
+      clip.addEventListener("change", loadTakes);
+      compare.addEventListener("change", updateCompare);
+      use.addEventListener("click", async () => {
+        const cid = clip.value;
+        const variant = compare.value;
+        if (!variant || use.disabled) return;
+        const controls = Array.from(wrap.querySelectorAll("button,select,input")).filter((c) => !c.disabled);
+        controls.forEach((c) => { c.disabled = true; });
+        badge.textContent = "Switching…";
+        const res = await fetch("/v1/motion/v2/select_variant", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ entity: st.entity, clip_id: cid, variant }),
+        }).then((r) => r.json()).catch((e) => ({ ok: false, error: String(e) }));
+        if (!res.ok) {
+          badge.textContent = res.error || "Could not switch take";
+          controls.forEach((c) => { c.disabled = false; });
+        } else if (wrap.isConnected) {
+          wrap.remove();
+          ensureMotionV2Ui(cid);
+        }
+      });
+      loadTakes();
       wrap.querySelector("#mv2-render")?.addEventListener("click", async () => {
         const badge = wrap.querySelector("#mv2-status");
         if (badge) badge.textContent = "Rendering…";
@@ -1426,7 +1495,7 @@ _PIP_ENHANCE_JS = """<script>
         if (badge) badge.textContent = res.ok ? `Rendered ${res.frames}f (${res.elapsed_s}s)` : `Error: ${res.error || "failed"}`;
         if (res.ok) {
           wrap.remove();
-          ensureMotionV2Ui();
+          ensureMotionV2Ui(clip.value);
         }
       });
       wrap.querySelector("#mv2-rollback")?.addEventListener("click", async () => {
@@ -1438,7 +1507,7 @@ _PIP_ENHANCE_JS = """<script>
         }).then((r) => r.json()).catch(() => ({ ok: false }));
         const badge = wrap.querySelector("#mv2-status");
         if (badge) badge.textContent = res.ok ? `Rolled back ${cid}` : `No LTX rollback for ${cid}`;
-        if (res.ok) updateCompare();
+        if (res.ok && wrap.isConnected) { wrap.remove(); ensureMotionV2Ui(cid); }
       });
     } catch {}
   }

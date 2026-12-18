@@ -58,6 +58,12 @@ _WRITE_KEYWORDS = frozenset(
         "kill",
         "restart",
         "shutdown",
+        "submit",
+        "start",
+        "resume",
+        "cancel",
+        "trigger",
+        "run",
     }
 )
 

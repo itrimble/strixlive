@@ -301,6 +301,55 @@ def _synth_single_segment(resolved: str, cleaned: str, *, mood: str) -> tuple[by
     return ko_synth(cleaned)
 
 
+def _trim_edge_silence_pair(
+    pcm44: bytes,
+    pcm16: np.ndarray,
+    *,
+    trim_leading: bool,
+    trim_trailing: bool,
+    keep_ms: float = 35.0,
+    threshold_db: float = -40.0,
+) -> tuple[bytes, np.ndarray]:
+    """Trim leading/trailing silence on a 44.1 kHz / 16 kHz pair for tight [pause Ns] splicing."""
+    wav = np.asarray(pcm16, dtype=np.float32).reshape(-1)
+    n16 = int(wav.size)
+    n44 = len(pcm44) // 2
+    if n16 < int(0.12 * 16000) or n44 <= 0 or (not trim_leading and not trim_trailing):
+        return pcm44, wav
+    peak = float(np.max(np.abs(wav)))
+    if peak < 1e-4:
+        return pcm44, wav
+
+    win = max(1, int(0.010 * 16000))
+    hop = max(1, int(0.0025 * 16000))
+    if n16 <= win:
+        return pcm44, wav
+
+    sq = np.square(wav, dtype=np.float32)
+    csum = np.concatenate(([0.0], np.cumsum(sq, dtype=np.float64)))
+    idx = np.arange(0, n16 - win + 1, hop)
+    rms = np.sqrt(np.maximum(0.0, (csum[idx + win] - csum[idx]) / float(win)))
+    thr = max(0.008, peak * (10.0 ** (threshold_db / 20.0)))
+    active = np.where(rms >= thr)[0]
+    if active.size == 0:
+        return pcm44, wav
+
+    keep16 = max(0, int(round(keep_ms * 16000.0 / 1000.0)))
+    first_samp = int(idx[int(active[0])])
+    last_samp = int(idx[int(active[-1])] + win)
+
+    start16 = max(0, first_samp - keep16) if trim_leading else 0
+    end16 = min(n16, last_samp + keep16) if trim_trailing else n16
+    if end16 - start16 < int(0.06 * 16000):
+        return pcm44, wav
+    if start16 == 0 and end16 == n16:
+        return pcm44, wav
+
+    start44 = max(0, min(n44, int(round((start16 / float(n16)) * n44))))
+    end44 = max(start44, min(n44, int(round((end16 / float(n16)) * n44))))
+    return pcm44[start44 * 2 : end44 * 2], wav[start16:end16].copy()
+
+
 def synthesize_pcm(
     text: str,
     *,
@@ -319,10 +368,18 @@ def synthesize_pcm(
     else:
         pcm44_parts: list[bytes] = []
         pcm16_parts: list[np.ndarray] = []
+        after_pause = False
         for seg_text, pause_s in segments:
             cleaned = clean_for_tts(seg_text, backend=resolved)
             if cleaned:
                 s44, s16 = _synth_single_segment(resolved, cleaned, mood=mood)
+                if s44 or getattr(s16, "size", 0) > 0:
+                    s44, s16 = _trim_edge_silence_pair(
+                        s44,
+                        s16,
+                        trim_leading=after_pause,
+                        trim_trailing=(pause_s > 0.0),
+                    )
                 if s44:
                     pcm44_parts.append(s44)
                 if getattr(s16, "size", 0) > 0:
@@ -334,6 +391,7 @@ def synthesize_pcm(
                     pcm44_parts.append(b"\x00" * (n44 * 2))
                 if n16 > 0:
                     pcm16_parts.append(np.zeros(n16, dtype=np.float32))
+            after_pause = pause_s > 0.0
         if not pcm44_parts:
             return b"", np.zeros(0, dtype=np.float32)
         pcm44 = b"".join(pcm44_parts)

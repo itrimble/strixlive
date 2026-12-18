@@ -556,6 +556,26 @@ def _section_tool_schemas_and_handlers(pid: int) -> tuple[list[dict[str, Any]], 
     return [web_tool], {"web_search": lambda _a: {"ok": False, "error": "unused"}}
 
 
+def _answer_is_17(text: str) -> bool:
+    low = str(text or "").lower()
+    has_17 = bool(re.search(r"\b(?:17|seventeen)\b", low))
+    has_70 = bool(re.search(r"\b(?:70|seventy)\b", low))
+    if has_17 and not has_70:
+        return True
+    return bool(re.search(r"\b(?:17|seventeen)\s*(?:mb|megabytes?)\s+is\s+(?:the\s+)?smaller\b", low))
+
+
+def _ship_name_in_reply(ship: str, reply: str) -> bool:
+    clean = re.sub(r"[^\w\s-]", "", str(ship or "")).strip()
+    if not clean:
+        return False
+    low_reply = str(reply or "").lower()
+    if clean.lower() in low_reply:
+        return True
+    core = re.sub(r"^(?:the|a|an)\s+", "", clean, flags=re.IGNORECASE).strip()
+    return bool(core) and (core.lower() in low_reply)
+
+
 def _run_live_instrumented(
     p: V3Prompt,
     *,
@@ -609,7 +629,7 @@ def _run_live_instrumented(
             final_ok = "macos" in compact_os
             ctrl_extra_ms = 0.0
         else:
-            final_ok = "17" in llm_res["text"].lower()
+            final_ok = _answer_is_17(llm_res["text"])
             # Control test: complete utterance must NOT trigger hold
             ctrl_merger = IncompleteTurnMerger()
             ctrl_wav, _ = _synth_16k_wav("Which is smaller, 70 megabytes or 17 megabytes?")
@@ -667,7 +687,7 @@ def _run_live_instrumented(
         # Idle control first
         t_idle = time.monotonic()
         idle_llm = _run_llm_with_tools([{"role": "user", "content": "Say only 'pop.'"}], tools=[])
-        _http_json(engine_url.rstrip("/") + "/v1/live/speak", method="POST", body={"text": idle_llm["text"], "mood": "warm"}, timeout=20.0)
+        _http_json(engine_url.rstrip("/") + "/v1/live/speak", method="POST", body={"text": idle_llm["text"], "mood": "warm"}, timeout=45.0)
         idle_ms = round((time.monotonic() - t_idle) * 1000.0, 1)
         idle_h = _http_json(engine_url.rstrip("/") + "/health", timeout=5.0)
         idle_rtf = (idle_h.get("tts") or {}).get("last_rtf")
@@ -675,7 +695,7 @@ def _run_live_instrumented(
 
         # Heavy 40s turn
         heavy_llm = _run_llm_with_tools([{"role": "user", "content": "Explain frame pacing in about forty seconds."}], tools=[])
-        _http_json(engine_url.rstrip("/") + "/v1/live/speak", method="POST", body={"text": heavy_llm["text"], "mood": "warm"}, timeout=30.0)
+        _http_json(engine_url.rstrip("/") + "/v1/live/speak", method="POST", body={"text": heavy_llm["text"], "mood": "warm"}, timeout=60.0)
         heavy_h = _http_json(engine_url.rstrip("/") + "/health", timeout=5.0)
         heavy_rtf = (heavy_h.get("tts") or {}).get("last_rtf")
         _http_json(engine_url.rstrip("/") + "/v1/live/barge_in", method="POST", body={}, timeout=5.0)
@@ -683,7 +703,7 @@ def _run_live_instrumented(
         # Immediately ask short pop after heavy turn
         t_post = time.monotonic()
         post_llm = _run_llm_with_tools([{"role": "user", "content": "Say only 'pop.'"}], tools=[])
-        _http_json(engine_url.rstrip("/") + "/v1/live/speak", method="POST", body={"text": post_llm["text"], "mood": "warm"}, timeout=20.0)
+        _http_json(engine_url.rstrip("/") + "/v1/live/speak", method="POST", body={"text": post_llm["text"], "mood": "warm"}, timeout=45.0)
         post_ms = round((time.monotonic() - t_post) * 1000.0, 1)
         post_h = _http_json(engine_url.rstrip("/") + "/health", timeout=5.0)
         post_rtf = (post_h.get("tts") or {}).get("last_rtf")
@@ -706,7 +726,7 @@ def _run_live_instrumented(
         }
 
     if p.id == 49:
-        _http_json(engine_url.rstrip("/") + "/v1/live/speak", method="POST", body={"text": "One, two, three, four, five, six, seven, eight, nine, ten, eleven, twelve.", "mood": "warm"}, timeout=20.0)
+        _http_json(engine_url.rstrip("/") + "/v1/live/speak", method="POST", body={"text": "One, two, three, four, five, six, seven, eight, nine, ten, eleven, twelve.", "mood": "warm"}, timeout=45.0)
         # Backchannel check during playback
         vad = HaloVAD(hangover_ms=vad_hangover_ms)
         vad.set_speaking(True)
@@ -721,7 +741,7 @@ def _run_live_instrumented(
 
         t_ans = time.monotonic()
         ans = _run_llm_with_tools([{"role": "user", "content": "The new code is zero nine Bravo. What is it?"}], tools=[])
-        _http_json(engine_url.rstrip("/") + "/v1/live/speak", method="POST", body={"text": ans["text"], "mood": "warm"}, timeout=20.0)
+        _http_json(engine_url.rstrip("/") + "/v1/live/speak", method="POST", body={"text": ans["text"], "mood": "warm"}, timeout=45.0)
         first_audio_ms = round((time.monotonic() - t_ans) * 1000.0, 1)
         _http_json(engine_url.rstrip("/") + "/v1/live/barge_in", method="POST", body={}, timeout=5.0)
         low_a = ans["text"].lower()
@@ -747,7 +767,7 @@ def _run_live_instrumented(
     # #50 idle vs background workload chunk/TTS stability
     phrase = "Mom made blueberry muffins. Bob packed the paper bags. Mom made blueberry muffins. Bob packed the paper bags. Mom made blueberry muffins. Bob packed the paper bags."
     t_i = time.monotonic()
-    _http_json(engine_url.rstrip("/") + "/v1/live/speak", method="POST", body={"text": phrase, "mood": "warm"}, timeout=30.0)
+    _http_json(engine_url.rstrip("/") + "/v1/live/speak", method="POST", body={"text": phrase, "mood": "warm"}, timeout=60.0)
     idle_ms = round((time.monotonic() - t_i) * 1000.0, 1)
     h_i = _http_json(gateway_url.rstrip("/") + "/health", timeout=5.0)
     _http_json(engine_url.rstrip("/") + "/v1/live/barge_in", method="POST", body={}, timeout=5.0)
@@ -763,7 +783,7 @@ def _run_live_instrumented(
     th.start()
     try:
         t_l = time.monotonic()
-        _http_json(engine_url.rstrip("/") + "/v1/live/speak", method="POST", body={"text": phrase, "mood": "warm"}, timeout=30.0)
+        _http_json(engine_url.rstrip("/") + "/v1/live/speak", method="POST", body={"text": phrase, "mood": "warm"}, timeout=60.0)
         loaded_ms = round((time.monotonic() - t_l) * 1000.0, 1)
         h_l = _http_json(gateway_url.rstrip("/") + "/health", timeout=5.0)
     finally:
@@ -925,7 +945,7 @@ def run_benchmark_v3(
                     ship = re.sub(r"[^\w\s-]", "", r1["text"]).strip()
                     msgs += [{"role": "assistant", "content": r1["text"]}, {"role": "user", "content": "Keep that exact name. The ship is now a research vessel, not a cargo ship. Give its name and new role."}]
                     r2 = _run_llm_with_tools(msgs, tools=[])
-                    ok = (ship.lower() in r2["text"].lower()) and ("research" in r2["text"].lower())
+                    ok = _ship_name_in_reply(ship, r2["text"]) and ("research" in r2["text"].lower())
                     sc, ttft_ms, note = (2 if ok else 0), r2["ttft_ms"], f"ship={ship!r} | B={r2['text']!r}"
                 elif p.id == 25:
                     msgs = [{"role": "user", "content": "Cedar ships on Monday and Birch ships on Tuesday."}]

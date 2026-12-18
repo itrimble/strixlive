@@ -8,6 +8,7 @@ import threading
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from halolive.engine.backends import RocmBackend, normalize_mood
 from halolive.engine.interface import FRAME_BYTES, FRAME_H, FRAME_W
@@ -289,7 +290,8 @@ def test_inset_joins_retries_once_when_idle_tick_advances(monkeypatch) -> None:
     assert calls["n"] == 1
 
 
-def test_inset_joins_preempts_idle_motion_only_when_explicit(monkeypatch) -> None:
+@pytest.mark.parametrize("clip_id", ["smile", "laugh"])
+def test_inset_joins_preempts_idle_motion_only_when_explicit(monkeypatch, clip_id: str) -> None:
     from halolive.engine.interface import MediaChunk, pack_sal1
     from halolive.video import clip_joins
 
@@ -320,17 +322,17 @@ def test_inset_joins_preempts_idle_motion_only_when_explicit(monkeypatch) -> Non
     seq = [frame_a] * 30
 
     # Background auto-idle must skip when _motion_out already holds a clip.
-    assert w.enqueue_motion_clip(seq, "smile", pose_matched=True, preempt_motion=False) == 0
+    assert w.enqueue_motion_clip(seq, clip_id, pose_matched=True, preempt_motion=False) == 0
     assert len(w._motion_out) == 1
 
     # Explicit user gesture/mood preempts the queued idle clip.
-    assert w.enqueue_motion_clip(seq, "smile", pose_matched=True, preempt_motion=True) == 30
+    assert w.enqueue_motion_clip(seq, clip_id, pose_matched=True, preempt_motion=True) == 30
     assert len(w._motion_out) == 3
-    assert w._active_clip == "smile"
+    assert w._active_clip == clip_id
 
     # Speech priority still overrides preempt_motion=True.
     w._speech_out.append((w._generation, c0))
-    assert w.enqueue_motion_clip(seq, "smile", pose_matched=True, preempt_motion=True) == 0
+    assert w.enqueue_motion_clip(seq, clip_id, pose_matched=True, preempt_motion=True) == 0
 
 
 def test_enqueue_speech_uses_pink_noise_tail_and_active_norm(monkeypatch) -> None:
@@ -370,3 +372,17 @@ def test_enqueue_speech_uses_pink_noise_tail_and_active_norm(monkeypatch) -> Non
     active_std = float(torch.std(captured[0][0, :3200]).item())
     # Standard deviation of active speech stays near ~1.0 rather than blowing up to >> 2.0
     assert 0.7 < active_std < 1.35
+
+
+def test_imported_short_laughs_keep_the_existing_queue_path(monkeypatch) -> None:
+    from halolive.video import clip_joins
+
+    def unexpected_join(*args, **kwargs):
+        raise AssertionError("Unmatched or unaligned laughs cannot use inset joins")
+
+    monkeypatch.setattr(clip_joins, "inset_joins", unexpected_join)
+    frame = bytes([40]) * FRAME_BYTES
+    for count, matched, expected in [(49, False, 60), (10, True, 10), (39, True, 30)]:
+        worker = _DummyWorker(home_val=40, prev_val=40)
+        worker._inset_joins = True
+        assert worker.enqueue_motion_clip([frame] * count, "laugh", pose_matched=matched) == expected

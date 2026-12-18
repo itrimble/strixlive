@@ -773,3 +773,60 @@ def test_mood_persistence_context_and_kokoro_voice_override(tmp_path, monkeypatc
         set_active_tts_backend("auto")
         set_kokoro_voice_override(None)
         set_active_mood("warm")
+
+
+def test_pause_splice_trims_trailing_and_leading_tts_silence(monkeypatch):
+    import numpy as np
+    from halolive.engine import kokoro_voice
+    from halolive.engine.tts import synthesize_pcm
+
+    def _padded_ko(txt: str):
+        # 250 ms leading silence + 200 ms tone + 300 ms trailing silence (0.75 s total)
+        lead16 = np.zeros(int(0.25 * 16000), dtype=np.float32)
+        tone16 = np.ones(int(0.20 * 16000), dtype=np.float32) * 0.25
+        tail16 = np.zeros(int(0.30 * 16000), dtype=np.float32)
+        arr16 = np.concatenate([lead16, tone16, tail16])
+        arr44 = np.zeros(int(0.75 * 44100), dtype="<i2")
+        s0 = int(0.25 * 44100)
+        s1 = int(0.45 * 44100)
+        arr44[s0:s1] = 2000
+        return arr44.tobytes(), arr16
+
+    monkeypatch.setattr(kokoro_voice, "synthesize_pcm", _padded_ko)
+
+    # Single segment without [pause] stays untouched
+    pcm44_single, pcm16_single = synthesize_pcm("Alpha.", backend="kokoro")
+    assert abs((len(pcm16_single) / 16000.0) - 0.75) < 0.01
+    assert abs((len(pcm44_single) / 2.0 / 44100.0) - 0.75) < 0.01
+
+    # Pause splice trims trailing silence before gap and leading silence after gap (~2.07 s gap)
+    pcm44, pcm16 = synthesize_pcm("Alpha [pause 2s] omega.", backend="kokoro")
+    active = np.where(np.abs(pcm16) > 0.05)[0]
+    gap_s = (int(active[np.argmax(np.diff(active)) + 1]) - int(active[np.argmax(np.diff(active))])) / 16000.0
+    assert 1.95 <= gap_s <= 2.20
+    assert len(pcm44) > 0
+
+
+def test_detect_closure_frames_silence_and_preplosive():
+    import numpy as np
+    from halolive.video.avatarforcing import detect_closure_frames
+
+    spf = 640
+    # 5 vowel frames (0..4), 1 pre-plosive closure frame (5) before burst (6..7), 2 silent pause frames (8..9)
+    frames = []
+    for idx in range(10):
+        if idx in (8, 9):
+            frames.append(np.zeros(spf, dtype=np.float32))
+        elif idx == 5:
+            frames.append(np.ones(spf, dtype=np.float32) * 0.008)
+        else:
+            frames.append(np.ones(spf, dtype=np.float32) * 0.5)
+    pcm = np.concatenate(frames)
+    w = detect_closure_frames(pcm, fps=25, sample_rate=16000)
+    assert w.shape == (10,)
+    assert np.all(w[:5] == 0.0)
+    assert abs(float(w[5]) - 0.75) < 1e-6
+    assert w[6] == 0.0 and w[7] == 0.0
+    assert w[8] == 1.0 and w[9] == 1.0
+
+

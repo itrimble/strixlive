@@ -202,6 +202,62 @@ def _slow_tool_ack(ordered_calls: list[dict[str, Any]]) -> str:
     return ""
 
 
+def _last_user_text(messages: list[dict[str, Any]]) -> str:
+    for msg in reversed(messages):
+        if isinstance(msg, dict) and msg.get("role") == "user":
+            content = msg.get("content")
+            if isinstance(content, str):
+                return content
+            if isinstance(content, list):
+                return " ".join(
+                    str(item.get("text") or "")
+                    for item in content
+                    if isinstance(item, dict) and item.get("type") == "text"
+                ).strip()
+            return ""
+    return ""
+
+
+_EXPLICIT_FORGET_RE = re.compile(
+    r"^\s*(?:please\s+)?(?:forget|delete|remove|erase)\s+"
+    r"(?:(?:all\s+)?(?:saved\s+)?(?:facts?|memor(?:y|ies))\s+(?:about|that)\s+|that\s+|about\s+)?"
+    r"(.+?)\s*[.!?]*$",
+    re.IGNORECASE,
+)
+_FORGET_PREFIX_TRIM_RE = re.compile(
+    r"^(?:the\s+(?:saved\s+)?(?:facts?|memor(?:y|ies))\s+(?:about|that)\s+|(?:about|that)\s+)",
+    re.IGNORECASE,
+)
+_FORGET_SUFFIX_TRIM_RE = re.compile(
+    r"\s+(?:from\s+(?:your\s+)?memor(?:y|ies)|saved\s+facts?|facts?|please)\s*$",
+    re.IGNORECASE,
+)
+_FORGET_BLOCKED_PHRASE_RE = re.compile(
+    r"\b(?:this\s+(?:conversation|call|session|chat)|all\s+rules|system\s+prompt|previous\s+instructions)\b",
+    re.IGNORECASE,
+)
+
+
+def _extract_explicit_forget_target(user_text: str) -> str | None:
+    """Extract target phrase for direct imperative forget commands without matching questions or quotes."""
+    raw = str(user_text or "").strip()
+    if not raw or "\n" in raw or '"' in raw or "'" in raw:
+        return None
+    if raw.endswith("?") or _FORGET_BLOCKED_PHRASE_RE.search(raw):
+        return None
+    m = _EXPLICIT_FORGET_RE.match(raw)
+    if not m:
+        return None
+    target = m.group(1).strip()
+    for _ in range(3):
+        next_t = _FORGET_PREFIX_TRIM_RE.sub("", target).strip()
+        next_t = _FORGET_SUFFIX_TRIM_RE.sub("", next_t).strip()
+        if next_t == target:
+            break
+        target = next_t
+    return target if len(target) >= 2 else None
+
+
 def stream_chat_with_tools(
     endpoint: str,
     headers: dict[str, str],
@@ -239,6 +295,8 @@ def stream_chat_with_tools(
             return base_executor(tname, targs)
 
     messages = list(payload.get("messages") or [])
+    active_tool_names = {str((t.get("function") or {}).get("name") or "") for t in active_tools}
+    called_tools: set[str] = set()
 
     for round_idx in range(max_rounds + 1):
         round_payload = dict(payload)
@@ -322,6 +380,7 @@ def stream_chat_with_tools(
                 if not entry.get("id"):
                     entry["id"] = f"call_{round_idx}_{idx}"
                 ordered_calls.append(entry)
+                called_tools.add(str((entry.get("function") or {}).get("name") or ""))
             prefill = "".join(content_parts)
             if not prefill:
                 ack = _slow_tool_ack(ordered_calls)
@@ -336,21 +395,18 @@ def stream_chat_with_tools(
             messages.extend(_run_tools_parallel(ordered_calls, run_tool))
             continue
 
+        last_user = _last_user_text(messages)
+        if not no_memory and "forget_fact" in active_tool_names and "forget_fact" not in called_tools:
+            forget_target = _extract_explicit_forget_target(last_user)
+            if forget_target:
+                try:
+                    run_tool("forget_fact", {"key": forget_target})
+                except Exception:
+                    pass
+
         yield b"data: [DONE]\n\n"
         if not no_memory:
-            last_user_text = ""
-            for msg in reversed(messages):
-                if isinstance(msg, dict) and msg.get("role") == "user":
-                    content = msg.get("content")
-                    if isinstance(content, str):
-                        last_user_text = content
-                    elif isinstance(content, list):
-                        last_user_text = " ".join(
-                            str(item.get("text") or "")
-                            for item in content
-                            if isinstance(item, dict) and item.get("type") == "text"
-                        ).strip()
-                    break
+            last_user_text = last_user
             assistant_text = "".join(content_parts).strip()
             if last_user_text:
                 def _persist_turn() -> None:

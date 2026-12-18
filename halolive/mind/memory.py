@@ -40,8 +40,9 @@ _OBJECT_QUALIFIERS = frozenset({
     "roaster", "filter", "scale", "kettle", "mill", "bag", "bean", "beans", "pod", "pods",
 })
 _TOPIC_STOPWORDS = frozenset({
-    "the", "a", "an", "my", "fact", "that", "about", "user", "what", "with",
-    "little", "some", "preferred", "preference", "prefer", "favorite", "fav",
+    "the", "a", "an", "my", "fact", "facts", "memory", "memories", "saved",
+    "stored", "that", "about", "user", "what", "with", "little", "some",
+    "preferred", "preference", "prefer", "favorite", "fav", "mention", "earlier",
 })
 
 

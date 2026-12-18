@@ -145,3 +145,26 @@ def test_rebrand_fixes_soft_mood_and_injects_memory_and_motion_v2() -> None:
     assert 'k !== "soft"' not in out
     assert 'data-tab="memory"' in out
     assert "strix-mv2-wrap" in out
+
+
+def test_saved_take_preview_leaves_active_and_rollback_alone(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("HALOLIVE_MOTION_CLIPS_DIR", str(tmp_path / "clips"))
+    monkeypatch.setenv("SPARKLIVE_ASSETS_DIR", str(tmp_path / "assets"))
+    forge = MotionForgeEngine()
+    folder = tmp_path / "clips" / "test"
+    folder.mkdir(parents=True)
+    for cid in ("smile", "laugh"):
+        active = folder / f"{cid}.mp4"
+        active.write_bytes(b"a" * 1200)
+        take = folder / f"{cid}__alternate.mp4"
+        take.write_bytes(b"b" * 1200)
+        assert forge.preview_path("test", f"{cid}__alternate") == take
+        assert forge.preview_path("test", f"{cid}__missing") is None
+        assert forge.preview_path("test", cid) == active
+        assert active.read_bytes() == b"a" * 1200
+        assert forge.preview_path("test", cid, kind="rollback") is None
+    html = rebrand_index_html("<html><head><style></style></head><body></body></html>")
+    assert '"smile", "laugh"' in html
+    assert 'id="mv2-variant"' in html
+    assert 'id="mv2-use" disabled' in html
+    assert '/v1/motion/v2/select_variant' in html

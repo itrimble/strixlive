@@ -265,3 +265,15 @@ def test_http_mcp_client_json_and_sse():
         srv.shutdown()
         t.join(timeout=3)
         srv.server_close()
+
+
+def test_destructive_keyword_blocks_submit_start_resume_run():
+    from halolive.mind.mcp import is_destructive_tool_name, is_tool_allowed
+
+    for blocked in ("submit_build", "start_fleet_run", "resume_fleet_run", "trigger_deploy", "cancel_job"):
+        assert is_destructive_tool_name(blocked) is True
+        assert is_tool_allowed(blocked) is False
+    for safe in ("get_inventory", "get_host", "get_build_status", "bm_search", "bm_read", "bm_context"):
+        assert is_destructive_tool_name(safe) is False
+        assert is_tool_allowed(safe) is True
+

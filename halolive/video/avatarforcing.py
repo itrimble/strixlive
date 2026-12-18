@@ -171,6 +171,47 @@ class BlockStats:
     reanchored: bool = False
 
 
+def detect_closure_frames(
+    pcm_16k: np.ndarray,
+    *,
+    fps: int = 25,
+    sample_rate: int = 16000,
+) -> np.ndarray:
+    """Detect silent pauses (1.0) and pre-plosive stop closures (0.75) per 40 ms video frame."""
+    arr = np.asarray(pcm_16k, dtype=np.float32).reshape(-1)
+    if arr.size == 0 or fps <= 0 or sample_rate <= 0:
+        return np.zeros(0, dtype=np.float32)
+
+    spf = max(1, int(round(sample_rate / float(fps))))
+    n_frames = max(1, math.ceil(arr.size / float(spf)))
+    padded_len = n_frames * spf
+    if arr.size < padded_len:
+        padded = np.zeros(padded_len, dtype=np.float32)
+        padded[: arr.size] = arr
+    else:
+        padded = arr[:padded_len]
+
+    frames = padded.reshape(n_frames, spf)
+    rms = np.sqrt(np.mean(np.square(frames, dtype=np.float32), axis=1) + 1e-12)
+    active = rms[rms > 1e-4]
+    if active.size == 0:
+        return np.zeros(n_frames, dtype=np.float32)
+    ref_rms = float(np.percentile(active, 95))
+    if ref_rms < 1e-4:
+        return np.zeros(n_frames, dtype=np.float32)
+
+    rel_db = 20.0 * np.log10(np.maximum(rms, 1e-8) / ref_rms)
+    weights = np.zeros(n_frames, dtype=np.float32)
+    weights[rel_db < -38.0] = 1.0
+
+    for t in range(max(0, n_frames - 1)):
+        next_peak = float(rel_db[t + 1]) if t + 2 >= n_frames else float(max(rel_db[t + 1], rel_db[t + 2]))
+        if rel_db[t] < -22.0 and (next_peak - float(rel_db[t])) >= 10.0:
+            if weights[t] < 0.75:
+                weights[t] = 0.75
+    return weights
+
+
 class AvatarForcingRunner:
     """Stateful streaming runner for AvatarForcing on PyTorch (ROCm or CUDA)."""
 
@@ -183,6 +224,7 @@ class AvatarForcingRunner:
         nfe: int = 10,
         a_cfg_scale: float = 2.0,
         sharpen: float = 0.0,
+        closure_boost: float = 0.65,
         audio_shift_frames: int = 0,
         flow_dtype: str = "fp32",
         decoder_dtype: str = "fp16",
@@ -200,6 +242,7 @@ class AvatarForcingRunner:
         self.nfe = int(nfe)
         self.a_cfg_scale = float(a_cfg_scale)
         self.sharpen = max(0.0, float(sharpen))
+        self.closure_boost = max(0.0, min(1.0, float(closure_boost)))
         self.audio_shift_frames = int(audio_shift_frames)
         self.flow_dtype_name = flow_dtype
         self.decoder_dtype_name = decoder_dtype
@@ -393,7 +436,22 @@ class AvatarForcingRunner:
         with torch.inference_mode():
             t = torch.from_numpy(normed).unsqueeze(0).to(device=self.device, dtype=torch.float32)
             feats = self.model.audio_encoder.inference(t, seq_len=n_frames)
-        return feats.float()
+        feats = feats.float()
+        cboost = float(getattr(self, "closure_boost", 0.0))
+        if cboost > 0.0 and getattr(self, "silence_feats", None) is not None and feats.shape[1] > 0:
+            w = detect_closure_frames(arr, fps=self.fps, sample_rate=self.sample_rate)
+            t_len = int(feats.shape[1])
+            if w.size < t_len:
+                w_fit = np.zeros(t_len, dtype=np.float32)
+                w_fit[: w.size] = w
+            else:
+                w_fit = w[:t_len]
+            alpha_np = np.clip(w_fit * cboost, 0.0, 1.0).astype(np.float32)
+            if np.any(alpha_np > 0.0):
+                sil, _ = self.silence_slice(0, t_len)
+                alpha = torch.from_numpy(alpha_np).to(device=feats.device, dtype=feats.dtype).view(1, t_len, 1)
+                feats = feats * (1.0 - alpha) + sil.to(device=feats.device, dtype=feats.dtype) * alpha
+        return feats
 
     def silence_slice(self, phase: int, length: int) -> tuple[Any, int]:
         """Return ``[1, length, 512]`` pink-noise features wrapping around cached 5 s loop."""

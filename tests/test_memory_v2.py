@@ -196,3 +196,16 @@ def test_calibrated_embeddings_and_http_routes(tmp_path: Path, monkeypatch) -> N
     finally:
         httpd.shutdown()
         httpd.server_close()
+
+
+def test_forget_fact_topic_phrase_with_stopwords(tmp_path, monkeypatch):
+    from halolive.mind.memory import forget_fact, recall_memory, remember_fact
+
+    db = tmp_path / "mem_forget.sqlite"
+    monkeypatch.setenv("HALOLIVE_MEMORY_DB", str(db))
+    remember_fact("favorite_post_ride_snack", "beef jerky", path=db)
+    assert "beef jerky" in str(recall_memory("snack", path=db))
+    res = forget_fact("beef jerky snack fact", path=db)
+    assert res["ok"] is True and res["removed"] >= 1
+    assert "beef jerky" not in str(recall_memory(path=db).get("facts") or {})
+

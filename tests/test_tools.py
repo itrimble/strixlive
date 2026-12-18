@@ -698,4 +698,83 @@ def test_speaker_synced_caption_injection_and_hooks():
         loop.close()
 
 
+def test_explicit_forget_fallback_in_stream_chat_with_tools(tmp_path, monkeypatch):
+    import json
+    import urllib.request
+    from halolive.mind import agent
+    from halolive.mind.memory import load_memory, remember_fact
+
+    db = tmp_path / "agent_forget.sqlite"
+    monkeypatch.setenv("HALOLIVE_MEMORY_DB", str(db))
+    monkeypatch.setenv("HALOLIVE_AUTO_MEMORY", "0")
+    remember_fact("favorite_post_ride_snack", "beef jerky", scope="shared", path=db)
+
+    assert agent._extract_explicit_forget_target("Forget that beef jerky snack fact.") == "beef jerky snack"
+    assert agent._extract_explicit_forget_target("Please delete the saved fact about my dog.") == "my dog"
+    assert agent._extract_explicit_forget_target("Did you forget my snack?") is None
+    assert agent._extract_explicit_forget_target("Don't remember this conversation.") is None
+    assert agent._extract_explicit_forget_target("Summarize: 'Forget that snack.'") is None
+
+    class _FakeResp:
+        def __init__(self, lines):
+            self._lines = [ln.encode("utf-8") for ln in lines]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def __iter__(self):
+            return iter(self._lines)
+
+    def _fake_urlopen(req, timeout=120.0):
+        return _FakeResp(
+            [
+                f"data: {json.dumps({'choices': [{'index': 0, 'delta': {'content': 'Done.'}}]})}\n",
+                "data: [DONE]\n",
+            ]
+        )
+
+    monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen)
+
+    # no_memory=True must NOT delete the real DB entry
+    list(
+        agent.stream_chat_with_tools(
+            "http://127.0.0.1:9999/v1/chat/completions",
+            {},
+            {"messages": [{"role": "user", "content": "Forget that beef jerky snack fact."}]},
+            no_memory=True,
+        )
+    )
+    assert "beef jerky" in str(load_memory(path=db))
+
+    # Normal turn deletes immediately even if the LLM skipped emitting a tool_call
+    list(
+        agent.stream_chat_with_tools(
+            "http://127.0.0.1:9999/v1/chat/completions",
+            {},
+            {"messages": [{"role": "user", "content": "Forget that beef jerky snack fact."}]},
+            no_memory=False,
+        )
+    )
+    assert "beef jerky" not in str(load_memory(path=db))
+
+
+def test_bench50_v3_answer_17_and_ship_name_helpers():
+    from halolive.eval.benchmark_50_v3 import _answer_is_17, _ship_name_in_reply
+
+    assert _answer_is_17("Seventeen megabytes.") is True
+    assert _answer_is_17("17 MB") is True
+    assert _answer_is_17("70 MB") is False
+    assert _answer_is_17("70 megabytes is larger than 17 megabytes.") is False
+    assert _answer_is_17("Seventeen megabytes is smaller than 70 MB.") is True
+
+    assert _ship_name_in_reply("The USS Cerritos", "USS Cerritos, deep-space research vessel.") is True
+    assert _ship_name_in_reply("Marble Runner", "Marble Runner is now a research vessel.") is True
+    assert _ship_name_in_reply("Marble Runner", "Star Hopper is a research vessel.") is False
+
+
+
+
 

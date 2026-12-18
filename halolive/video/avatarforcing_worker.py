@@ -292,7 +292,12 @@ class AvatarForcingWorker:
         inset_mode = (
             getattr(self, "_inset_joins", False)
             and pose_matched
-            and clip_id in {"smile", "idle-curious", "idle-think", "idle-warm"}
+            and (
+                clip_id in {"smile", "idle-curious", "idle-think", "idle-warm"}
+                # A recorded chuckle can have the same neutral bookends as a smile.
+                # Keep the existing path for short or unaligned imported laughs.
+                or (clip_id == "laugh" and len(seq) >= 2 * BLOCK_FRAMES and len(seq) % BLOCK_FRAMES == 0)
+            )
         )
         if inset_mode:
             from halolive.video import clip_joins

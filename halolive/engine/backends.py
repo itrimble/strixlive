@@ -645,6 +645,7 @@ class RocmBackend:
         nfe = int(os.environ.get("HALOLIVE_AF_NFE", "12"))
         a_cfg_scale = float(os.environ.get("HALOLIVE_AF_A_CFG", "3.5"))
         sharpen = float(os.environ.get("HALOLIVE_AF_SHARPEN", "0.12"))
+        closure_boost = float(os.environ.get("HALOLIVE_AF_CLOSURE_BOOST", "0.65"))
         audio_shift_frames = int(os.environ.get("HALOLIVE_AF_AUDIO_SHIFT", "0"))
         flow_dtype = os.environ.get("HALOLIVE_AF_FLOW_DTYPE", "fp32").strip().lower() or "fp32"
         decoder_dtype = os.environ.get("HALOLIVE_AF_DEC_DTYPE", "fp16").strip().lower() or "fp16"
@@ -664,6 +665,7 @@ class RocmBackend:
                 nfe=nfe,
                 a_cfg_scale=a_cfg_scale,
                 sharpen=sharpen,
+                closure_boost=closure_boost,
                 audio_shift_frames=audio_shift_frames,
                 flow_dtype=flow_dtype,
                 decoder_dtype=decoder_dtype,

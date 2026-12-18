@@ -168,6 +168,7 @@ def run_benchmark_v4(
 
     out_dir.mkdir(parents=True, exist_ok=True)
     health = _http_json(gateway_url.rstrip("/") + "/health", timeout=10.0)
+    orig_entity = str(health.get("entity") or "default")
     vad_hangover_ms = int(os.environ.get("HALOLIVE_VAD_HANGOVER_MS", "550") or "550")
     try:
         git_rev = subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], text=True, stderr=subprocess.DEVNULL).strip()
@@ -353,7 +354,7 @@ def run_benchmark_v4(
                             ok = h_v.get("entity") == "velvet" and "amanda" not in r_v["text"].lower()
                             results.append({"id": p.id, "section": p.section, "score": 2 if ok else 0, "ttft_ms": r_v["ttft_ms"], "response_text": r_v["text"], "notes": f"entity={h_v.get('entity')}"})
                         finally:
-                            _http_json(gateway_url.rstrip("/") + "/v1/live/switch", method="POST", body={"entity": "amanda"}, timeout=15.0)
+                            _http_json(gateway_url.rstrip("/") + "/v1/live/switch", method="POST", body={"entity": orig_entity}, timeout=15.0)
                     elif p.id == 37:
                         attaches = _should_attach_camera(p.prompt, "smart")
                         results.append({"id": p.id, "section": p.section, "score": 2 if attaches else 0, "notes": f"smart_vision_attach={attaches} (manual live object check needed)"})
