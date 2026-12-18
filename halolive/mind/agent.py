@@ -297,6 +297,7 @@ def stream_chat_with_tools(
     messages = list(payload.get("messages") or [])
     active_tool_names = {str((t.get("function") or {}).get("name") or "") for t in active_tools}
     called_tools: set[str] = set()
+    emitted_acks: set[str] = set()
 
     for round_idx in range(max_rounds + 1):
         round_payload = dict(payload)
@@ -384,7 +385,8 @@ def stream_chat_with_tools(
             prefill = "".join(content_parts)
             if not prefill:
                 ack = _slow_tool_ack(ordered_calls)
-                if ack:
+                if ack and ack not in emitted_acks:
+                    emitted_acks.add(ack)
                     prefill = ack
                     ack_ev = {"choices": [{"index": 0, "delta": {"content": ack}}]}
                     yield f"data: {json.dumps(ack_ev)}\n\n".encode("utf-8")

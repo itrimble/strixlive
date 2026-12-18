@@ -1672,12 +1672,18 @@ def load_context_block(
 
     if selected_eps:
         ep_lines = []
+        has_open_loop = False
         for ep in selected_eps:
             line = f"- [{ep['started_at'][:10]} · {ep['age']}] {ep['summary']}"
             if ep.get("open_loops"):
+                has_open_loop = True
                 line += f" Open loop: {ep['open_loops']}"
             ep_lines.append(line)
         parts.append("Past conversations:\n" + "\n".join(ep_lines))
+        if has_open_loop and not is_session_private():
+            parts.append(
+                "Continuity note: On a casual greeting or check-in, you may naturally ask one brief follow-up about an open loop above; skip it if the user asks a specific unrelated question."
+            )
 
     return "\n\n".join(parts)
 

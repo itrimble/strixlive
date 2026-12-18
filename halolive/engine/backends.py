@@ -872,6 +872,9 @@ class RocmBackend:
             motion_label = "Not loaded"
 
         t_sum = tools_stack_summary()
+        from halolive.video.portrait_gen import default_image_gen_dir, portrait_gen_available
+
+        image_gen_ready = portrait_gen_available()
         stack_info = {
             "host": f"{hostname} (Ryzen AI Max+ 395 · gfx1151)" if hip else f"{hostname} (cpu)",
             "face": face_label,
@@ -885,6 +888,8 @@ class RocmBackend:
             "tools": t_sum["summary"],
             "mcp": t_sum["mcp_summary"],
         }
+        if image_gen_ready:
+            stack_info["portrait_gen"] = f"{default_image_gen_dir().name} (on-demand subprocess)"
         return {
             "ok": True,
             "state": "ready" if video_active else "idle",
@@ -933,7 +938,7 @@ class RocmBackend:
                 "mock_media": False,
                 "motion_forge": mf_ready,
                 "ltx_video": mf_ready,
-                "image_gen": False,
+                "image_gen": image_gen_ready,
                 "llm": bool(os.environ.get("HALOLIVE_MIND_URL", "").strip()),
                 "scorer": False,
                 "voice_encode": False,

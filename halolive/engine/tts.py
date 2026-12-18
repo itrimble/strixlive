@@ -150,7 +150,13 @@ def default_qwen3_dir() -> Path:
     raw = os.environ.get("HALOLIVE_QWEN3_TTS_MODEL", "").strip()
     if raw:
         return Path(os.path.expanduser(raw))
-    return Path(__file__).resolve().parents[2] / "weights" / "qwen3-tts" / "Qwen3-TTS-12Hz-0.6B-Base"
+    repo_06b = Path(__file__).resolve().parents[2] / "weights" / "qwen3-tts" / "Qwen3-TTS-12Hz-0.6B-Base"
+    if repo_06b.is_dir():
+        return repo_06b
+    local_17b = Path.home() / "models" / "media" / "Qwen-Qwen3-TTS-12Hz-1.7B-Base"
+    if (local_17b / "config.json").is_file():
+        return local_17b
+    return repo_06b
 
 
 def _chatterbox_available() -> bool:

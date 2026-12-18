@@ -209,3 +209,26 @@ def test_forget_fact_topic_phrase_with_stopwords(tmp_path, monkeypatch):
     assert res["ok"] is True and res["removed"] >= 1
     assert "beef jerky" not in str(recall_memory(path=db).get("facts") or {})
 
+
+def test_load_context_block_includes_open_loop_continuity(tmp_path, monkeypatch):
+    from halolive.mind.memory import load_context_block, save_episode, set_session_private
+
+    db = tmp_path / "mem_loop.sqlite"
+    monkeypatch.setenv("HALOLIVE_MEMORY_DB", str(db))
+    set_session_private(False)
+    save_episode(
+        session_id="ep-1",
+        entity="amanda",
+        summary="Compared smile takes offline.",
+        open_loops="Test the aligned Warm Smile in a live call.",
+        topics="smile,amanda",
+        path=db,
+    )
+    prompt = load_context_block(query="Hey how is it going", entity="amanda", memory_path=db)
+    assert "Continuity note:" in prompt
+    assert "open loop" in prompt.lower()
+
+    prompt_no_mem = load_context_block(query="Hey", entity="amanda", include_memory=False, memory_path=db)
+    assert "Continuity note:" not in prompt_no_mem
+
+

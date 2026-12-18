@@ -300,6 +300,84 @@ class EngineHandler(BaseHTTPRequestHandler):
                 info = set_active_tts_backend(str(choice or "auto"))
                 self._json(200, {"ok": True, "tts_backend": info["backend"], "tts": info, "amd_verified": False})
                 return
+            if path == "/v1/live/voice_ref":
+                import re
+                from pathlib import Path
+                from halolive.engine.entities import entities_dir
+                from halolive.engine.tts import set_voice_ref_override
+
+                body = _json_body(raw)
+                raw_slug = str(body.get("entity") or getattr(self.backend, "_entity", "default") or "default").strip().lower()
+                slug = re.sub(r"[^a-z0-9_-]+", "", raw_slug) or "default"
+                wav_b64 = str(body.get("wav_b64") or "").strip()
+                if not wav_b64:
+                    raise EngineError("wav_b64 is required")
+                try:
+                    wav_bytes = base64.b64decode(wav_b64, validate=True)
+                except Exception as exc:
+                    raise EngineError(f"invalid wav_b64: {exc}") from exc
+                if len(wav_bytes) < 44 or len(wav_bytes) > 25 * 1024 * 1024 or wav_bytes[:4] != b"RIFF" or wav_bytes[8:12] != b"WAVE":
+                    raise EngineError("wav_b64 must decode to a valid RIFF/WAVE file (<= 25 MB)")
+
+                if slug == "default":
+                    target_dir = Path.home() / ".config" / "halolive"
+                else:
+                    target_dir = entities_dir() / slug
+                target_dir.mkdir(parents=True, exist_ok=True)
+                wav_path = target_dir / "voice_ref.wav"
+                wav_path.write_bytes(wav_bytes)
+
+                ref_text = str(body.get("ref_text") or "").strip()
+                if not ref_text and hasattr(self.backend, "transcribe"):
+                    try:
+                        tr = self.backend.transcribe(wav_bytes)
+                        if isinstance(tr, dict):
+                            ref_text = str(tr.get("text") or "").strip()
+                    except Exception:
+                        ref_text = ""
+                if ref_text:
+                    (target_dir / "voice_ref.txt").write_text(ref_text + "\n", encoding="utf-8")
+
+                if slug == str(getattr(self.backend, "_entity", "default") or "default").lower():
+                    set_voice_ref_override(str(wav_path))
+
+                self._json(
+                    200,
+                    {
+                        "ok": True,
+                        "entity": slug,
+                        "voice_ref": str(wav_path),
+                        "ref_text": ref_text,
+                        "bytes": len(wav_bytes),
+                        "amd_verified": False,
+                    },
+                )
+                return
+            if path == "/v1/images/generations":
+                from halolive.video.portrait_gen import generate_portrait_png
+
+                body = _json_body(raw)
+                steps_raw = body.get("steps")
+                steps = int(steps_raw) if steps_raw not in (None, "", 0) else None
+                png_bytes, meta = generate_portrait_png(
+                    str(body.get("prompt") or ""),
+                    size=str(body.get("size") or "768x768"),
+                    steps=steps,
+                    seed=int(body.get("seed") or 0),
+                )
+                self._json(
+                    200,
+                    {
+                        "ok": True,
+                        "data": [{"b64_json": base64.b64encode(png_bytes).decode("ascii")}],
+                        "seed": meta.get("seed"),
+                        "model": meta.get("model"),
+                        "pipeline": meta.get("pipeline"),
+                        "elapsed_s": meta.get("elapsed_s"),
+                        "amd_verified": False,
+                    },
+                )
+                return
             if path == "/v1/live/barge_in":
                 self._json(200, self.backend.barge_in())
                 return

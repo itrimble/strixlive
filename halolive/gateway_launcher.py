@@ -932,6 +932,7 @@ _PIP_ENHANCE_JS = """<script>
           ["Mind", s.mind],
           ["Memory", s.memory],
           ["Motion", s.motion],
+          ["Portrait Gen", s.portrait_gen],
           ["Camera", s.camera],
           ["Mic", s.mic],
           ["Tools", toolsLabel],
@@ -1027,6 +1028,9 @@ _PIP_ENHANCE_JS = """<script>
             <option value="off">Normal (unmirrored)</option>
           </select>
         </div>
+        <div class="strix-av-row"><label for="strix-vref-file">Voice Ref (.wav)</label>
+          <input id="strix-vref-file" type="file" accept=".wav,audio/wav" class="strix-av-select" />
+        </div>
       </div>`;
 
     const note = Array.from(pane.children).find((el) => el.tagName === "P" && el.classList.contains("note"));
@@ -1049,6 +1053,29 @@ _PIP_ENHANCE_JS = """<script>
     }
 
     refBtn.addEventListener("click", () => { refreshStackAndAv(); });
+
+    const vrefInp = wrap.querySelector("#strix-vref-file");
+    if (vrefInp) {
+      vrefInp.addEventListener("change", async () => {
+        const f = vrefInp.files && vrefInp.files[0];
+        if (!f) return;
+        const buf = await f.arrayBuffer();
+        const bytes = new Uint8Array(buf);
+        let bin = "";
+        for (let i = 0; i < bytes.length; i += 0x8000) {
+          bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+        }
+        const h = await fetch("/health").then((r) => r.json()).catch(() => ({}));
+        const ent = (h && h.entity) || "default";
+        await fetch("/v1/live/voice_ref", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ entity: ent, wav_b64: btoa(bin) }),
+        }).catch(() => {});
+        vrefInp.value = "";
+        setTimeout(refreshStackAndAv, 200);
+      });
+    }
 
     camSel.addEventListener("change", async () => {
       const val = camSel.value || "off";
@@ -1871,7 +1898,9 @@ def _install_strixlive_branding(app: Any, sparklive_root: Path, *, engine_url: s
                 headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
             )
         if proxy_base and (
-            request.path.startswith("/v1/memory/") or request.path.startswith("/v1/motion/v2/")
+            request.path.startswith("/v1/memory/")
+            or request.path.startswith("/v1/motion/v2/")
+            or request.path in ("/v1/live/voice_ref", "/v1/images/generations")
         ):
             import aiohttp
 

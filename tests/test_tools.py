@@ -775,6 +775,84 @@ def test_bench50_v3_answer_17_and_ship_name_helpers():
     assert _ship_name_in_reply("Marble Runner", "Star Hopper is a research vessel.") is False
 
 
+def test_multi_round_mcp_tool_emits_slow_ack_once(monkeypatch):
+    import json
+    import urllib.request
+    from halolive.mind import agent
+
+    monkeypatch.setenv("HALOLIVE_AUTO_MEMORY", "0")
+    monkeypatch.setenv("HALOLIVE_TOOL_ACK", "1")
+    req_count = {"n": 0}
+
+    class _FakeResp:
+        def __init__(self, lines):
+            self._lines = [ln.encode("utf-8") for ln in lines]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def __iter__(self):
+            return iter(self._lines)
+
+    def _fake_urlopen(req, timeout=120.0):
+        idx = req_count["n"]
+        req_count["n"] += 1
+        if idx in (0, 1):
+            tc = {
+                "index": 0,
+                "id": f"call_{idx}",
+                "type": "function",
+                "function": {"name": "mcp_shared-brain_bm_search", "arguments": '{"query": "strixlive"}'},
+            }
+            return _FakeResp(
+                [
+                    f"data: {json.dumps({'choices': [{'index': 0, 'delta': {'tool_calls': [tc]}}]})}\n",
+                    "data: [DONE]\n",
+                ]
+            )
+        return _FakeResp(
+            [
+                f"data: {json.dumps({'choices': [{'index': 0, 'delta': {'content': 'Found it.'}}]})}\n",
+                "data: [DONE]\n",
+            ]
+        )
+
+    monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen)
+    schema = {
+        "type": "function",
+        "function": {
+            "name": "mcp_shared-brain_bm_search",
+            "description": "Search shared brain.",
+            "parameters": {"type": "object", "properties": {"query": {"type": "string"}}},
+        },
+    }
+    raw_events = list(
+        agent.stream_chat_with_tools(
+            "http://127.0.0.1:9999/v1/chat/completions",
+            {},
+            {"messages": [{"role": "user", "content": "Search shared brain for strixlive."}]},
+            tools=[schema],
+            executor=lambda _n, _a: '{"ok": true}',
+            max_rounds=2,
+            no_memory=True,
+        )
+    )
+    tokens = []
+    for raw in raw_events:
+        s = raw.decode("utf-8", errors="replace").strip()
+        if s.startswith("data:") and s[5:].strip() != "[DONE]":
+            tok = ((json.loads(s[5:]).get("choices") or [{}])[0].get("delta") or {}).get("content")
+            if tok:
+                tokens.append(tok)
+    joined = "".join(tokens)
+    assert joined.count("Let me check that for you.") == 1
+    assert "Found it." in joined
+
+
+
 
 
 

@@ -830,3 +830,88 @@ def test_detect_closure_frames_silence_and_preplosive():
     assert w[8] == 1.0 and w[9] == 1.0
 
 
+def test_portrait_gen_and_voice_ref_endpoints(tmp_path, monkeypatch):
+    import base64
+    import json
+    import struct
+    import threading
+    import urllib.error
+    import urllib.request
+    from halolive.engine.backends import MockBackend
+    from halolive.engine.server import serve
+    from halolive.engine.tts import set_voice_ref_override
+    from halolive.video import portrait_gen
+
+    model_dir = tmp_path / "z-image-turbo"
+    model_dir.mkdir(parents=True)
+    (model_dir / "model_index.json").write_text('{"_class_name":"ZImagePipeline"}', encoding="utf-8")
+    monkeypatch.setenv("HALOLIVE_IMAGE_GEN_MODEL", str(model_dir))
+    monkeypatch.setenv("HALOLIVE_IMAGE_GEN", "1")
+    assert portrait_gen.portrait_gen_available() is True
+
+    monkeypatch.setenv("HALOLIVE_IMAGE_GEN", "0")
+    assert portrait_gen.portrait_gen_available() is False
+    monkeypatch.setenv("HALOLIVE_IMAGE_GEN", "1")
+
+    monkeypatch.setattr(
+        portrait_gen,
+        "generate_portrait_png",
+        lambda prompt, size="768x768", steps=None, seed=0: (b"\x89PNG\r\n\x1a\nFAKEPNG", {"seed": 7, "model": "z-image-turbo", "pipeline": "ZImagePipeline", "elapsed_s": 1.2}),
+    )
+
+    ent_dir = tmp_path / "entities"
+    ent_dir.mkdir()
+    monkeypatch.setenv("HALOLIVE_ENTITIES_DIR", str(ent_dir))
+
+    # Minimal valid RIFF/WAVE header + 100 zero samples
+    pcm = b"\x00\x00" * 100
+    wav_hdr = struct.pack("<4sI4s4sIHHIIHH4sI", b"RIFF", 36 + len(pcm), b"WAVE", b"fmt ", 16, 1, 1, 16000, 32000, 2, 16, b"data", len(pcm))
+    valid_wav = wav_hdr + pcm
+
+    httpd = serve(MockBackend(), "127.0.0.1", 0)
+    port = httpd.server_address[1]
+    t = threading.Thread(target=httpd.serve_forever, daemon=True)
+    t.start()
+    try:
+        base = f"http://127.0.0.1:{port}"
+        req = urllib.request.Request(
+            f"{base}/v1/images/generations",
+            data=json.dumps({"prompt": "studio portrait", "size": "768x768", "steps": 8}).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=5) as r:
+            ig = json.loads(r.read().decode())
+        assert ig["ok"] is True and ig["amd_verified"] is False
+        assert base64.b64decode(ig["data"][0]["b64_json"]) == b"\x89PNG\r\n\x1a\nFAKEPNG"
+
+        req_vr = urllib.request.Request(
+            f"{base}/v1/live/voice_ref",
+            data=json.dumps({"entity": "custom_test", "wav_b64": base64.b64encode(valid_wav).decode(), "ref_text": "Hello studio."}).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req_vr, timeout=5) as r:
+            vr = json.loads(r.read().decode())
+        assert vr["ok"] is True and vr["amd_verified"] is False
+        assert (ent_dir / "custom_test" / "voice_ref.wav").is_file()
+        assert (ent_dir / "custom_test" / "voice_ref.txt").read_text(encoding="utf-8").strip() == "Hello studio."
+
+        req_bad = urllib.request.Request(
+            f"{base}/v1/live/voice_ref",
+            data=json.dumps({"entity": "custom_test", "wav_b64": base64.b64encode(b"NOT_A_WAV" * 10).decode()}).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            urllib.request.urlopen(req_bad, timeout=5)
+            assert False, "expected HTTPError for non-WAV payload"
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 400
+    finally:
+        set_voice_ref_override(None)
+        httpd.shutdown()
+        httpd.server_close()
+
+
+
