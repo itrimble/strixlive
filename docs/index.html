@@ -4,12 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>StrixLive — Local Real-Time AI Talking Avatar for AMD Strix Halo</title>
-<meta name="description" content="Single-box local real-time AI talking avatar on AMD Strix Halo (Ryzen AI Max+ 395, gfx1151, ROCm 10.2) — ~51 FPS AvatarForcing, Kokoro & Qwen3-TTS, Parakeet ASR, 35B MoE tools, LivePortrait Motion Forge v2, and SQLite FTS5 memory.">
+<meta name="description" content="Single-box local real-time AI talking avatar on AMD Strix Halo (Ryzen AI Max+ 395, gfx1151, ROCm 10.2) — ~51 FPS AvatarForcing, Kokoro/Chatterbox/Qwen3-TTS voice cloning, on-demand Z-Image-Turbo portrait gen, 29 tools (19 built-in + 10 read-only MCP), LivePortrait Motion Forge v2, and SQLite Memory v2.">
 <link rel="canonical" href="https://strixlive.remnantsecurity.com/">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://strixlive.remnantsecurity.com/">
 <meta property="og:title" content="StrixLive — Local Real-Time AI Talking Avatar for AMD Strix Halo">
-<meta property="og:description" content="Single-box local real-time AI talking avatar on AMD Strix Halo (Ryzen AI Max+ 395, gfx1151, ROCm 10.2) — ~51 FPS AvatarForcing, Kokoro/Chatterbox/Qwen3-TTS, Parakeet ASR, 35B MoE tools, LivePortrait Motion Forge v2, and SQLite Memory v2.">
+<meta property="og:description" content="Single-box local real-time AI talking avatar on AMD Strix Halo (Ryzen AI Max+ 395, gfx1151, ROCm 10.2) — ~51 FPS AvatarForcing, Kokoro/Chatterbox/Qwen3-TTS voice cloning, on-demand Z-Image-Turbo portrait gen, 29 tools (19 built-in + 10 read-only MCP), LivePortrait Motion Forge v2, and SQLite Memory v2.">
 <meta property="og:image" content="https://strixlive.remnantsecurity.com/assets/avatar-benchmark-card.png">
 <meta name="twitter:card" content="summary_large_image">
 <style>
@@ -596,8 +596,9 @@
       <h1>Local Real-Time <span>AI Talking Avatars</span> on 128 GB Unified Memory</h1>
       <p class="hero-sub">
         Single-machine WebRTC video calls, lip-synced <code>AvatarForcing</code> (~51 FPS render),
-        <code>Kokoro</code> / <code>Qwen3-TTS</code> voice cloning, <code>Parakeet</code> + interruptible Silero VAD,
-        <code>LivePortrait</code> Motion Forge v2 with DIS optical-flow joins, and a 35B MoE agent with 19 tools + SQLite FTS5 memory — zero cloud GPUs.
+        <code>Kokoro</code> / <code>Chatterbox</code> / <code>Qwen3-TTS</code> voice cloning with live <code>.wav</code> upload,
+        on-demand <code>Z-Image-Turbo</code> local portrait generation (0 GB VRAM retained), <code>LivePortrait</code> Motion Forge v2 with side-by-side take compare &amp; DIS optical-flow joins,
+        and a 35B MoE agent with 19 built-in + 10 read-only MCP tools + SQLite Memory v2 with episodic continuity — zero cloud GPUs.
       </p>
       <div class="hero-actions">
         <a class="btn-primary" href="#demos">Watch Live Demos (MP4)</a>
@@ -609,22 +610,22 @@
         <div class="kpi">
           <div class="kpi-label">Face Render</div>
           <div class="kpi-val c-cyan">~51 FPS</div>
-          <div class="kpi-sub">195 ms / 10f chunk (25 fps out)</div>
+          <div class="kpi-sub">195 ms / 10f chunk · closure boost</div>
         </div>
         <div class="kpi">
           <div class="kpi-label">Kokoro TTS</div>
           <div class="kpi-val c-emerald">132–246 ms</div>
-          <div class="kpi-sub">0.03–0.04× RTF · Chatterbox 0.45×</div>
+          <div class="kpi-sub">0.03–0.04× RTF · Chatterbox 0.46×</div>
         </div>
         <div class="kpi">
           <div class="kpi-label">Local 35B MoE</div>
           <div class="kpi-val c-purple">102–136 t/s</div>
-          <div class="kpi-sub">~58–95 ms TTFT · 19 tools + MCP</div>
+          <div class="kpi-sub">~58–95 ms TTFT · 29 tools (10 MCP)</div>
         </div>
         <div class="kpi">
           <div class="kpi-label">Projects + Mem v2</div>
           <div class="kpi-val c-blue">0.4–5 ms</div>
-          <div class="kpi-sub">SQLite FTS5 + EmbeddingGemma-2</div>
+          <div class="kpi-sub">FTS5 + EmbeddingGemma-2 + episodes</div>
         </div>
         <div class="kpi">
           <div class="kpi-label">Unified Budget</div>
@@ -657,7 +658,7 @@
             <div class="b-thumb"><img src="assets/demos/90s-rock-frontman-thumb.jpg" alt="90s Rock Frontman avatar"></div>
             <div class="b-meta">
               <h3>Studio Speech</h3>
-              <p>AvatarForcing NFE=12 · cfg=3.5 · Kokoro</p>
+              <p>AvatarForcing NFE=12 · cfg=3.5 · Closure Boost</p>
             </div>
           </div>
           <div class="b-cell">
@@ -701,7 +702,7 @@
             <div class="b-thumb"><img src="assets/demos/expressions-moods-showcase-thumb.jpg" alt="Expressions and moods showcase"></div>
             <div class="b-meta">
               <h3>Motion + DIS Flow</h3>
-              <p>LivePortrait fp16 · Inset Joins</p>
+              <p>LivePortrait fp16 · Compare / Use Take</p>
             </div>
           </div>
           <div class="b-cell">
@@ -735,14 +736,14 @@
             <span class="b-note">Kokoro-82M short turn</span>
           </div>
           <div class="b-cell">
-            <span class="pill pill-blue">136 / 136</span>
+            <span class="pill pill-blue">148 / 148</span>
             <span class="b-note">strix1 pytest passing</span>
           </div>
         </a>
       </div>
 
       <div class="bench-foot">
-        <span>All figures reflect real hardware measurements on <code>strix1</code> (synthetic &amp; offline-audited clips only; Chatterbox Turbo <code>0.45–0.52× RTF</code> and Qwen3-TTS <code>1.08× RTF</code> warm).</span>
+        <span>All figures reflect real hardware measurements on <code>strix1</code> (synthetic &amp; offline-audited clips only; Chatterbox Turbo <code>0.46–0.52× RTF</code>, Qwen3-TTS-1.7B ICL <code>1.46–1.81× RTF</code> warm, and on-demand Z-Image-Turbo portrait gen <code>74.3 s</code> with <code>0 GB</code> retained).</span>
         <a href="assets/avatar-benchmark-card.png">Open shareable 1600×900 PNG card →</a>
       </div>
     </section>
@@ -833,7 +834,7 @@
           <a href="assets/ui/ui-engine-stack.png" target="_blank" rel="noopener">
             <img src="assets/ui/ui-engine-stack.png" alt="StrixLive Engine tab displaying live GPU device info, AvatarForcing frame timing, and the injected Stack readout" loading="lazy">
           </a>
-          <p class="demo-desc">Live hardware and model visibility: active ROCm device, chunk pacing, brain provider, and dynamically updated Stack components &amp; tool count.</p>
+          <p class="demo-desc">Live hardware and model visibility: ROCm telemetry, on-demand <code>z-image-turbo</code> Portrait Gen, custom <code>Voice Ref (.wav)</code> upload, and 29 dynamic tools (19 built-in + 10 read-only MCP).</p>
         </article>
 
         <article class="ui-card">
@@ -844,7 +845,7 @@
           <a href="assets/ui/ui-memory-tab.png" target="_blank" rel="noopener">
             <img src="assets/ui/ui-memory-tab.png" alt="StrixLive Memory tab with hybrid FTS5 and embedding search, avatar-scoped facts, auto-learn toggle, and Don't remember call privacy switch" loading="lazy">
           </a>
-          <p class="demo-desc">Hybrid FTS5 + local semantic search, editable avatar-scoped vs. shared facts, session summaries, and a hard privacy toggle per call.</p>
+          <p class="demo-desc">Hybrid FTS5 + local semantic search, deterministic forget, editable avatar-scoped facts, episodic <code>open_loops</code> continuity, and a hard privacy toggle per call.</p>
         </article>
       </div>
     </section>
@@ -879,8 +880,8 @@
           <tbody>
             <tr>
               <td><strong>Face Render</strong></td>
-              <td><code>AvatarForcing</code> (NFE=12, <code>cfg=3.5</code>, <code>sharpen=0.12</code>, 25 fps)</td>
-              <td><strong>194–207 ms</strong> / 10f chunk (<strong>48.4–51.4 FPS</strong>)</td>
+              <td><code>AvatarForcing</code> (NFE=12, <code>cfg=3.5</code>, <code>sharpen=0.12</code>, <code>closure_boost=0.65</code>, 25 fps)</td>
+              <td><strong>195.9 ms</strong> / 10f chunk (<strong>51.04 FPS</strong> · range 48.4–51.4)</td>
               <td><code>~6.4–6.7 GiB</code> · pink-noise tail &amp; active norm</td>
             </tr>
             <tr>
@@ -897,9 +898,9 @@
             </tr>
             <tr>
               <td><strong>Voice Cloning TTS</strong></td>
-              <td><code>Chatterbox Turbo 350M</code> &amp; <code>Qwen3-TTS-12Hz-0.6B-Base</code></td>
-              <td>Chatterbox <strong>1.66–1.94 s (0.45–0.52× RTF)</strong> · Qwen3 3.75 s (1.08×)</td>
-              <td><code>trim_speech_silence</code> · per-entity <code>tts.txt</code> · ICL default</td>
+              <td><code>Chatterbox Turbo 350M</code> &amp; <code>Qwen3-TTS-12Hz-{0.6B,1.7B}-Base</code></td>
+              <td>Chatterbox <strong>1.46–2.15 s (0.46–0.52× RTF)</strong> · Qwen3-1.7B ICL 5.69–7.79 s (1.46–1.81×)</td>
+              <td><code>/v1/live/voice_ref</code> <code>.wav</code> upload + auto-ASR · per-entity <code>tts.txt</code></td>
             </tr>
             <tr>
               <td><strong>Ears &amp; Barge-In</strong></td>
@@ -909,9 +910,15 @@
             </tr>
             <tr>
               <td><strong>Local Mind &amp; Memory</strong></td>
-              <td><code>halogen-qwen4-35b-a3b</code> + <strong>19 tools</strong> + MCP + <code>Memory v2</code></td>
+              <td><code>halogen-qwen4-35b-a3b</code> + <strong>29 tools</strong> (19 built-in + 10 read-only MCP) + <code>Memory v2</code></td>
               <td><strong>102–136 tok/s</strong> · <strong>0.4–5 ms</strong> FTS5 · <strong>87 ms</strong> semantic recall</td>
-              <td><code>EmbeddingGemma-2 768d</code> CPU (0% GPU) · <code>NoMemory</code> header</td>
+              <td>Single-emit slow-tool acks · deterministic forget · episodic <code>open_loops</code> continuity</td>
+            </tr>
+            <tr>
+              <td><strong>Portrait Gen (Studio)</strong></td>
+              <td><code>ZImagePipeline</code> (<code>z-image-turbo</code>) / <code>FluxPipeline</code> isolated subprocess</td>
+              <td><strong>74.3 s</strong> (<code>768×768</code>, 8 steps) via <code>/v1/images/generations</code></td>
+              <td><code>0 GB</code> VRAM retained after exit · AvatarForcing stays 50.9 FPS</td>
             </tr>
             <tr>
               <td><strong>Motion &amp; Camera</strong></td>
@@ -946,8 +953,8 @@
               <td>1× AMD Strix Halo (128 GB unified)</td>
               <td>100% Local (no cloud)</td>
               <td>~51 FPS gen → 25 fps WebRTC</td>
-              <td>Kokoro (132 ms) + Qwen3 + Silero/Parakeet</td>
-              <td>19 tools + MCP + SQLite FTS5 + Memory v2</td>
+              <td>Kokoro (132 ms) + Chatterbox/Qwen3 + Silero/Parakeet</td>
+              <td>29 tools (19 + 10 MCP) + FTS5 + Memory v2 + Portrait Gen</td>
             </tr>
             <tr>
               <td><strong>SparkLive / Glitter</strong></td>
@@ -994,7 +1001,7 @@
         <pre># 1. Clone and create ROCm venv on AMD Strix Halo (gfx1151, ROCm 10.2)
 git clone https://github.com/itrimble/strixlive.git && cd strixlive
 PYTHON=python3.12 HALOLIVE_INSTALL_ROCM_TORCH=1 bash bin/install-strix.sh
-.venv/bin/pytest -q   # 136 passed
+.venv/bin/pytest -q   # 148 passed
 
 # 2. Launch single-box Engine (:8791) + StrixLive Gateway (:8790)
 MIND_URL=http://127.0.0.1:18102/v1 \

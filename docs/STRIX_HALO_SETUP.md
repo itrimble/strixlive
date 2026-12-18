@@ -43,7 +43,7 @@ Verify the test suite (safe on CPU too):
 .venv/bin/pytest -v
 ```
 
-*(Should report `77 passed`.)*
+*(Should report `148 passed`.)*
 
 ---
 
@@ -58,8 +58,9 @@ All weights live under `weights/` (gitignored):
 | **VAD** | Silero VAD (ONNX) | MIT | Bundled with `silero-vad` pip package |
 | **Voice (Default)** | `hexgrad/Kokoro-82M` (`0.9.4`) | Apache-2.0 | Auto-downloaded by `kokoro` on first warmup |
 | **Voice (Optional)** | `ResembleAI/chatterbox-turbo` | MIT | `weights/chatterbox-turbo/` |
-| **Voice (Optional)** | `Qwen/Qwen3-TTS-12Hz-0.6B-Base` | Apache-2.0 | `weights/qwen3-tts/Qwen3-TTS-12Hz-0.6B-Base/` |
+| **Voice (Optional)** | `Qwen/Qwen3-TTS-12Hz-0.6B-Base` (auto-falls back to `Qwen-Qwen3-TTS-12Hz-1.7B-Base`) | Apache-2.0 | `weights/qwen3-tts/Qwen3-TTS-12Hz-0.6B-Base/` or `~/models/media/Qwen-Qwen3-TTS-12Hz-1.7B-Base/` |
 | **Motion (Optional)** | `Lightricks/LTX-Video` (`ltxv-2b-0.9.8-distilled`) | LTX Community | `weights/ltx-video/` |
+| **Portrait Gen (Optional)** | `ZImagePipeline` (`z-image-turbo`) or `FluxPipeline` | Check upstream model license | Auto-detected from `~/models/media/z-image-turbo` or `HALOLIVE_IMAGE_GEN_DIR` |
 
 Example download helper using `huggingface-cli` / `hf`:
 
@@ -115,10 +116,11 @@ StrixLive ships with no baked personal images. Put your base user profile at `~/
         └── voice_ref.txt         # Matching transcript for Qwen3-TTS ICL mode (xvec=0)
 ```
 
-**Portrait tips for best AvatarForcing + LTX-Video quality:**
+**Portrait tips & live Studio creation tools:**
 - Use a **512×512+** front-facing studio portrait with soft, even key lighting.
 - Keep **shoulders and upper chest visible** (`15–20%` headroom above hair) against a clean neutral dark studio backdrop.
 - **Closed mouth, relaxed slight neutral-warm expression, clear eyes** — avoid sunglasses, hats, harsh shadows, or hands near the face.
+- **On-demand Portrait Gen & Voice Ref upload:** When `z-image-turbo` (or `HALOLIVE_IMAGE_GEN_DIR`) is present, Studio supports local portrait generation (`POST /v1/images/generations`, `0 GB` VRAM retained after each render), plus live custom `.wav` cloning reference uploads from the Engine drawer (`POST /v1/live/voice_ref`, auto-transcribed via Parakeet if `transcript` is omitted).
 
 Saved durable persistent memory lives at `~/.local/share/halolive/memory.sqlite`, and the SQLite FTS5 project index lives under `~/.cache/halolive-sparklive/projects_fts.sqlite` (both cleanly outside the Git repo).
 
@@ -202,6 +204,7 @@ Then open **`http://localhost:8795`** in Chrome/Comet/Safari.
 | `HALOLIVE_AF_NFE` | `12` | Flow-matching steps per 10-frame video block |
 | `HALOLIVE_AF_A_CFG` | `3.5` | Audio classifier-free guidance strength for sharper lip articulation (`48.4 FPS` measured) |
 | `HALOLIVE_AF_SHARPEN` | `0.12` | Lightweight in-GPU 3×3 unsharp mask after decode |
+| `HALOLIVE_AF_CLOSURE_BOOST` | `0.65` | Acoustic pause & pre-plosive closure boost for crisp mouth shut frames |
 | `HALOLIVE_AF_INSET_JOINS` | `1` | DIS optical-flow gesture/mood boundary joins (`clip_joins.py`) |
 | `HALOLIVE_AF_FLOW_ONSET` / `SETTLE` | `1` / `1` | Optical-flow speech onset (`inset_entry_join`) and speech-to-idle settle (`flow_bridge`) |
 | `HALOLIVE_QWEN3_XVEC` | `0` | Use Qwen3-TTS ICL mode with `voice_ref.txt` (falls back to `1` if transcript missing) |
