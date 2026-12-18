@@ -1,6 +1,6 @@
 # StrixLive Engineering Handoff & Resume Guide
 
-**Repo:** `itrimble/strixlive` (`github.com/itrimble/strixlive` · live site `https://itrimble.github.io/strixlive/` · local workspace `/Volumes/nas/projects/halolive-0.2`)  
+**Repo:** `itrimble/strixlive` (`github.com/itrimble/strixlive` · live site `https://strixlive.remnantsecurity.com/` · local workspace `/Volumes/nas/projects/halolive-0.2`)  
 **Last Updated:** 2026-12-17  
 **Target Hardware:** Bosgame M5 Strix Halo (`strix1` · AMD Ryzen AI Max+ 395 · Radeon 8060S `gfx1151` · 128 GB unified memory · ROCm 10.2.0 / PyTorch `2.15.0+rocm10.2.0`)
 

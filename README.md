@@ -9,7 +9,7 @@ Native single-box ROCm engine, WebRTC/WebSocket gateway, streaming voice/VAD cas
 </p>
 
 <p align="center">
-  <a href="https://itrimble.github.io/strixlive/"><strong>Live Project Site</strong></a> ·
+  <a href="https://strixlive.remnantsecurity.com/"><strong>Live Project Site</strong></a> ·
   <a href="docs/STRIX_HALO_SETUP.md"><strong>Complete Strix Halo Setup Guide</strong></a> ·
   <a href="HANDOFF.md"><strong>Engineering Handoff &amp; Resume Guide</strong></a> ·
   <a href="#live-video-examples-rendered-on-strix1"><strong>Live Video Examples</strong></a> ·
@@ -160,7 +160,7 @@ Captured locally against an isolated synthetic demo workspace (`strix1` · `gfx1
 <p align="center">
   <img src="docs/assets/avatar-benchmark-card.png" alt="StrixLive Avatar Benchmark card measured on 1x AMD Strix Halo showing Studio Speech (51 FPS, 195 ms, 84/88), Long-Form Recital (51 FPS, 132 ms, 82/88), Motion + DIS Flow (25 FPS, 131 ms DIS join, 0 Jumps), and Stylized Animal (25 FPS, 246 ms, 136/136 pytest)" width="100%">
   <br>
-  <sub><strong>StrixLive Avatar Benchmark Summary</strong> — Visual pipeline scorecard rendered directly from measured <code>strix1</code> performance and evaluation runs (<a href="https://itrimble.github.io/strixlive/">interactive version on the live site</a>).</sub>
+  <sub><strong>StrixLive Avatar Benchmark Summary</strong> — Visual pipeline scorecard rendered directly from measured <code>strix1</code> performance and evaluation runs (<a href="https://strixlive.remnantsecurity.com/">interactive version on the live site</a>).</sub>
 </p>
 
 <table>
