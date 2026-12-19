@@ -96,6 +96,19 @@ def _http_get_json(url: str, *, timeout: float = 4.0, headers: dict[str, str] | 
         return json.loads(resp.read().decode("utf-8", errors="replace"))
 
 
+def _http_post_json(
+    url: str,
+    payload: dict[str, Any],
+    *,
+    timeout: float = 4.0,
+    headers: dict[str, str] | None = None,
+) -> Any:
+    hdrs = {"User-Agent": USER_AGENT, "Content-Type": "application/json", **(headers or {})}
+    req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=hdrs, method="POST")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8", errors="replace"))
+
+
 def _is_default_gonzales_la(location: str) -> bool:
     low = (location or "").strip().lower()
     if not low or low in ("here", "home", "nearby", "current location", "local"):
@@ -211,9 +224,96 @@ def _strip_html(text: str) -> str:
     return re.sub(r"\s+", " ", html.unescape(_HTML_TAG_RE.sub(" ", text or ""))).strip()
 
 
-def _search_env_provider(query: str, max_results: int) -> dict[str, Any] | None:
+def search_brave(query: str, max_results: int = 5) -> dict[str, Any]:
+    brave_key = os.environ.get("BRAVE_API_KEY", "").strip()
+    if not brave_key:
+        return {"ok": False, "provider": "brave", "error": "BRAVE_API_KEY not configured"}
+    qs = urllib.parse.urlencode({"q": query, "count": max_results})
+    data = _http_get_json(
+        f"https://api.search.brave.com/res/v1/web/search?{qs}",
+        timeout=4.0,
+        headers={"X-Subscription-Token": brave_key, "Accept": "application/json"},
+    )
+    items = [
+        {
+            "title": str(r.get("title") or "")[:120],
+            "snippet": _strip_html(str(r.get("description") or ""))[:280],
+            "url": str(r.get("url") or ""),
+        }
+        for r in ((data.get("web") or {}).get("results") or [])[:max_results]
+    ]
+    return {"ok": bool(items), "provider": "brave", "query": query, "results": items}
+
+
+def search_exa(query: str, max_results: int = 5) -> dict[str, Any]:
+    exa_key = os.environ.get("EXA_API_KEY", "").strip()
+    if not exa_key:
+        return {"ok": False, "provider": "exa", "error": "EXA_API_KEY not configured"}
+    data = _http_post_json(
+        "https://api.exa.ai/search",
+        {"query": query, "numResults": max_results, "contents": {"text": {"maxCharacters": 400}}},
+        timeout=4.0,
+        headers={"x-api-key": exa_key, "Accept": "application/json"},
+    )
+    items = [
+        {
+            "title": str(r.get("title") or r.get("url") or "")[:120],
+            "snippet": _strip_html(str(r.get("text") or ""))[:280],
+            "url": str(r.get("url") or ""),
+        }
+        for r in (data.get("results") or [])[:max_results]
+    ]
+    return {"ok": bool(items), "provider": "exa", "query": query, "results": items}
+
+
+def search_tavily(query: str, max_results: int = 5) -> dict[str, Any]:
+    tavily_key = os.environ.get("TAVILY_API_KEY", "").strip()
+    if not tavily_key:
+        return {"ok": False, "provider": "tavily", "error": "TAVILY_API_KEY not configured"}
+    data = _http_post_json(
+        "https://api.tavily.com/search",
+        {"api_key": tavily_key, "query": query, "max_results": max_results, "search_depth": "basic"},
+        timeout=4.5,
+        headers={"Accept": "application/json"},
+    )
+    items = [
+        {
+            "title": str(r.get("title") or "")[:120],
+            "snippet": _strip_html(str(r.get("content") or ""))[:280],
+            "url": str(r.get("url") or ""),
+        }
+        for r in (data.get("results") or [])[:max_results]
+    ]
+    return {"ok": bool(items), "provider": "tavily", "query": query, "results": items}
+
+
+def search_serper(query: str, max_results: int = 5) -> dict[str, Any]:
+    serper_key = os.environ.get("SERPER_API_KEY", "").strip()
+    if not serper_key:
+        return {"ok": False, "provider": "serper", "error": "SERPER_API_KEY not configured"}
+    data = _http_post_json(
+        "https://google.serper.dev/search",
+        {"q": query, "num": max_results},
+        timeout=4.0,
+        headers={"X-API-KEY": serper_key, "Accept": "application/json"},
+    )
+    items = [
+        {
+            "title": str(r.get("title") or "")[:120],
+            "snippet": _strip_html(str(r.get("snippet") or ""))[:280],
+            "url": str(r.get("link") or ""),
+        }
+        for r in (data.get("organic") or [])[:max_results]
+    ]
+    return {"ok": bool(items), "provider": "serper", "query": query, "results": items}
+
+
+def _search_env_provider(query: str, max_results: int, provider: str = "auto") -> dict[str, Any] | None:
+    from halolive.mind.capabilities import load_capabilities
+
+    toggles = (load_capabilities().get("search_providers") or {})
     searx = os.environ.get("SEARXNG_URL", "").strip()
-    if searx:
+    if provider == "auto" and searx:
         qs = urllib.parse.urlencode({"q": query, "format": "json"})
         data = _http_get_json(f"{searx.rstrip('/')}/search?{qs}", timeout=3.5)
         items = [
@@ -227,24 +327,33 @@ def _search_env_provider(query: str, max_results: int) -> dict[str, Any] | None:
         if items:
             return {"ok": True, "provider": "searxng", "query": query, "results": items}
 
-    brave_key = os.environ.get("BRAVE_API_KEY", "").strip()
-    if brave_key:
-        qs = urllib.parse.urlencode({"q": query, "count": max_results})
-        data = _http_get_json(
-            f"https://api.search.brave.com/res/v1/web/search?{qs}",
-            timeout=3.5,
-            headers={"X-Subscription-Token": brave_key, "Accept": "application/json"},
-        )
-        items = [
-            {
-                "title": str(r.get("title") or "")[:120],
-                "snippet": _strip_html(str(r.get("description") or ""))[:280],
-                "url": str(r.get("url") or ""),
-            }
-            for r in ((data.get("web") or {}).get("results") or [])[:max_results]
-        ]
-        if items:
-            return {"ok": True, "provider": "brave", "query": query, "results": items}
+    chain: list[tuple[str, bool, Callable[[str, int], dict[str, Any]]]] = [
+        ("brave", bool(toggles.get("brave_api", True)), search_brave),
+        ("tavily", bool(toggles.get("tavily", True)), search_tavily),
+        ("serper", bool(toggles.get("serper", True)), search_serper),
+        ("exa", bool(toggles.get("exa", True)), search_exa),
+    ]
+    clean_prov = str(provider or "auto").strip().lower()
+    if clean_prov and clean_prov != "auto":
+        for pname, enabled, fn in chain:
+            if pname == clean_prov:
+                if not enabled:
+                    return {"ok": False, "provider": pname, "error": f"Provider {pname} is disabled in settings"}
+                try:
+                    return fn(query, max_results)
+                except Exception as exc:
+                    return {"ok": False, "provider": pname, "error": f"{type(exc).__name__}"}
+        return {"ok": False, "provider": clean_prov, "error": f"Unknown search provider {clean_prov!r}"}
+
+    for _pname, enabled, fn in chain:
+        if not enabled:
+            continue
+        try:
+            res = fn(query, max_results)
+            if res.get("ok") and res.get("results"):
+                return res
+        except Exception:
+            continue
     return None
 
 
@@ -329,27 +438,35 @@ def _search_api_fallback(query: str, max_results: int) -> list[dict[str, str]]:
     return results[:max_results]
 
 
-def web_search(query: str, max_results: int = 5) -> dict[str, Any]:
+def web_search(query: str, max_results: int = 5, provider: str = "auto") -> dict[str, Any]:
     """Search the live web for current news, facts, businesses, or technical info."""
+    from halolive.mind.capabilities import load_capabilities
+
+    caps = load_capabilities()
+    if (caps.get("permissions") or {}).get("web_search") is False:
+        return {"ok": False, "error": "Web search is disabled in Access & Capabilities settings"}
+
     clean_q = str(query or "").strip()
     if not clean_q:
         return {"ok": False, "error": "query is required"}
     limit = max(1, min(6, int(max_results or 5)))
+    clean_prov = str(provider or "auto").strip().lower() or "auto"
 
     try:
-        env_hit = _search_env_provider(clean_q, limit)
+        env_hit = _search_env_provider(clean_q, limit) if clean_prov == "auto" else _search_env_provider(clean_q, limit, provider=clean_prov)
         if env_hit is not None:
             return env_hit
     except Exception:
         pass
 
-    ddgs_hits = _search_ddgs(clean_q, limit)
-    if ddgs_hits:
-        return {"ok": True, "provider": "ddgs", "query": clean_q, "results": ddgs_hits}
+    if (caps.get("search_providers") or {}).get("ddgs_fallback", True):
+        ddgs_hits = _search_ddgs(clean_q, limit)
+        if ddgs_hits:
+            return {"ok": True, "provider": "ddgs", "query": clean_q, "results": ddgs_hits}
 
-    fallback_hits = _search_api_fallback(clean_q, limit)
-    if fallback_hits:
-        return {"ok": True, "provider": "ddg_wiki_api", "query": clean_q, "results": fallback_hits}
+        fallback_hits = _search_api_fallback(clean_q, limit)
+        if fallback_hits:
+            return {"ok": True, "provider": "ddg_wiki_api", "query": clean_q, "results": fallback_hits}
 
     return {"ok": False, "query": clean_q, "results": [], "error": "no search results returned"}
 
@@ -802,6 +919,36 @@ def _is_public_ip(ip_str: str) -> bool:
     )
 
 
+def _parse_obfuscated_ipv4(host: str) -> str | None:
+    """Detect hex (0x7f000001), octal (0177.0.0.1), or integer (2130706433) IPv4 forms."""
+    h = host.strip()
+    if re.fullmatch(r"0x[0-9a-f]+|\d+", h, re.IGNORECASE):
+        try:
+            val = int(h, 0)
+            if 0 <= val <= 0xFFFFFFFF:
+                return str(ipaddress.IPv4Address(val))
+        except ValueError:
+            pass
+    parts = h.split(".")
+    if 1 < len(parts) <= 4 and all(re.fullmatch(r"0x[0-9a-f]+|0[0-7]*|\d+", p, re.IGNORECASE) for p in parts):
+        try:
+            nums = [int(p, 0) for p in parts]
+            if len(nums) == 4 and all(0 <= n <= 255 for n in nums):
+                return ".".join(str(n) for n in nums)
+            if all(n >= 0 for n in nums):
+                val = 0
+                for idx, n in enumerate(nums):
+                    if idx == len(nums) - 1:
+                        shift = (4 - len(nums)) * 8
+                        val = (val << 8) | n if len(nums) == 4 else ((val << (8 * (4 - idx))) | n)
+                    else:
+                        val = (val << 8) | (n & 0xFF)
+                return str(ipaddress.IPv4Address(val & 0xFFFFFFFF))
+        except ValueError:
+            pass
+    return None
+
+
 def _validate_public_url(url: str) -> tuple[bool, str]:
     clean = (url or "").strip()
     parsed = urllib.parse.urlsplit(clean)
@@ -813,6 +960,9 @@ def _validate_public_url(url: str) -> tuple[bool, str]:
     low_host = host.lower()
     if low_host in ("localhost", "localhost.localdomain") or low_host.endswith(".local"):
         return False, f"blocked private or local host {host!r}"
+    obf_ip = _parse_obfuscated_ipv4(host)
+    if obf_ip is not None and not _is_public_ip(obf_ip):
+        return False, f"blocked non-public IP literal {host!r} ({obf_ip})"
     try:
         infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80), type=socket.SOCK_STREAM)
     except OSError as exc:
@@ -1517,6 +1667,191 @@ def clear_all_timers() -> int:
     return len(entries)
 
 
+def search_shared_folders(query: str, folder_id: str = "", max_hits: int = 8) -> dict[str, Any]:
+    """Search across user-shared folders (course notes, docs, code) indexed in SQLite FTS5."""
+    from halolive.mind.capabilities import load_capabilities
+    from halolive.mind.projects_index import build_shared_folder_index, search_shared_fts
+
+    caps = load_capabilities()
+    if (caps.get("permissions") or {}).get("local_files") is False:
+        return {"ok": False, "error": "Local file access is disabled in Access & Capabilities settings"}
+    clean_q = str(query or "").strip()
+    if not clean_q:
+        return {"ok": False, "error": "query is required"}
+    folders = caps.get("shared_folders") or []
+    hits = search_shared_fts(clean_q, folder_id=folder_id, max_hits=max_hits)
+    if not hits:
+        build_shared_folder_index(folders)
+        hits = search_shared_fts(clean_q, folder_id=folder_id, max_hits=max_hits)
+    return {"ok": True, "query": clean_q, "folder_id": folder_id or "all", "count": len(hits), "matches": hits}
+
+
+def record_project_progress(project: str, summary: str, next_step: str = "") -> dict[str, Any]:
+    from halolive.mind.capabilities import record_project_progress_state
+
+    return record_project_progress_state(project, summary, next_step)
+
+
+def get_project_progress(project: str = "") -> dict[str, Any]:
+    from halolive.mind.capabilities import get_project_progress_state
+
+    return get_project_progress_state(project)
+
+
+def show_narration_card(kind: str, title: str, content: str, spoken_summary: str = "") -> dict[str, Any]:
+    from halolive.mind.narration import set_stage_card
+
+    return set_stage_card(kind, title, content, spoken_summary=spoken_summary)
+
+
+def tutor_create_subject(name: str, description: str = "", folder_ids: list[str] | None = None) -> dict[str, Any]:
+    from halolive.mind.tutor import create_subject
+
+    return create_subject(name, description=description, folder_ids=folder_ids)
+
+
+def tutor_generate_lesson(subject: str, topic: str, mode: str = "lesson") -> dict[str, Any]:
+    from halolive.mind.tutor import generate_lesson
+
+    return generate_lesson(subject, topic, mode=mode)
+
+
+def tutor_present_slide(lesson_id: str, slide_index: int = 0) -> dict[str, Any]:
+    from halolive.mind.tutor import present_slide
+
+    return present_slide(lesson_id, slide_index)
+
+
+def tutor_quiz_check(lesson_id: str, question_index: int = 0, answer_index: int = 0) -> dict[str, Any]:
+    from halolive.mind.tutor import check_quiz_answer
+
+    return check_quiz_answer(lesson_id, question_index, answer_index)
+
+
+def dispatch_coding_agent_tool(repo_path: str, task: str, agent: str = "claude", branch_name: str = "") -> dict[str, Any]:
+    from halolive.mind.agent_dispatcher import dispatch_coding_agent
+
+    return dispatch_coding_agent(repo_path, task, agent=agent, branch_name=branch_name, run_async=True)
+
+
+def get_coding_jobs_tool() -> dict[str, Any]:
+    from halolive.mind.agent_dispatcher import list_jobs
+
+    return list_jobs()
+
+
+def search_huggingface(query: str, kind: str = "model", limit: int = 6) -> dict[str, Any]:
+    """Query Hugging Face Hub public API for models, datasets, or Spaces."""
+    clean_q = str(query or "").strip()
+    if not clean_q:
+        return {"ok": False, "error": "query is required"}
+    clean_kind = str(kind or "model").strip().lower()
+    if clean_kind not in ("model", "dataset", "space"):
+        clean_kind = "model"
+    endpoint = {"model": "models", "dataset": "datasets", "space": "spaces"}[clean_kind]
+    cap = max(1, min(10, int(limit or 6)))
+    qs = urllib.parse.urlencode({"search": clean_q, "sort": "downloads", "direction": -1, "limit": cap})
+    headers: dict[str, str] = {"Accept": "application/json"}
+    hf_tok = os.environ.get("HF_TOKEN", "").strip()
+    if hf_tok:
+        headers["Authorization"] = f"Bearer {hf_tok}"
+    try:
+        rows = _http_get_json(f"https://huggingface.co/api/{endpoint}?{qs}", timeout=5.0, headers=headers)
+        items = [
+            {
+                "id": str(r.get("id") or r.get("modelId") or ""),
+                "downloads": int(r.get("downloads") or 0),
+                "likes": int(r.get("likes") or 0),
+                "pipeline_tag": str(r.get("pipeline_tag") or ""),
+                "tags": [str(t) for t in (r.get("tags") or [])[:6]],
+            }
+            for r in (rows or [])[:cap]
+            if isinstance(r, dict)
+        ]
+        return {"ok": True, "kind": clean_kind, "query": clean_q, "results": items}
+    except Exception as exc:
+        return {"ok": False, "error": f"{type(exc).__name__}"}
+
+
+def github_lookup(action: str = "search_repos", repo: str = "", query: str = "") -> dict[str, Any]:
+    """Read-only GitHub API lookup for repositories, issues, and pull requests."""
+    act = str(action or "search_repos").strip().lower()
+    headers: dict[str, str] = {"Accept": "application/vnd.github+json"}
+    tok = (os.environ.get("GITHUB_MCP_TOKEN") or os.environ.get("GITHUB_TOKEN") or "").strip()
+    if tok:
+        headers["Authorization"] = f"Bearer {tok}"
+    try:
+        if act == "search_repos":
+            q = str(query or repo or "").strip()
+            if not q:
+                return {"ok": False, "error": "query is required"}
+            data = _http_get_json(
+                f"https://api.github.com/search/repositories?{urllib.parse.urlencode({'q': q, 'per_page': 6})}",
+                timeout=5.0,
+                headers=headers,
+            )
+            items = [
+                {"full_name": r.get("full_name"), "stars": r.get("stargazers_count"), "description": str(r.get("description") or "")[:160], "url": r.get("html_url")}
+                for r in (data.get("items") or [])[:6]
+            ]
+            return {"ok": True, "action": act, "results": items}
+        clean_repo = str(repo or "").strip().strip("/")
+        if "/" not in clean_repo:
+            return {"ok": False, "error": "repo must be 'owner/name'"}
+        if act in ("list_issues", "list_prs"):
+            state_kind = "pulls" if act == "list_prs" else "issues"
+            rows = _http_get_json(
+                f"https://api.github.com/repos/{clean_repo}/{state_kind}?per_page=8&state=open",
+                timeout=5.0,
+                headers=headers,
+            )
+            items = [
+                {"number": r.get("number"), "title": str(r.get("title") or "")[:140], "state": r.get("state"), "user": ((r.get("user") or {}).get("login"))}
+                for r in (rows or [])[:8]
+                if isinstance(r, dict)
+            ]
+            return {"ok": True, "action": act, "repo": clean_repo, "items": items}
+        return {"ok": False, "error": f"Unsupported action {act!r}"}
+    except Exception as exc:
+        return {"ok": False, "error": f"{type(exc).__name__}"}
+
+
+def run_approved_command(command: str, cwd: str = "") -> dict[str, Any]:
+    """Execute a shell command ONLY after explicit user approval (or policy allow)."""
+    from halolive.mind.capabilities import get_approval_queue, load_capabilities
+    from halolive.mind.narration import set_stage_card
+
+    cmd = str(command or "").strip()
+    if not cmd:
+        return {"ok": False, "error": "command is required"}
+    caps = load_capabilities()
+    pol = str((caps.get("permissions") or {}).get("destructive_policy") or "ask").strip().lower()
+    if pol == "block":
+        return {"ok": False, "blocked": True, "error": "Shell commands are blocked by Access & Capabilities policy"}
+    if pol == "ask":
+        dec = get_approval_queue().request_approval(
+            "run_approved_command",
+            f"Run shell command: {cmd[:180]}",
+            source="terminal",
+            arguments={"command": cmd[:240], "cwd": cwd or str(Path.cwd())},
+        )
+        if not dec.get("approved"):
+            return {"ok": False, "denied": True, "error": "User did not approve terminal command"}
+    work_dir = Path(cwd).expanduser().resolve() if cwd.strip() else Path.cwd()
+    if not work_dir.is_dir():
+        return {"ok": False, "error": f"Directory not found: {work_dir}"}
+    proc = subprocess.run(["bash", "-lc", cmd], cwd=str(work_dir), capture_output=True, text=True, timeout=20.0)
+    out = (proc.stdout or "")[-3000:]
+    err = (proc.stderr or "")[-1500:]
+    set_stage_card(
+        "error" if proc.returncode != 0 else "note",
+        f"Command exit {proc.returncode}: {cmd[:60]}",
+        f"```bash\n$ {cmd}\n```\n\n```\n{(out + err).strip()[-2000:] or '(no output)'}\n```",
+        spoken_summary=f"Command finished with exit code {proc.returncode}.",
+    )
+    return {"ok": proc.returncode == 0, "returncode": proc.returncode, "stdout": out, "stderr": err}
+
+
 TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
         "type": "function",
@@ -1559,6 +1894,11 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                 "properties": {
                     "query": {"type": "string", "description": "Web search query."},
                     "max_results": {"type": "integer", "description": "Max results (1-6, default 5)."},
+                    "provider": {
+                        "type": "string",
+                        "enum": ["auto", "brave", "exa", "tavily", "serper"],
+                        "description": "Optional specific search backend (defaults to auto cascade).",
+                    },
                 },
                 "required": ["query"],
             },
@@ -1809,6 +2149,203 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "search_shared_folders",
+            "description": "Search user-shared folders (course notes, PDFs/Markdown, custom folders enabled in Access Settings).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Search terms."},
+                    "folder_id": {"type": "string", "description": "Optional shared folder id filter."},
+                    "max_hits": {"type": "integer", "description": "Max results (default 8)."},
+                },
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "record_project_progress",
+            "description": "Save where the user left off on a project so future calls recall the exact resume point.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "project": {"type": "string", "description": "Project name or folder."},
+                    "summary": {"type": "string", "description": "Short summary of current status."},
+                    "next_step": {"type": "string", "description": "Concrete next step when returning."},
+                },
+                "required": ["project", "summary"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_project_progress",
+            "description": "Retrieve where the user left off across concurrent projects.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "project": {"type": "string", "description": "Optional project name (leave blank for all active projects)."}
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "show_narration_card",
+            "description": "Display a plain-English diff, error, plan, or code note card on stage alongside your spoken explanation.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "kind": {"type": "string", "enum": ["diff", "error", "plan", "note"], "description": "Card type."},
+                    "title": {"type": "string", "description": "Clear short card title."},
+                    "content": {"type": "string", "description": "Written markdown/diff/plan shown on screen."},
+                    "spoken_summary": {"type": "string", "description": "One-sentence plain-English takeaway."},
+                },
+                "required": ["kind", "title", "content"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "tutor_create_subject",
+            "description": "Create or update a Tutor Mode study subject linked to optional shared course folders.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "Subject name, e.g. 'Cybersecurity', 'Linux', 'Networking'."},
+                    "description": {"type": "string", "description": "Short focus description."},
+                    "folder_ids": {"type": "array", "items": {"type": "string"}, "description": "Shared folder IDs for RAG grounding."},
+                },
+                "required": ["name"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "tutor_generate_lesson",
+            "description": "Generate an interactive Tutor Mode slide deck, speaker notes, and quiz on any subject/topic and present slide 1.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "subject": {"type": "string", "description": "Subject ID or name."},
+                    "topic": {"type": "string", "description": "Lesson topic to teach or quiz."},
+                    "mode": {"type": "string", "enum": ["lesson", "quiz", "lab"], "description": "Tutor format."},
+                },
+                "required": ["subject", "topic"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "tutor_present_slide",
+            "description": "Move the active Tutor Mode lesson to a specific 0-based slide index and update speaker notes on stage.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "lesson_id": {"type": "string", "description": "Lesson ID."},
+                    "slide_index": {"type": "integer", "description": "0-based slide index."},
+                },
+                "required": ["lesson_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "tutor_quiz_check",
+            "description": "Check an answer for a Tutor Mode quiz question.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "lesson_id": {"type": "string", "description": "Lesson ID."},
+                    "question_index": {"type": "integer", "description": "0-based question index."},
+                    "answer_index": {"type": "integer", "description": "0-based chosen answer option index."},
+                },
+                "required": ["lesson_id", "question_index", "answer_index"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "dispatch_coding_agent",
+            "description": "Launch Claude Code or Codex in an isolated git worktree on a project task (approval-gated). Reports verbally when done.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "repo_path": {"type": "string", "description": "Repository path or relative project folder name."},
+                    "task": {"type": "string", "description": "Clear coding task description."},
+                    "agent": {"type": "string", "enum": ["claude", "codex"], "description": "Coding CLI to run (default 'claude')."},
+                    "branch_name": {"type": "string", "description": "Optional git branch name."},
+                },
+                "required": ["repo_path", "task"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_coding_jobs",
+            "description": "List running or completed background coding-agent worktree jobs.",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "search_huggingface",
+            "description": "Look up open models, datasets, or Spaces on Hugging Face Hub.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Model or dataset query."},
+                    "kind": {"type": "string", "enum": ["model", "dataset", "space"], "description": "Hub resource type."},
+                    "limit": {"type": "integer", "description": "Max items (1-10, default 6)."},
+                },
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "github_lookup",
+            "description": "Read-only GitHub lookup for repositories, open issues, or pull requests.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["search_repos", "list_issues", "list_prs"]},
+                    "repo": {"type": "string", "description": "Repository 'owner/name' for issues/PRs."},
+                    "query": {"type": "string", "description": "Search query for search_repos."},
+                },
+                "required": ["action"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "run_approved_command",
+            "description": "Execute a terminal shell command after explicit interactive user approval.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "command": {"type": "string", "description": "Bash command to run."},
+                    "cwd": {"type": "string", "description": "Optional working directory."},
+                },
+                "required": ["command"],
+            },
+        },
+    },
 ]
 
 
@@ -1876,7 +2413,11 @@ def execute_tool(name: str, raw_args: str | dict[str, Any]) -> str:
     dispatch = {
         "get_weather": lambda a: get_weather(str(a.get("location") or "")),
         "find_local_places": lambda a: find_local_places(str(a.get("query") or ""), str(a.get("location") or "")),
-        "web_search": lambda a: web_search(str(a.get("query") or ""), int(a.get("max_results") or 5)),
+        "web_search": lambda a: web_search(
+            str(a.get("query") or ""),
+            int(a.get("max_results") or 5),
+            provider=str(a.get("provider") or "auto"),
+        ),
         "remember_fact": lambda a: remember_fact(
             str(a.get("key") or ""),
             str(a.get("value") or ""),
@@ -1904,6 +2445,51 @@ def execute_tool(name: str, raw_args: str | dict[str, Any]) -> str:
         "set_timer": lambda a: set_timer(float(a.get("seconds") or 0), str(a.get("label") or "")),
         "list_timers": lambda _a: list_timers(),
         "cancel_timer": lambda a: cancel_timer(str(a.get("id_or_label") or "")),
+        "search_shared_folders": lambda a: search_shared_folders(
+            str(a.get("query") or ""), str(a.get("folder_id") or ""), int(a.get("max_hits") or 8)
+        ),
+        "record_project_progress": lambda a: record_project_progress(
+            str(a.get("project") or ""), str(a.get("summary") or ""), str(a.get("next_step") or "")
+        ),
+        "get_project_progress": lambda a: get_project_progress(str(a.get("project") or "")),
+        "show_narration_card": lambda a: show_narration_card(
+            str(a.get("kind") or "note"),
+            str(a.get("title") or ""),
+            str(a.get("content") or ""),
+            str(a.get("spoken_summary") or ""),
+        ),
+        "tutor_create_subject": lambda a: tutor_create_subject(
+            str(a.get("name") or ""),
+            str(a.get("description") or ""),
+            a.get("folder_ids") if isinstance(a.get("folder_ids"), list) else None,
+        ),
+        "tutor_generate_lesson": lambda a: tutor_generate_lesson(
+            str(a.get("subject") or "General"),
+            str(a.get("topic") or ""),
+            str(a.get("mode") or "lesson"),
+        ),
+        "tutor_present_slide": lambda a: tutor_present_slide(
+            str(a.get("lesson_id") or ""), int(a.get("slide_index") or 0)
+        ),
+        "tutor_quiz_check": lambda a: tutor_quiz_check(
+            str(a.get("lesson_id") or ""), int(a.get("question_index") or 0), int(a.get("answer_index") or 0)
+        ),
+        "dispatch_coding_agent": lambda a: dispatch_coding_agent_tool(
+            str(a.get("repo_path") or ""),
+            str(a.get("task") or ""),
+            str(a.get("agent") or "claude"),
+            str(a.get("branch_name") or ""),
+        ),
+        "get_coding_jobs": lambda _a: get_coding_jobs_tool(),
+        "search_huggingface": lambda a: search_huggingface(
+            str(a.get("query") or ""), str(a.get("kind") or "model"), int(a.get("limit") or 6)
+        ),
+        "github_lookup": lambda a: github_lookup(
+            str(a.get("action") or "search_repos"), str(a.get("repo") or ""), str(a.get("query") or "")
+        ),
+        "run_approved_command": lambda a: run_approved_command(
+            str(a.get("command") or ""), str(a.get("cwd") or "")
+        ),
     }
 
     fn = dispatch.get(name)

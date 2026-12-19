@@ -43,7 +43,7 @@ Verify the test suite (safe on CPU too):
 .venv/bin/pytest -v
 ```
 
-*(Should report `148 passed`.)*
+*(Should report `158 passed`.)*
 
 ---
 
@@ -150,11 +150,11 @@ Point `HALOLIVE_PROJECTS_DIR` at your workspace root (defaults to `/mnt/nas/proj
 - Automatically builds an incremental SQLite FTS5 index at `~/.cache/halolive-sparklive/projects_fts.sqlite` in the background (`~0.4–5 ms` search latency).
 - Enforces strict path traversal blocking, read-only access, and denies dotfiles, `.env`, `.pem`/`.key`, `*secret*`, `*password*`, `*tax*`, and `weights/`.
 
-### Optional MCP Server Bridge, Avatar Self-Control, Telemetry & Timers
+### Optional MCP Server Bridge, Access Control Center, Cua Driver, Tutor & Worktree Agents
 
-StrixLive exposes **19 built-in tools** (`get_weather`, `find_local_places`, `web_search`, `fetch_url`, `remember_fact`, `forget_fact`, `recall_memory`, `set_conversation_privacy`, `list_projects`, `search_projects`, `read_project_file`, `get_latency_history`, `play_gesture`, `set_mood`, `switch_entity`, `get_lab_status`, `set_timer`, `list_timers`, `cancel_timer`).
+StrixLive exposes **32 built-in tools** (weather, local places, multi-engine web search across Brave/Exa/Tavily/Serper, YouTube/URL reader, `0x7f000001`-hardened SSRF blocks, persistent Memory v2, shared-folder RAG, project progress tracking, plain-English narration stage cards, Tutor Mode decks & quizzes, worktree coding-agent launcher, Hugging Face & GitHub lookups, approval-gated shell execution, avatar self-control, host telemetry, and countdown timers) plus up to **24 MCP tools** (`brave-search`, `cua-driver`, `shared-brain`, `fleet-machines`).
 
-To connect external stdio or Streamable HTTP/SSE MCP servers, create `~/.config/halolive/mcp.json` (or set `HALOLIVE_MCP_CONFIG`; set `HALOLIVE_MCP=0` to disable):
+Open **Access** in the top bar for the Codex-style control modal (`Permissions`, `Shared Folders`, `Web Search & MCP`, `Tutor Mode`, `Coding Agents`, `Voice & Narration`) and `Stage` for the side-by-side slide/diff panel. Connect external MCP servers in `~/.config/halolive/mcp.json` (secrets placed cleanly in `~/.config/agent-keys/*.env` are loaded silently by `bin/run-strix.sh` and expanded via `${VAR_NAME}`):
 
 ```json
 {
@@ -227,6 +227,12 @@ python -m halolive.eval.benchmark_50_v3 --url http://127.0.0.1:8790 --engine-url
 
 # Full StrixLive integration suite (tools, SSRF, FTS5, personas, memory, VAD, acoustic pauses)
 python -m halolive.eval.benchmark_50_v4 --url http://127.0.0.1:8790 --engine-url http://127.0.0.1:8791 --out ./bench50_v4
+
+# Bench62 v5 + A7-A18 TTS pronunciation roundtrips (112 auto pts + live telemetry)
+python -m halolive.eval.benchmark_62_v5 --url http://127.0.0.1:8790 --engine-url http://127.0.0.1:8791 --mode full --out ./bench62_v5
+
+# CUA tool-calling model benchmark (e.g. halogen-qwen4-35b-a3b vs Muse-Glimmer-30B)
+python -m halolive.eval.benchmark_cua_models --url http://127.0.0.1:18102/v1 --model halogen-qwen4-35b-a3b --out ./cua_bench.json
 ```
 
 Results write to both Markdown and JSON reports with separated `TTFT`, `ASR`, `TTS` (with RTF), `barge_in_stop_ms`, `premature_commit`, and full tool-call traces.

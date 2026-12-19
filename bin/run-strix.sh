@@ -16,6 +16,17 @@ fi
 # shellcheck source=/dev/null
 source "$ROOT/.venv/bin/activate"
 
+# Load local search/MCP API keys safely without echoing values.
+set -a
+for _keyfile in "$HOME/.config/agent-keys"/*.env "$HOME/.config/halolive/env"; do
+  if [[ -f "$_keyfile" ]]; then
+    # shellcheck source=/dev/null
+    source "$_keyfile" >/dev/null 2>&1 || true
+  fi
+done
+unset _keyfile
+set +a
+
 unset HSA_OVERRIDE_GFX_VERSION
 mkdir -p "$HOME/.cache/halolive-tmp"
 export TMPDIR="${TMPDIR:-$HOME/.cache/halolive-tmp}"

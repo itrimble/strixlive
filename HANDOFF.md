@@ -33,7 +33,8 @@ Use this document to resume work cleanly in **any** coding harness (Claude Code,
 ### Core Live Pipeline (`strix1`)
 - **Face (`AvatarForcing`, `NFE=12`, `HALOLIVE_AF_A_CFG=3.5`, `HALOLIVE_AF_SHARPEN=0.12`, `HALOLIVE_AF_CLOSURE_BOOST=0.65`):** `~194–207 ms` per 10-frame 400 ms chunk (`48.4–51.4 FPS`, ~2× real time; measured `195.9 ms` / `51.04 fps` with closure boost enabled) at `512×512 @ 25 fps`, with active-speech `wav2vec2` normalization, acoustic closure detection (`detect_closure_frames`) for pauses/pre-plosive stop closures, `-50 dBFS` shaped pink-noise tail padding (zero OOD zero-pads), pause-gated RoPE KV reanchoring (`maybe_reanchor_idle`), 0%-GPU idle ping-pong cache, and DIS optical-flow transitions (`clip_joins.py`: `inset_joins`, `inset_entry_join`, `flow_bridge`) + explicit gesture/mood preemption.
 - **Voice (`Kokoro-82M` / per-entity `tts.txt` -> `Chatterbox Turbo 350M` / `Qwen3-TTS-12Hz-{0.6B,1.7B}-Base`):** Hot-swappable via `/v1/live/tts`, Studio UI, `/v1/live/voice_ref` (custom `.wav` upload + auto-ASR transcript), or per-entity `tts.txt` (`amanda/tts.txt=chatterbox`). Measured A/B on `amanda/voice_ref.wav`: **Chatterbox Turbo** runs at **`1.46–2.15 s` warm (`0.457–0.523× RTF`, >2× real time)** vs **`Qwen3-TTS-1.7B-Base` ICL** at **`5.69–7.79 s` warm (`1.461–1.809× RTF`)** (`fish_speech` not installed in `.venv`), so Amanda keeps `chatterbox` live while `default_qwen3_dir()` auto-falls back to `~/models/media/Qwen-Qwen3-TTS-12Hz-1.7B-Base`. Includes `trim_speech_silence()`, `_trim_edge_silence_pair()` (`2.06 s` measured pause gap), `HALOLIVE_QWEN3_XVEC=0` ICL default, sentence/clause splitting, and speaker-synced live captions.
-- **Mind (`halogen-qwen4-35b-a3b` on `:18102`):** Native OpenAI streaming tool loop (`halolive/mind/agent.py`, `DEFAULT_VOICE_SYSTEM_PROMPT`, `_StreamProseCleaner`, deterministic `_extract_explicit_forget_target()` fallback, single-emission `_slow_tool_ack()` deduplication), parallel tool dispatch, **19 built-in tools**, plus read-only **MCP Client Bridge** (`halolive/mind/mcp.py`, `~/.config/halolive/mcp.json` on `strix1` connecting `shared-brain` (6 read tools incl. `bm_project`) + `fleet-machines` (4 read tools @ `8.0 s` timeout) = **`29` active tools**, `9.4 ms` warm non-tool TTFT).
+- **Mind (`halogen-qwen4-35b-a3b` on `:18102` · 56 Live Tools):** Native OpenAI streaming tool loop (`halolive/mind/agent.py`), Codex-style **Access & Capabilities** control plane (`capabilities.py`, `ApprovalQueue` interactive *Approve Once / Deny* gates), multi-provider web search (`Brave` `836 ms` + `Tavily` `871 ms` + `Exa` `1,319 ms`, skipping exhausted Serper cleanly), **Tutor Mode** (`tutor.sqlite` for any subject + quizzes), **Plain-English Stage Cards** (`narration.py`), **Worktree Coding Dispatcher** (`agent_dispatcher.py`), **VBD Voice Bridge** (`vbd_bridge.py`, `/v1/vbd/dictate`), Hugging Face / GitHub read-only hub tools, **32 built-in tools**, plus **24 MCP tools** across 4 servers (`shared-brain` `6`, `fleet-machines` `4`, `brave-search` `2`, `cua-driver` `12` with mutating GUI actions gated through `ApprovalQueue`). CUA benchmark: `halogen-qwen4-35b-a3b` scored **`12/14`** (`432 ms` TTFT, `67.8 tok/s`) vs `Muse-Glimmer-30B-UD-Q4_K_XL` **`7/14`** (`10.3–18.7 s`/turn).
+- **Sub-5ms TTS Speech Normalizer (`halolive/engine/speech_norm.py`):** Regex/table normalizer for currency, US dates, IPv4/CIDR & `::1`, semver, units, `Dr.`/`St.`, heteronyms, CLI flags/paths, math/sci-notation, and tech dictionary (`0.16 ms` median, `21/24` on `bench62_v5` `A7–A18` Parakeet roundtrips, zero `$ / ^ ~ ° √` leaks). Also hardened `_parse_obfuscated_ipv4()` SSRF guard for `0x7f000001` hex/octal/integer loopbacks.
 - **Local Studio Portrait Gen (`halolive/video/portrait_gen.py`, `_portrait_gen_worker.py`):** Isolated on-demand subprocess (`ZImagePipeline` / `FluxPipeline`) behind `POST /v1/images/generations` and `capabilities.image_gen: true` (`0 GB` VRAM retained after exit). Verified `z-image-turbo` `768×768` (`steps=8`) on `strix1` in `74.3 s` with zero impact to live `AvatarForcing` speed (`196.5 ms / chunk`, `50.89 fps`).
 - **Ears (`Parakeet-TDT-0.6B-v3` + `Silero VAD ONNX`):** `~79–163 ms` ROCm ASR, `0.055 ms/frame` CPU VAD (`HALOLIVE_VAD_HANGOVER_MS=550`), speaking echo-guard, `IncompleteTurnMerger`, and `0.8–3.0 ms` barge-in (`halolive/vad.py`).
 - **Always-On Camera & Gateway UI (`halolive/local_av.py`, `halolive/gateway_launcher.py`):** Direct Logitech C922 `/dev/video0` MJPEG passthrough (`20.3 fps`, `3.5%` gateway CPU), Host/Browser video & mic switcher, draggable/resizable/mirrored PiP, top-bar hostname+latency pill (`strix1 · ... ms`), and live Engine **Stack** readout (`Memory`, `Tools`, `MCP` synced dynamically from `/health`).
@@ -104,7 +105,7 @@ rsync -az --exclude '__pycache__' --exclude '*.pyc' --exclude '._*' --exclude 'a
   /Volumes/nas/projects/halolive-0.2/HANDOFF.md \
   strix1:~/halolive-0.2/
 
-# 2. Run full test suite on strix1 (latest: 148 passed, 0 failed)
+# 2. Run full test suite on strix1 (latest: 158 passed, 0 failed, rc=0)
 ssh strix1 'cd ~/halolive-0.2 && .venv/bin/pytest -q'
 
 # 3. Restart StrixLive cleanly on strix1 (leaves halogen-18102 untouched)
@@ -116,8 +117,9 @@ curl -sf http://127.0.0.1:8790/health | python3 -m json.tool | grep -E "entity|m
 curl -sf "http://127.0.0.1:8790/v1/memory/overview?entity=amanda" | head -c 300 && echo "" && \
 curl -sf "http://127.0.0.1:8790/v1/motion/v2/status?entity=amanda" | head -c 300'
 
-# 5. Re-run bench50_v4 on strix1 (non-memory turns send X-StrixLive-NoMemory: 1)
-ssh strix1 'cd ~/halolive-0.2 && .venv/bin/python -m halolive.eval.benchmark_50_v4 --url http://127.0.0.1:8790 --engine-url http://127.0.0.1:8791 --out /tmp/bench50_v4_run'
+# 5. Re-run bench62_v5 & CUA benchmarks on strix1
+ssh strix1 'cd ~/halolive-0.2 && .venv/bin/python -m halolive.eval.benchmark_62_v5 --url http://127.0.0.1:8790 --engine-url http://127.0.0.1:8791 --mode full --out /tmp/bench62_v5'
+ssh strix1 'cd ~/halolive-0.2 && .venv/bin/python -m halolive.eval.benchmark_cua_models --url http://127.0.0.1:18102/v1 --model halogen-qwen4-35b-a3b --out /tmp/cua_bench_halogen.json'
 
 # 6. Confirm strix2 stays clean (zero running StrixLive servers)
 ssh strix2 'pgrep -af "halolive\.engine|halolive\.gateway_launcher|webrtc_gateway" || echo "STRIX2_CLEAN"'
@@ -127,10 +129,12 @@ ssh strix2 'pgrep -af "halolive\.engine|halolive\.gateway_launcher|webrtc_gatewa
 
 ## 6. Recommended Next Workstreams & Latest Benchmark Baseline
 
-- **Latest Verified Scores on `strix1` (`default` · `Kokoro-82M` · `VAD=550 ms` · `MCP=10` read-only tools):**
-  - `bench50_v4`: **`85 / 88`** auto (`41×2, 3×1, 0×0` — zero `0` scores across `#1–#44`, deterministic `#33` `forget_fact` passing) · **`6 / 6`** live (`#47` pause gap `2.06 s`, `#49` barge-in `1.3 ms`, `mm_hmm_fired=False`).
-  - `bench50_v3`: **`80 / 88`** auto (`40×2, 0×1, 4×0`, up from `78 / 88` with `#24` ship normalization) · **`6 / 6`** live (`#46` `"Seventeen megabytes."` + `#47` `2.06 s` passed).
+- **Latest Verified Scores on `strix1` (`amanda` · `56` live tools across `4` MCP servers):**
+  - `bench62_v5`: **`102 / 112`** auto (**`81 / 88`** core `#1–#44` + **`21 / 24`** TTS pronunciation `A7–A18` Parakeet roundtrips, `0` forbidden calls, `0.16 ms` median speech normalization overhead); live barge-in **`3.1 ms`**, Kokoro turn **`98.2 ms`**, video **`198.5 ms`** chunk.
+  - `benchmark_cua_models`: **`12 / 14`** (`halogen-qwen4-35b-a3b` · `432.2 ms` TTFT · `67.8 tok/s`) vs **`7 / 14`** (`unsloth/Muse-Glimmer-30B-GGUF:UD-Q4_K_XL` · `10.3–18.7 s`/turn).
+  - `bench50_v4`: **`84 / 88`** auto · `4 / 6` live (peak `6 / 6` live, `85 / 88` baseline on `default`).
+  - `bench50_v3`: **`78 / 88`** auto · `5 / 6` live (`80 / 88` / `6 / 6` peak).
   - `bench50_v2`: **`82 / 88`** (`39×2, 4×1, 1×0`).
-  - `pytest -q`: **`148 passed`** on `strix1` (`PYTEST_RC=134` C++ atexit teardown observed after all 148 tests pass).
+  - `pytest -q`: **`158 passed in 25.30s` (`rc=0`)** on `strix1`.
 1. **Live Visual & Voice Walkthrough on `http://localhost:8795`:** Open Express, Motion (v2 Active vs LTX Rollback comparison), Memory tab (fact edit/delete, search, `"Don't remember call"`, `"Summarize now"`), Engine Stack (`Tools` & `MCP`), C922 `⇄` mirror toggle, and subjectively check Amanda's `5.12 s` Chatterbox voice clone + `closure_boost=0.65` bilabial lip closures.
 2. **Record Custom Consented Performer Clips on C922:** Record 3 natural takes per mood/gesture (`neutral`, `listening`, `thinking`, `happiness`, `gestures`, `personality`) into `~/.config/halolive/performances/` and batch-render Amanda's full variant bank in `.venv-liveportrait` so `wink`, `nod`, `smile`, and all mood idles rotate seamlessly with randomized repeat-avoidance, plus capture a cleaner 15–30 s solo voice sample when available.

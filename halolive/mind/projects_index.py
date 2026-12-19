@@ -91,6 +91,18 @@ def _connect(path: Path) -> sqlite3.Connection:
         "CREATE VIRTUAL TABLE IF NOT EXISTS docs USING fts5("
         "path, project, content, tokenize='porter unicode61')"
     )
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS shared_files ("
+        "key TEXT PRIMARY KEY, "
+        "folder_id TEXT NOT NULL, "
+        "path TEXT NOT NULL, "
+        "mtime REAL NOT NULL, "
+        "size INTEGER NOT NULL)"
+    )
+    conn.execute(
+        "CREATE VIRTUAL TABLE IF NOT EXISTS shared_docs USING fts5("
+        "key, folder_id, path, content, tokenize='porter unicode61')"
+    )
     return conn
 
 
@@ -304,6 +316,161 @@ def search_fts(
             "text": re.sub(r"\s+", " ", str(snip or "")).strip()[:160],
         }
         for path, snip in rows
+    ]
+
+
+def build_shared_folder_index(
+    folders: list[dict[str, Any]],
+    db_path: Path | None = None,
+    *,
+    max_depth: int = 4,
+    max_file_bytes: int = 128_000,
+    max_files_per_folder: int = 600,
+) -> dict[str, Any]:
+    """Incrementally index user-shared folders with mode=='index' into shared_docs FTS5."""
+    target_db = db_path or default_index_path()
+    t0 = time.monotonic()
+    seen: dict[str, tuple[str, str, float, int, Path]] = {}
+    for item in folders:
+        if not isinstance(item, dict) or str(item.get("mode") or "") != "index":
+            continue
+        fid = str(item.get("id") or "").strip()
+        raw_p = str(item.get("path") or "").strip()
+        if not fid or not raw_p:
+            continue
+        base = Path(raw_p).expanduser()
+        if not base.is_dir():
+            continue
+        base = base.resolve()
+        count_here = 0
+        for cur_root, dirs, files in os.walk(base, followlinks=False):
+            cur_path = Path(cur_root)
+            try:
+                rel_dir = cur_path.relative_to(base).parts
+            except ValueError:
+                dirs[:] = []
+                continue
+            if len(rel_dir) >= max_depth:
+                dirs[:] = []
+            else:
+                dirs[:] = sorted(d for d in dirs if not _is_denied((*rel_dir, d)))
+            for fname in sorted(files):
+                low = fname.lower()
+                if not low.endswith((*_INDEX_EXTS, ".json", ".py", ".sh")):
+                    continue
+                rel_parts = (*rel_dir, fname)
+                if _is_denied(rel_parts):
+                    continue
+                fp = cur_path / fname
+                try:
+                    if fp.is_symlink():
+                        continue
+                    resolved = fp.resolve()
+                    if not resolved.is_relative_to(base):
+                        continue
+                    st = resolved.stat()
+                except OSError:
+                    continue
+                if st.st_size <= 0 or st.st_size > max_file_bytes:
+                    continue
+                rel_str = "/".join(rel_parts)
+                key = f"{fid}::{rel_str}"
+                seen[key] = (fid, rel_str, float(st.st_mtime), int(st.st_size), resolved)
+                count_here += 1
+                if count_here >= max_files_per_folder:
+                    dirs[:] = []
+                    break
+
+    with _INDEX_LOCK:
+        conn = _connect(target_db)
+        try:
+            existing = {
+                row[0]: (float(row[1]), int(row[2]))
+                for row in conn.execute("SELECT key, mtime, size FROM shared_files")
+            }
+            for k in [key for key in existing if key not in seen]:
+                conn.execute("DELETE FROM shared_files WHERE key = ?", (k,))
+                conn.execute("DELETE FROM shared_docs WHERE key = ?", (k,))
+            added = 0
+            for key, (fid, rel_str, mtime, size, resolved) in seen.items():
+                prev = existing.get(key)
+                if prev is not None and abs(prev[0] - mtime) < 1e-6 and prev[1] == size:
+                    continue
+                try:
+                    raw = resolved.read_bytes()
+                    if b"\x00" in raw[:2048]:
+                        continue
+                    text = raw.decode("utf-8", errors="replace")
+                except OSError:
+                    continue
+                if prev is not None:
+                    conn.execute("DELETE FROM shared_docs WHERE key = ?", (key,))
+                else:
+                    added += 1
+                conn.execute(
+                    "INSERT OR REPLACE INTO shared_files(key, folder_id, path, mtime, size) VALUES (?, ?, ?, ?, ?)",
+                    (key, fid, rel_str, mtime, size),
+                )
+                conn.execute(
+                    "INSERT INTO shared_docs(key, folder_id, path, content) VALUES (?, ?, ?, ?)",
+                    (key, fid, rel_str, text),
+                )
+            conn.commit()
+            total = int(conn.execute("SELECT COUNT(*) FROM shared_files").fetchone()[0])
+        finally:
+            conn.close()
+    return {"ok": True, "db": str(target_db), "total": total, "added": added, "elapsed_ms": round((time.monotonic() - t0) * 1000.0, 1)}
+
+
+def search_shared_fts(
+    query: str,
+    folder_id: str = "",
+    max_hits: int = 10,
+    *,
+    db_path: Path | None = None,
+) -> list[dict[str, Any]]:
+    """Query indexed shared_docs table across user-shared folders."""
+    target = db_path or default_index_path()
+    if not target.is_file():
+        return []
+    variants = _fts_query_variants(query)
+    if not variants:
+        return []
+    cap = max(1, min(20, int(max_hits or 10)))
+    clean_fid = str(folder_id or "").strip()
+    try:
+        conn = sqlite3.connect(f"file:{target}?mode=ro", uri=True, timeout=2.0)
+        try:
+            has_table = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='shared_docs'").fetchone()
+            if not has_table:
+                return []
+            rows: list[Any] = []
+            for fts_q in variants:
+                if clean_fid:
+                    rows = conn.execute(
+                        "SELECT folder_id, path, snippet(shared_docs, 3, '', '', ' ... ', 20) "
+                        "FROM shared_docs WHERE shared_docs MATCH ? AND folder_id = ? ORDER BY bm25(shared_docs) LIMIT ?",
+                        (fts_q, clean_fid, cap),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT folder_id, path, snippet(shared_docs, 3, '', '', ' ... ', 20) "
+                        "FROM shared_docs WHERE shared_docs MATCH ? ORDER BY bm25(shared_docs) LIMIT ?",
+                        (fts_q, cap),
+                    ).fetchall()
+                if rows:
+                    break
+        finally:
+            conn.close()
+    except Exception:
+        return []
+    return [
+        {
+            "folder_id": str(fid),
+            "path": str(path),
+            "text": re.sub(r"\s+", " ", str(snip or "")).strip()[:200],
+        }
+        for fid, path, snip in rows
     ]
 
 

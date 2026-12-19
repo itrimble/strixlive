@@ -150,6 +150,55 @@ class EngineHandler(BaseHTTPRequestHandler):
                 res["amd_verified"] = False
                 self._json(200, res)
                 return
+            if path == "/v1/capabilities":
+                from halolive.mind.capabilities import capabilities_snapshot, get_approval_queue
+                from halolive.mind.mcp import get_mcp_manager
+
+                snap = capabilities_snapshot()
+                snap["pending_approvals"] = get_approval_queue().list_pending()
+                snap["mcp"] = get_mcp_manager().status()
+                snap["amd_verified"] = False
+                self._json(200, snap)
+                return
+            if path == "/v1/capabilities/approvals":
+                from halolive.mind.capabilities import get_approval_queue
+
+                self._json(200, {"ok": True, "pending": get_approval_queue().list_pending(), "amd_verified": False})
+                return
+            if path == "/v1/stage/card":
+                from halolive.mind.narration import get_stage_card
+
+                self._json(200, {**get_stage_card(), "amd_verified": False})
+                return
+            if path == "/v1/tutor/subjects":
+                from halolive.mind.tutor import list_subjects
+
+                self._json(200, {**list_subjects(), "amd_verified": False})
+                return
+            if path == "/v1/tutor/lessons":
+                from halolive.mind.tutor import list_lessons
+
+                qs = parse_qs(urlparse(self.path).query)
+                sid = str((qs.get("subject_id") or [""])[0] or "")
+                self._json(200, {**list_lessons(sid), "amd_verified": False})
+                return
+            if path == "/v1/dispatch/jobs":
+                from halolive.mind.agent_dispatcher import list_jobs
+
+                self._json(200, {**list_jobs(), "amd_verified": False})
+                return
+            if path == "/v1/vbd/status":
+                from halolive.mind.vbd_bridge import vbd_status
+
+                self._json(200, {**vbd_status(), "amd_verified": False})
+                return
+            if path == "/v1/vbd/dictations":
+                from halolive.mind.vbd_bridge import poll_dictations
+
+                qs = parse_qs(urlparse(self.path).query)
+                clear = str((qs.get("clear") or ["0"])[0]).lower() in ("1", "true", "yes")
+                self._json(200, {**poll_dictations(clear=clear), "amd_verified": False})
+                return
             if path == "/v1/motion/v2/status":
                 qs = parse_qs(urlparse(self.path).query)
                 ent = str((qs.get("entity") or [""])[0] or getattr(self.backend, "_entity", active_entity()))
@@ -179,6 +228,24 @@ class EngineHandler(BaseHTTPRequestHandler):
             self._json(exc.status, {"ok": False, "error": str(exc), "amd_verified": False})
         except EngineError as exc:
             self._json(exc.status, {"ok": False, "error": str(exc)})
+        except Exception as exc:
+            self._json(500, {"ok": False, "error": f"{type(exc).__name__}: {exc}", "amd_verified": False})
+
+    def do_DELETE(self) -> None:  # noqa: N802
+        parsed = urlparse(self.path)
+        raw = self._read_body()
+        try:
+            if parsed.path == "/v1/capabilities/folders":
+                from halolive.mind.capabilities import remove_shared_folder
+
+                qs = parse_qs(parsed.query)
+                fid = str((qs.get("id") or [""])[0] or (_json_body(raw).get("id") if raw else "") or "")
+                res = remove_shared_folder(fid)
+                self._json(200 if res.get("ok") else 404, {**res, "amd_verified": False})
+                return
+            self._json(404, {"ok": False, "error": f"no route {parsed.path}"})
+        except EngineError as exc:
+            self._json(exc.status, {"ok": False, "error": str(exc), "amd_verified": False})
         except Exception as exc:
             self._json(500, {"ok": False, "error": f"{type(exc).__name__}: {exc}", "amd_verified": False})
 
@@ -477,12 +544,170 @@ class EngineHandler(BaseHTTPRequestHandler):
                     return
                 self._json(501, {"ok": False, "error": "motion v2 unavailable", "amd_verified": False})
                 return
+            if path == "/v1/capabilities":
+                from halolive.mind.capabilities import capabilities_snapshot, update_capabilities
+                from halolive.mind.mcp import get_mcp_manager
+
+                body = _json_body(raw)
+                update_capabilities(body)
+                if body.get("reload_mcp") or "mcp_policies" in body or "search_providers" in body or "permissions" in body:
+                    mgr = get_mcp_manager()
+                    if body.get("reload_sync"):
+                        mgr.reload()
+                    else:
+                        threading.Thread(target=mgr.reload, daemon=True, name="halolive-mcp-reload").start()
+                snap = capabilities_snapshot()
+                snap["mcp"] = get_mcp_manager().status()
+                snap["amd_verified"] = False
+                self._json(200, snap)
+                return
+            if path == "/v1/capabilities/folders":
+                from halolive.mind.capabilities import upsert_shared_folder
+                from halolive.mind.projects_index import build_shared_folder_index
+
+                body = _json_body(raw)
+                res = upsert_shared_folder(body)
+                if res.get("ok") and (body.get("reindex") or (res.get("folder") or {}).get("mode") == "index"):
+                    res["index"] = build_shared_folder_index(res.get("shared_folders") or [])
+                self._json(200 if res.get("ok") else 400, {**res, "amd_verified": False})
+                return
+            if path == "/v1/capabilities/approvals/resolve":
+                from halolive.mind.capabilities import get_approval_queue
+
+                body = _json_body(raw)
+                resolved = get_approval_queue().resolve(
+                    str(body.get("id") or ""),
+                    bool(body.get("approved")),
+                    note=str(body.get("note") or ""),
+                )
+                if resolved is None:
+                    self._json(404, {"ok": False, "error": "approval request not found or already resolved", "amd_verified": False})
+                    return
+                self._json(200, {**resolved, "amd_verified": False})
+                return
+            if path == "/v1/stage/card":
+                from halolive.mind.narration import set_stage_card
+
+                body = _json_body(raw)
+                card = set_stage_card(
+                    str(body.get("kind") or "note"),
+                    str(body.get("title") or "Stage Card"),
+                    str(body.get("body") or body.get("content") or ""),
+                    spoken_summary=str(body.get("spoken_summary") or ""),
+                    metadata=body.get("metadata") if isinstance(body.get("metadata"), dict) else None,
+                )
+                self._json(200, {**card, "amd_verified": False})
+                return
+            if path == "/v1/stage/card/clear":
+                from halolive.mind.narration import clear_stage_card
+
+                self._json(200, {**clear_stage_card(), "amd_verified": False})
+                return
+            if path == "/v1/tutor/subjects":
+                from halolive.mind.tutor import create_subject
+
+                body = _json_body(raw)
+                res = create_subject(
+                    str(body.get("name") or ""),
+                    description=str(body.get("description") or ""),
+                    folder_ids=body.get("folder_ids") if isinstance(body.get("folder_ids"), list) else None,
+                )
+                self._json(200 if res.get("ok") else 400, {**res, "amd_verified": False})
+                return
+            if path == "/v1/tutor/lessons":
+                from halolive.mind.tutor import generate_lesson
+
+                body = _json_body(raw)
+                res = generate_lesson(
+                    str(body.get("subject_id") or body.get("subject") or "General"),
+                    str(body.get("topic") or ""),
+                    mode=str(body.get("mode") or "lesson"),
+                    use_llm=bool(body.get("use_llm", True)),
+                )
+                self._json(200 if res.get("ok") else 400, {**res, "amd_verified": False})
+                return
+            if path == "/v1/tutor/present":
+                from halolive.mind.tutor import present_slide
+
+                body = _json_body(raw)
+                res = present_slide(str(body.get("lesson_id") or ""), int(body.get("slide_index") or 0))
+                self._json(200 if res.get("ok") else 400, {**res, "amd_verified": False})
+                return
+            if path == "/v1/tutor/quiz":
+                from halolive.mind.tutor import check_quiz_answer
+
+                body = _json_body(raw)
+                res = check_quiz_answer(
+                    str(body.get("lesson_id") or ""),
+                    int(body.get("question_index") if "question_index" in body else body.get("q_idx") or 0),
+                    int(body.get("answer_index") or 0),
+                )
+                self._json(200 if res.get("ok") else 400, {**res, "amd_verified": False})
+                return
+            if path == "/v1/dispatch/run":
+                from halolive.mind.agent_dispatcher import dispatch_coding_agent
+
+                body = _json_body(raw)
+                res = dispatch_coding_agent(
+                    str(body.get("repo_path") or ""),
+                    str(body.get("task") or ""),
+                    agent=str(body.get("agent") or "claude"),
+                    branch_name=str(body.get("branch_name") or ""),
+                    run_async=bool(body.get("run_async", True)),
+                    require_approval=body.get("require_approval") if "require_approval" in body else None,
+                )
+                self._json(200 if res.get("ok") else 400, {**res, "amd_verified": False})
+                return
+            if path == "/v1/dispatch/cancel":
+                from halolive.mind.agent_dispatcher import cancel_job
+
+                body = _json_body(raw)
+                res = cancel_job(str(body.get("job_id") or body.get("id") or ""))
+                self._json(200 if res.get("ok") else 404, {**res, "amd_verified": False})
+                return
+            if path == "/v1/dispatch/cleanup":
+                from halolive.mind.agent_dispatcher import cleanup_job
+
+                body = _json_body(raw)
+                res = cleanup_job(str(body.get("job_id") or body.get("id") or ""))
+                self._json(200 if res.get("ok") else 404, {**res, "amd_verified": False})
+                return
+            if path == "/v1/vbd/dictate":
+                from halolive.mind.vbd_bridge import ingest_dictation
+
+                body = _json_body(raw)
+                res = ingest_dictation(
+                    str(body.get("text") or ""),
+                    auto_send=bool(body.get("auto_send", False)),
+                    source=str(body.get("source") or "vbd_handy"),
+                    speak_reply=str(body.get("speak_reply") or ""),
+                )
+                self._json(200 if res.get("ok") else 400, {**res, "amd_verified": False})
+                return
             self._json(404, {"ok": False, "error": f"no route {path}"})
         except BackendNotReady as exc:
             self._json(exc.status, {"ok": False, "error": str(exc), "amd_verified": False})
         except (EngineError, MindError) as exc:
             status = getattr(exc, "status", 400)
             self._json(status, {"ok": False, "error": str(exc), "amd_verified": False})
+        except Exception as exc:
+            self._json(500, {"ok": False, "error": f"{type(exc).__name__}: {exc}", "amd_verified": False})
+
+    def do_DELETE(self) -> None:  # noqa: N802
+        parsed = urlparse(self.path)
+        raw = self._read_body()
+        try:
+            if parsed.path == "/v1/capabilities/folders":
+                from halolive.mind.capabilities import remove_shared_folder
+
+                qs = parse_qs(parsed.query)
+                fid = str((qs.get("id") or [""])[0] or (_json_body(raw).get("id") if raw else "") or "")
+                res = remove_shared_folder(fid)
+                self._json(200 if res.get("ok") else 404, {**res, "amd_verified": False})
+                return
+            self._json(404, {"ok": False, "error": f"no route {parsed.path}"})
+        except EngineError as exc:
+            self._json(exc.status, {"ok": False, "error": str(exc), "amd_verified": False})
         except Exception as exc:
             self._json(500, {"ok": False, "error": f"{type(exc).__name__}: {exc}", "amd_verified": False})
 
@@ -790,13 +1015,17 @@ class _HaloHTTPServer(ThreadingHTTPServer):
 
 
 def serve(backend: EngineBackend, host: str, port: int) -> ThreadingHTTPServer:
+    from halolive.mind.agent_dispatcher import set_speak_callback
     from halolive.mind.tools import register_runtime_backend
+    from halolive.mind.vbd_bridge import set_vbd_speak_callback
 
     require_unverified(backend.health())
     EngineHandler.backend = backend
     httpd = _HaloHTTPServer((host, port), EngineHandler)
     actual_port = httpd.server_address[1]
     register_runtime_backend(backend, engine_url=f"http://{host}:{actual_port}")
+    set_speak_callback(lambda msg: backend.speak(msg, mood="warm"))
+    set_vbd_speak_callback(lambda msg: backend.speak(msg, mood="warm"))
     httpd.backend = backend  # type: ignore[attr-defined]
     httpd._transition_state = _ChunkTransitionState()  # type: ignore[attr-defined]
     return httpd

@@ -520,6 +520,110 @@ _PIP_ENHANCE_CSS = """
 .strix-mv2-box button:disabled { opacity: .48; cursor: default; }
 .strix-mv2-card video { width: 100%; border-radius: 8px; background: #000; aspect-ratio: 1; object-fit: cover; }
 .strix-mv2-card small { display: block; margin-top: 4px; font: 11px var(--mono, ui-monospace, monospace); color: #94a3b8; }
+#strixAccessBtn, #strixStageBtn {
+  height: 30px; padding: 0 11px; border-radius: 999px; border: 1px solid rgba(255,255,255,.16);
+  background: rgba(15,23,42,.78); color: #e2e8f0; font: 600 12px/1 system-ui,sans-serif;
+  cursor: pointer; backdrop-filter: blur(10px); display: inline-flex; align-items: center; gap: 6px;
+}
+#strixAccessBtn:hover, #strixStageBtn:hover { border-color: rgba(56,189,248,.6); color: #fff; }
+#strixAccessModal {
+  position: fixed; inset: 0; z-index: 90; background: rgba(2,6,23,.74); backdrop-filter: blur(10px);
+  display: flex; align-items: center; justify-content: center; padding: 20px;
+}
+#strixAccessModal[hidden] { display: none; }
+.strix-acc-shell {
+  width: min(920px, 96vw); height: min(640px, 88vh); border-radius: 18px; overflow: hidden;
+  background: #0f172a; border: 1px solid rgba(148,163,184,.25);
+  box-shadow: 0 28px 80px rgba(0,0,0,.65); display: grid; grid-template-columns: 225px minmax(0,1fr);
+  color: #f1f5f9; font-family: system-ui,-apple-system,sans-serif;
+}
+.strix-acc-side {
+  background: #0b1222; border-right: 1px solid rgba(148,163,184,.14);
+  padding: 16px 12px; display: flex; flex-direction: column; gap: 6px; overflow-y: auto;
+}
+.strix-acc-search {
+  width: 100%; height: 34px; border-radius: 9px; border: 1px solid rgba(148,163,184,.2);
+  background: rgba(15,23,42,.9); color: #f8fafc; padding: 0 10px; font-size: 13px; margin-bottom: 10px;
+}
+.strix-acc-nav {
+  text-align: left; padding: 9px 11px; border-radius: 9px; border: 0; background: transparent;
+  color: #cbd5e1; font-size: 13.5px; font-weight: 500; cursor: pointer; display: flex; align-items: center; justify-content: space-between;
+}
+.strix-acc-nav:hover { background: rgba(255,255,255,.06); color: #fff; }
+.strix-acc-nav.on { background: rgba(56,189,248,.16); color: #67e8f9; font-weight: 600; }
+.strix-acc-main { padding: 20px 24px; overflow-y: auto; display: flex; flex-direction: column; gap: 16px; }
+.strix-acc-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.strix-acc-top h2 { font-size: 16px; font-weight: 700; color: #f8fafc; margin: 0; }
+.strix-acc-close {
+  width: 30px; height: 30px; border-radius: 8px; border: 1px solid rgba(148,163,184,.2);
+  background: rgba(255,255,255,.05); color: #e2e8f0; cursor: pointer; font-size: 15px;
+}
+.strix-acc-hero {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 18px;
+  border-radius: 14px; background: rgba(30,41,59,.68); border: 1px solid rgba(148,163,184,.18);
+}
+.strix-acc-hero h3 { margin: 0 0 4px; font-size: 18px; color: #f8fafc; }
+.strix-acc-hero p { margin: 0; font-size: 13.5px; color: #cbd5e1; max-width: 470px; }
+.strix-ring { position: relative; width: 68px; height: 68px; flex: none; display: grid; place-items: center; }
+.strix-ring svg { position: absolute; inset: 0; transform: rotate(-90deg); }
+.strix-ring-txt { text-align: center; font: 700 13px/1.1 system-ui,sans-serif; color: #34d399; }
+.strix-ring-txt small { display: block; font-size: 10px; color: #cbd5e1; font-weight: 600; margin-top: 2px; }
+.strix-acc-list { display: flex; flex-direction: column; gap: 8px; }
+.strix-acc-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 12px 14px;
+  border-radius: 12px; background: rgba(30,41,59,.45); border: 1px solid rgba(148,163,184,.14);
+}
+.strix-acc-row strong { display: block; font-size: 14px; color: #f8fafc; }
+.strix-acc-row small { display: block; font-size: 12.5px; color: #94a3b8; margin-top: 2px; }
+.strix-pill {
+  padding: 5px 11px; border-radius: 999px; font: 600 12px/1 system-ui,sans-serif; border: 1px solid transparent; cursor: pointer;
+}
+.strix-pill.ok { background: rgba(16,185,129,.16); color: #34d399; border-color: rgba(52,211,153,.35); }
+.strix-pill.ask { background: rgba(245,158,11,.16); color: #fbbf24; border-color: rgba(251,191,36,.35); }
+.strix-pill.off { background: rgba(148,163,184,.12); color: #94a3b8; border-color: rgba(148,163,184,.25); }
+.strix-acc-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.strix-acc-inp, .strix-acc-sel {
+  height: 34px; border-radius: 8px; border: 1px solid rgba(148,163,184,.22); background: #0b1222;
+  color: #f8fafc; padding: 0 10px; font-size: 13px;
+}
+.strix-acc-inp { flex: 1 1 160px; }
+.strix-acc-btn {
+  height: 34px; padding: 0 13px; border-radius: 8px; border: 1px solid rgba(56,189,248,.45);
+  background: rgba(14,165,233,.22); color: #e0f2fe; font: 600 12.5px/1 system-ui,sans-serif; cursor: pointer;
+}
+.strix-acc-btn:hover { background: rgba(14,165,233,.34); }
+#strixStageCard {
+  position: fixed; top: 64px; right: 20px; width: min(410px, 92vw); max-height: calc(100vh - 150px);
+  z-index: 45; border-radius: 14px; background: rgba(11,18,34,.92); border: 1px solid rgba(103,149,219,.32);
+  box-shadow: 0 18px 46px rgba(0,0,0,.55); backdrop-filter: blur(14px); color: #f1f5f9;
+  display: flex; flex-direction: column; overflow: hidden;
+}
+#strixStageCard[hidden] { display: none; }
+.strix-stage-head {
+  padding: 11px 14px; background: rgba(15,23,42,.85); border-bottom: 1px solid rgba(148,163,184,.16);
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+.strix-stage-kind {
+  font: 700 11px/1 ui-monospace,monospace; text-transform: uppercase; padding: 3px 8px; border-radius: 999px;
+  background: rgba(34,211,238,.16); color: #67e8f9;
+}
+.strix-stage-body {
+  padding: 14px; overflow-y: auto; font-size: 13.5px; line-height: 1.5; color: #e2e8f0; white-space: pre-wrap;
+}
+.strix-stage-body pre {
+  margin: 8px 0; padding: 10px; border-radius: 8px; background: #060b16; border: 1px solid rgba(148,163,184,.18);
+  font: 12px/1.45 ui-monospace,monospace; overflow-x: auto; white-space: pre;
+}
+.strix-stage-foot {
+  padding: 10px 14px; border-top: 1px solid rgba(148,163,184,.14); display: flex; gap: 8px; flex-wrap: wrap; align-items: center;
+}
+#strixApprovalToast {
+  position: fixed; bottom: 84px; left: 50%; transform: translateX(-50%); z-index: 95;
+  width: min(460px, 92vw); padding: 14px 16px; border-radius: 14px; background: #172033;
+  border: 1px solid rgba(251,191,36,.48); box-shadow: 0 20px 50px rgba(0,0,0,.6); color: #f8fafc;
+}
+#strixApprovalToast[hidden] { display: none; }
+@media (max-width: 720px) { .strix-acc-shell { grid-template-columns: 1fr; } .strix-acc-side { border-right: 0; border-bottom: 1px solid rgba(148,163,184,.14); flex-direction: row; flex-wrap: wrap; } }
 """
 
 _PIP_ENHANCE_JS = """<script>
@@ -1557,6 +1661,484 @@ _PIP_ENHANCE_JS = """<script>
   }
 
   if (!pip.hidden && state) render(false);
+
+  /* ---- Access & Capabilities UI, Stage Narration Card & Interactive Approvals ---- */
+  if (topRight && !document.getElementById("strixAccessBtn")) {
+    const stageBtn = document.createElement("button");
+    stageBtn.id = "strixStageBtn";
+    stageBtn.type = "button";
+    stageBtn.textContent = "Stage";
+    stageBtn.title = "Toggle Plain-English Narration & Tutor Stage Card";
+    const accBtn = document.createElement("button");
+    accBtn.id = "strixAccessBtn";
+    accBtn.type = "button";
+    accBtn.textContent = "Access";
+    accBtn.title = "Permissions, Shared Folders, Web Search, MCP, Tutor & Coding Agents";
+    topRight.insertBefore(stageBtn, telPill ? telPill.nextSibling : topRight.firstChild);
+    topRight.insertBefore(accBtn, stageBtn.nextSibling);
+  }
+
+  let accModal = document.getElementById("strixAccessModal");
+  if (!accModal) {
+    accModal = document.createElement("div");
+    accModal.id = "strixAccessModal";
+    accModal.hidden = true;
+    accModal.innerHTML = `<div class="strix-acc-shell" role="dialog" aria-label="StrixLive Access and Capabilities">
+      <div class="strix-acc-side">
+        <input class="strix-acc-search" id="strixAccSearch" placeholder="Search capabilities...">
+        <button class="strix-acc-nav on" data-acc-tab="permissions">Permissions</button>
+        <button class="strix-acc-nav" data-acc-tab="folders">Shared Folders</button>
+        <button class="strix-acc-nav" data-acc-tab="search">Web Search &amp; MCP</button>
+        <button class="strix-acc-nav" data-acc-tab="tutor">Tutor Mode</button>
+        <button class="strix-acc-nav" data-acc-tab="agents">Coding Agents</button>
+        <button class="strix-acc-nav" data-acc-tab="voice">Voice &amp; Narration</button>
+      </div>
+      <div class="strix-acc-main" id="strixAccMain"></div>
+    </div>`;
+    document.body.append(accModal);
+  }
+
+  let stageCard = document.getElementById("strixStageCard");
+  if (!stageCard) {
+    stageCard = document.createElement("aside");
+    stageCard.id = "strixStageCard";
+    stageCard.hidden = true;
+    stageCard.innerHTML = `<div class="strix-stage-head">
+      <span class="strix-stage-kind" id="strixStageKind">NOTE</span>
+      <strong id="strixStageTitle" style="flex:1;font-size:13.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Stage Card</strong>
+      <button type="button" class="strix-acc-close" id="strixStageClose" title="Hide card">&times;</button>
+    </div>
+    <div class="strix-stage-body" id="strixStageBody"></div>
+    <div class="strix-stage-foot" id="strixStageFoot"></div>`;
+    document.body.append(stageCard);
+  }
+
+  let aprToast = document.getElementById("strixApprovalToast");
+  if (!aprToast) {
+    aprToast = document.createElement("div");
+    aprToast.id = "strixApprovalToast";
+    aprToast.hidden = true;
+    document.body.append(aprToast);
+  }
+
+  let curAccTab = "permissions";
+  let accFilter = "";
+  let capCache = null;
+
+  function ringSvg(enabled, total) {
+    const r = 27;
+    const c = 2 * Math.PI * r;
+    const pct = total > 0 ? Math.max(0, Math.min(1, enabled / total)) : 0;
+    const off = c * (1 - pct);
+    return `<div class="strix-ring">
+      <svg width="68" height="68" viewBox="0 0 68 68">
+        <circle cx="34" cy="34" r="${r}" fill="none" stroke="rgba(148,163,184,0.22)" stroke-width="6"></circle>
+        <circle cx="34" cy="34" r="${r}" fill="none" stroke="#10b981" stroke-width="6" stroke-linecap="round"
+          stroke-dasharray="${c.toFixed(1)}" stroke-dashoffset="${off.toFixed(1)}"></circle>
+      </svg>
+      <div class="strix-ring-txt">${enabled}/${total}<small>Enabled</small></div>
+    </div>`;
+  }
+
+  function pillClass(val) {
+    if (val === true || val === "enabled" || val === "allow" || val === "index") return "ok";
+    if (val === "ask" || val === "read_only") return "ask";
+    return "off";
+  }
+
+  function filterMatch(text) {
+    if (!accFilter) return true;
+    return String(text || "").toLowerCase().includes(accFilter);
+  }
+
+  async function postCaps(patch) {
+    const r = await fetch("/v1/capabilities", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    });
+    if (r.ok) capCache = await r.json();
+    await renderAccessModal();
+  }
+
+  async function renderAccessModal() {
+    const main = document.getElementById("strixAccMain");
+    if (!main) return;
+    if (!capCache) {
+      capCache = await fetch("/v1/capabilities").then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    }
+    const caps = capCache || { enabled_count: 0, total_count: 6, permissions: {}, search_providers: {}, shared_folders: [], mcp_policies: {}, narration: {}, keys: {}, mcp: { servers: [] } };
+    const perms = caps.permissions || {};
+    const searchP = caps.search_providers || {};
+    const keys = caps.keys || {};
+    const titles = {
+      permissions: "Permissions",
+      folders: "Shared Folders & Project RAG",
+      search: "Web Search & MCP Hub",
+      tutor: "Tutor Mode (Any Subject)",
+      agents: "Coding-Agent Worktree Dispatcher",
+      voice: "Voice Control & Plain-English Narration",
+    };
+
+    let bodyHtml = `<div class="strix-acc-top"><h2>${escHtml(titles[curAccTab] || "Access")}</h2><button type="button" class="strix-acc-close" id="strixAccCloseBtn">&times;</button></div>`;
+    bodyHtml += `<div class="strix-acc-hero"><div><h3>Control what StrixLive can see and do</h3><p>Enable local knowledge folders, live multi-engine search, computer use, tutor slides, and isolated worktree coding agents. Destructive actions prompt for approval.</p></div>${ringSvg(caps.enabled_count || 0, caps.total_count || 6)}</div>`;
+
+    if (curAccTab === "permissions") {
+      const boolRows = [
+        ["web_search", "Web Search", "Allow live lookup across Brave, Exa, Tavily, Serper & fallback search"],
+        ["local_files", "Shared Folders & Files", "Read and index approved folders while keeping secrets and *tax* blocked"],
+        ["camera_vision", "Camera Vision", "Attach USB webcam or browser frames only on visual questions"],
+        ["memory", "Persistent Memory", "Save and recall user facts, project progress, and episodic summaries"],
+      ];
+      bodyHtml += `<div class="strix-acc-list">`;
+      for (const [k, lbl, desc] of boolRows) {
+        if (!filterMatch(lbl + " " + desc)) continue;
+        const on = Boolean(perms[k]);
+        bodyHtml += `<div class="strix-acc-row"><div><strong>${lbl}</strong><small>${desc}</small></div><button type="button" class="strix-pill ${on ? "ok" : "off"}" data-perm-bool="${k}">${on ? "Enabled" : "Off"}</button></div>`;
+      }
+      const modeRows = [
+        ["computer_use", "Computer Use (Cua Driver)", "Control apps via accessibility tree & typed browser automation", ["off", "read_only", "ask"]],
+        ["coding_agents", "Coding Agents (Worktrees)", "Launch Claude Code / Codex in isolated git worktrees", ["off", "ask", "allow"]],
+        ["destructive_policy", "Terminal & Destructive Writes", "Policy for shell commands and mutating MCP actions", ["block", "ask", "allow"]],
+      ];
+      for (const [k, lbl, desc, opts] of modeRows) {
+        if (!filterMatch(lbl + " " + desc)) continue;
+        const cur = String(perms[k] || opts[0]);
+        bodyHtml += `<div class="strix-acc-row"><div><strong>${lbl}</strong><small>${desc}</small></div><select class="strix-acc-sel" data-perm-mode="${k}">${opts.map((o) => `<option value="${o}" ${o === cur ? "selected" : ""}>${o.replace("_", " ")}</option>`).join("")}</select></div>`;
+      }
+      bodyHtml += `</div>`;
+    } else if (curAccTab === "folders") {
+      const folders = caps.shared_folders || [];
+      bodyHtml += `<div class="strix-acc-form">
+        <input class="strix-acc-inp" id="strixFldLabel" placeholder="Label (e.g. Cyber Notes)">
+        <input class="strix-acc-inp" id="strixFldPath" placeholder="/path/to/folder">
+        <select class="strix-acc-sel" id="strixFldMode"><option value="index">Read + Index</option><option value="read_only">Read-Only</option><option value="off">Off</option></select>
+        <button type="button" class="strix-acc-btn" id="strixFldAddBtn">Share Folder</button>
+      </div><div class="strix-acc-list">`;
+      for (const f of folders) {
+        if (!filterMatch((f.label || "") + " " + (f.path || ""))) continue;
+        bodyHtml += `<div class="strix-acc-row"><div><strong>${escHtml(f.label)}</strong><small>${escHtml(f.path)}</small></div>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <span class="strix-pill ${pillClass(f.mode)}">${escHtml(f.mode)}</span>
+            <button type="button" class="strix-acc-btn" data-fld-del="${escHtml(f.id)}">Remove</button>
+          </div></div>`;
+      }
+      bodyHtml += `</div>`;
+    } else if (curAccTab === "search") {
+      const providers = [
+        ["brave_mcp", "Brave Search MCP", "@modelcontextprotocol/server-brave-search", keys.brave],
+        ["brave_api", "Brave Web Search API", "Direct REST search fallback", keys.brave],
+        ["exa", "Exa.ai Search", "Neural & research page search", keys.exa],
+        ["tavily", "Tavily Search", "AI web & citation search", keys.tavily],
+        ["serper", "Serper.dev Google SERP", "Fast organic web search", keys.serper],
+        ["ddgs_fallback", "DuckDuckGo / Wiki Fallback", "Keyless backup search", true],
+      ];
+      bodyHtml += `<div class="strix-acc-list">`;
+      for (const [k, lbl, desc, hasKey] of providers) {
+        if (!filterMatch(lbl + " " + desc)) continue;
+        const on = Boolean(searchP[k]);
+        bodyHtml += `<div class="strix-acc-row"><div><strong>${lbl} <span style="font-size:11px;color:${hasKey ? "#34d399" : "#94a3b8"}">(${hasKey ? "Key Ready" : "No Key"})</span></strong><small>${desc}</small></div>
+          <button type="button" class="strix-pill ${on ? "ok" : "off"}" data-search-toggle="${k}">${on ? "Enabled" : "Off"}</button></div>`;
+      }
+      const mcpServers = (caps.mcp && caps.mcp.servers) || [];
+      for (const s of mcpServers) {
+        bodyHtml += `<div class="strix-acc-row"><div><strong>MCP · ${escHtml(s.name)}</strong><small>${s.connected ? `${s.tools} tools active` : (s.error || "disconnected")}</small></div>
+          <span class="strix-pill ${s.connected ? "ok" : "off"}">${s.connected ? "Connected" : "Idle"}</span></div>`;
+      }
+      bodyHtml += `</div><div><button type="button" class="strix-acc-btn" id="strixMcpReloadBtn">Reload MCP Servers</button></div>`;
+    } else if (curAccTab === "tutor") {
+      const [subsRes, lesRes] = await Promise.all([
+        fetch("/v1/tutor/subjects").then((r) => (r.ok ? r.json() : { subjects: [] })).catch(() => ({ subjects: [] })),
+        fetch("/v1/tutor/lessons").then((r) => (r.ok ? r.json() : { lessons: [] })).catch(() => ({ lessons: [] })),
+      ]);
+      const subs = subsRes.subjects || [];
+      const lessons = lesRes.lessons || [];
+      const folders = caps.shared_folders || [];
+      bodyHtml += `<div class="strix-acc-form">
+        <input class="strix-acc-inp" id="strixTutSubject" placeholder="Subject (e.g. Cybersecurity, Linux, Rust)">
+        <input class="strix-acc-inp" id="strixTutTopic" placeholder="Lesson Topic (e.g. WireGuard & NAT)">
+        <select class="strix-acc-sel" id="strixTutFolder"><option value="">All Shared Folders</option>${folders.map((f) => `<option value="${escHtml(f.id)}">${escHtml(f.label)}</option>`).join("")}</select>
+        <button type="button" class="strix-acc-btn" id="strixTutGenBtn">Teach / Present</button>
+      </div><div class="strix-acc-list">`;
+      for (const l of lessons.slice(0, 6)) {
+        bodyHtml += `<div class="strix-acc-row"><div><strong>${escHtml(l.topic)}</strong><small>${escHtml(l.subject_id)} · ${l.slide_count} slides · ${l.quiz_count} quiz Qs</small></div>
+          <button type="button" class="strix-acc-btn" data-tut-open="${escHtml(l.id)}">Present</button></div>`;
+      }
+      if (!lessons.length && subs.length) {
+        for (const s of subs) {
+          bodyHtml += `<div class="strix-acc-row"><div><strong>${escHtml(s.name)}</strong><small>${escHtml(s.description || "Ready for lesson")}</small></div></div>`;
+        }
+      }
+      bodyHtml += `</div>`;
+    } else if (curAccTab === "agents") {
+      const jobsRes = await fetch("/v1/dispatch/jobs").then((r) => (r.ok ? r.json() : { jobs: [] })).catch(() => ({ jobs: [] }));
+      const jobs = jobsRes.jobs || [];
+      bodyHtml += `<div class="strix-acc-form">
+        <select class="strix-acc-sel" id="strixAgCli"><option value="claude">Claude Code</option><option value="codex">Codex CLI</option></select>
+        <input class="strix-acc-inp" id="strixAgRepo" placeholder="Repo path or project name (e.g. halolive-0.2)">
+        <input class="strix-acc-inp" id="strixAgTask" placeholder="Task for isolated git worktree...">
+        <button type="button" class="strix-acc-btn" id="strixAgLaunchBtn">Launch Worktree</button>
+      </div><div class="strix-acc-list">`;
+      for (const j of jobs.slice(0, 8)) {
+        bodyHtml += `<div class="strix-acc-row"><div><strong>${escHtml(j.agent)} · ${escHtml(j.repo_name)} (${escHtml(j.status)})</strong><small>${escHtml(j.branch)} — ${escHtml(j.task)}</small></div>
+          <button type="button" class="strix-acc-btn" data-job-clean="${escHtml(j.id)}">Cleanup</button></div>`;
+      }
+      bodyHtml += `</div>`;
+    } else if (curAccTab === "voice") {
+      const nar = caps.narration || {};
+      const vbd = await fetch("/v1/vbd/status").then((r) => (r.ok ? r.json() : {})).catch(() => ({}));
+      bodyHtml += `<div class="strix-acc-list">
+        <div class="strix-acc-row"><div><strong>Plain-English Narration Card</strong><small>Show clean diffs, errors, and slides on stage while speaking simple explanations</small></div>
+          <button type="button" class="strix-pill ${nar.plain_english_card ? "ok" : "off"}" data-nar-toggle="plain_english_card">${nar.plain_english_card ? "Enabled" : "Off"}</button></div>
+        <div class="strix-acc-row"><div><strong>VBD Voice / Handy Bridge</strong><small>Hotkey: ${escHtml(vbd.handy_hotkey || "Left Command")} · Webhook: <code>POST /v1/vbd/dictate</code></small></div>
+          <button type="button" class="strix-pill ${nar.vbd_voice_bridge ? "ok" : "off"}" data-nar-toggle="vbd_voice_bridge">${nar.vbd_voice_bridge ? "Enabled" : "Off"}</button></div>
+      </div>
+      <div class="strix-acc-form">
+        <input class="strix-acc-inp" id="strixVbdTestTxt" placeholder="Send test dictated phrase into StrixLive...">
+        <button type="button" class="strix-acc-btn" id="strixVbdSendBtn">Send Dictation</button>
+      </div>`;
+    }
+
+    main.innerHTML = bodyHtml;
+
+    const closeBtn = document.getElementById("strixAccCloseBtn");
+    if (closeBtn) closeBtn.addEventListener("click", () => { accModal.hidden = true; });
+    main.querySelectorAll("[data-perm-bool]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const k = btn.dataset.permBool;
+        postCaps({ permissions: { [k]: !perms[k] }, reload_mcp: k === "web_search" });
+      });
+    });
+    main.querySelectorAll("[data-perm-mode]").forEach((sel) => {
+      sel.addEventListener("change", () => {
+        const k = sel.dataset.permMode;
+        postCaps({ permissions: { [k]: sel.value }, reload_mcp: k === "computer_use" });
+      });
+    });
+    main.querySelectorAll("[data-search-toggle]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const k = btn.dataset.searchToggle;
+        postCaps({ search_providers: { [k]: !searchP[k] }, reload_mcp: k === "brave_mcp" });
+      });
+    });
+    main.querySelectorAll("[data-nar-toggle]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const k = btn.dataset.narToggle;
+        const cur = Boolean((caps.narration || {})[k]);
+        postCaps({ narration: { [k]: !cur } });
+      });
+    });
+    const addFldBtn = document.getElementById("strixFldAddBtn");
+    if (addFldBtn) {
+      addFldBtn.addEventListener("click", async () => {
+        const label = document.getElementById("strixFldLabel").value.trim();
+        const path = document.getElementById("strixFldPath").value.trim();
+        const mode = document.getElementById("strixFldMode").value;
+        if (!path) return;
+        await fetch("/v1/capabilities/folders", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ label: label || path.split("/").pop(), path, mode, reindex: mode === "index" }),
+        });
+        capCache = null;
+        await renderAccessModal();
+      });
+    }
+    main.querySelectorAll("[data-fld-del]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        await fetch(`/v1/capabilities/folders?id=${encodeURIComponent(btn.dataset.fldDel)}`, { method: "DELETE" });
+        capCache = null;
+        await renderAccessModal();
+      });
+    });
+    const mcpReload = document.getElementById("strixMcpReloadBtn");
+    if (mcpReload) mcpReload.addEventListener("click", () => postCaps({ reload_mcp: true, reload_sync: true }));
+
+    const tutBtn = document.getElementById("strixTutGenBtn");
+    if (tutBtn) {
+      tutBtn.addEventListener("click", async () => {
+        const sub = document.getElementById("strixTutSubject").value.trim() || "General";
+        const topic = document.getElementById("strixTutTopic").value.trim();
+        const fid = document.getElementById("strixTutFolder").value;
+        if (!topic) return;
+        await fetch("/v1/tutor/subjects", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: sub, folder_ids: fid ? [fid] : [] }),
+        });
+        await fetch("/v1/tutor/lessons", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ subject: sub, topic }),
+        });
+        await refreshStageCard(true);
+        await renderAccessModal();
+      });
+    }
+    main.querySelectorAll("[data-tut-open]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        await fetch("/v1/tutor/present", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ lesson_id: btn.dataset.tutOpen, slide_index: 0 }),
+        });
+        accModal.hidden = true;
+        await refreshStageCard(true);
+      });
+    });
+
+    const agBtn = document.getElementById("strixAgLaunchBtn");
+    if (agBtn) {
+      agBtn.addEventListener("click", async () => {
+        const agent = document.getElementById("strixAgCli").value;
+        const repo_path = document.getElementById("strixAgRepo").value.trim();
+        const task = document.getElementById("strixAgTask").value.trim();
+        if (!task) return;
+        await fetch("/v1/dispatch/run", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ agent, repo_path, task }),
+        });
+        await refreshStageCard(true);
+        await renderAccessModal();
+      });
+    }
+    main.querySelectorAll("[data-job-clean]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        await fetch("/v1/dispatch/cleanup", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ job_id: btn.dataset.jobClean }),
+        });
+        await renderAccessModal();
+      });
+    });
+    const vbdBtn = document.getElementById("strixVbdSendBtn");
+    if (vbdBtn) {
+      vbdBtn.addEventListener("click", async () => {
+        const text = document.getElementById("strixVbdTestTxt").value.trim();
+        if (!text) return;
+        await fetch("/v1/vbd/dictate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text, source: "ui_test" }),
+        });
+        await refreshStageCard(true);
+      });
+    }
+  }
+
+  accModal.querySelectorAll("[data-acc-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      curAccTab = btn.dataset.accTab;
+      accModal.querySelectorAll("[data-acc-tab]").forEach((b) => b.classList.toggle("on", b === btn));
+      renderAccessModal();
+    });
+  });
+  const accSearch = document.getElementById("strixAccSearch");
+  if (accSearch) {
+    accSearch.addEventListener("input", () => {
+      accFilter = accSearch.value.trim().toLowerCase();
+      renderAccessModal();
+    });
+  }
+  accModal.addEventListener("click", (e) => { if (e.target === accModal) accModal.hidden = true; });
+  const accOpenBtn = document.getElementById("strixAccessBtn");
+  if (accOpenBtn) {
+    accOpenBtn.addEventListener("click", () => {
+      capCache = null;
+      accModal.hidden = false;
+      renderAccessModal();
+    });
+  }
+
+  let lastCardId = "";
+  async function refreshStageCard(forceShow = false) {
+    try {
+      const r = await fetch("/v1/stage/card");
+      if (!r.ok) return;
+      const d = await r.json();
+      if (!d.active || !d.card) {
+        if (forceShow) stageCard.hidden = true;
+        return;
+      }
+      const c = d.card;
+      const changed = c.id !== lastCardId;
+      lastCardId = c.id;
+      document.getElementById("strixStageKind").textContent = String(c.kind || "NOTE").toUpperCase();
+      document.getElementById("strixStageTitle").textContent = c.title || "Stage";
+      const safeBody = escHtml(c.body || "").replace(/```([\\s\\S]*?)```/g, (_, code) => `<pre>${code}</pre>`);
+      document.getElementById("strixStageBody").innerHTML = safeBody;
+      const foot = document.getElementById("strixStageFoot");
+      const meta = c.metadata || {};
+      if (meta.lesson_id) {
+        const idx = Number(meta.slide_index || 0);
+        const cnt = Number(meta.slide_count || 1);
+        foot.innerHTML = `<button type="button" class="strix-acc-btn" id="strixSlidePrev" ${idx <= 0 ? "disabled" : ""}>Prev</button>
+          <span style="font-size:12px;color:#94a3b8;">Slide ${idx + 1}/${cnt}</span>
+          <button type="button" class="strix-acc-btn" id="strixSlideNext" ${idx >= cnt - 1 ? "disabled" : ""}>Next</button>`;
+        const prevBtn = document.getElementById("strixSlidePrev");
+        const nextBtn = document.getElementById("strixSlideNext");
+        if (prevBtn) prevBtn.addEventListener("click", async () => {
+          await fetch("/v1/tutor/present", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ lesson_id: meta.lesson_id, slide_index: Math.max(0, idx - 1) }) });
+          refreshStageCard(true);
+        });
+        if (nextBtn) nextBtn.addEventListener("click", async () => {
+          await fetch("/v1/tutor/present", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ lesson_id: meta.lesson_id, slide_index: Math.min(cnt - 1, idx + 1) }) });
+          refreshStageCard(true);
+        });
+      } else {
+        foot.innerHTML = `<button type="button" class="strix-acc-btn" id="strixCardClear">Dismiss</button>`;
+        const clr = document.getElementById("strixCardClear");
+        if (clr) clr.addEventListener("click", async () => {
+          await fetch("/v1/stage/card/clear", { method: "POST" });
+          stageCard.hidden = true;
+        });
+      }
+      if (forceShow || changed) stageCard.hidden = false;
+    } catch {}
+  }
+
+  const stageBtnEl = document.getElementById("strixStageBtn");
+  if (stageBtnEl) {
+    stageBtnEl.addEventListener("click", () => {
+      if (stageCard.hidden) refreshStageCard(true);
+      else stageCard.hidden = true;
+    });
+  }
+  const stageCloseEl = document.getElementById("strixStageClose");
+  if (stageCloseEl) stageCloseEl.addEventListener("click", () => { stageCard.hidden = true; });
+
+  async function pollApprovals() {
+    if (document.hidden) return;
+    try {
+      const r = await fetch("/v1/capabilities/approvals");
+      if (!r.ok) return;
+      const d = await r.json();
+      const pending = d.pending || [];
+      if (!pending.length) { aprToast.hidden = true; return; }
+      const item = pending[0];
+      aprToast.hidden = false;
+      aprToast.innerHTML = `<div style="font-size:12px;color:#fbbf24;font-weight:700;margin-bottom:4px;">APPROVAL REQUIRED · ${escHtml(item.source || "tool")}</div>
+        <div style="font-size:13.5px;margin-bottom:10px;">${escHtml(item.summary || item.tool)}</div>
+        <div style="display:flex;gap:8px;justify-content:flex-end;">
+          <button type="button" class="strix-pill off" id="strixAprDeny">Deny</button>
+          <button type="button" class="strix-pill ok" id="strixAprAllow">Approve Once</button>
+        </div>`;
+      document.getElementById("strixAprAllow").addEventListener("click", async () => {
+        await fetch("/v1/capabilities/approvals/resolve", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: item.id, approved: true }) });
+        pollApprovals();
+      });
+      document.getElementById("strixAprDeny").addEventListener("click", async () => {
+        await fetch("/v1/capabilities/approvals/resolve", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: item.id, approved: false }) });
+        pollApprovals();
+      });
+    } catch {}
+  }
+
+  refreshStageCard(false);
+  setInterval(() => refreshStageCard(false), 3000);
+  setInterval(pollApprovals, 1500);
 })();
 </script>
 """
@@ -1900,6 +2482,11 @@ def _install_strixlive_branding(app: Any, sparklive_root: Path, *, engine_url: s
         if proxy_base and (
             request.path.startswith("/v1/memory/")
             or request.path.startswith("/v1/motion/v2/")
+            or request.path.startswith("/v1/capabilities")
+            or request.path.startswith("/v1/tutor/")
+            or request.path.startswith("/v1/stage/")
+            or request.path.startswith("/v1/dispatch/")
+            or request.path.startswith("/v1/vbd/")
             or request.path in ("/v1/live/voice_ref", "/v1/images/generations")
         ):
             import aiohttp

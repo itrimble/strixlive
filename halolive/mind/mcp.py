@@ -27,6 +27,35 @@ DEFAULT_MCP_CONFIG_PATH = Path.home() / ".config" / "halolive" / "mcp.json"
 
 _CAMEL_BOUNDARY_RE = re.compile(r"([a-z0-9])([A-Z])")
 _SANITIZE_NAME_RE = re.compile(r"[^a-zA-Z0-9_-]+")
+_ENV_REF_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+_CUA_ACTION_TOOLS = frozenset(
+    {
+        "click",
+        "double_click",
+        "right_click",
+        "move_cursor",
+        "drag",
+        "scroll",
+        "type_text",
+        "press_key",
+        "hotkey",
+        "set_value",
+        "invoke_menu",
+        "launch_app",
+        "kill_app",
+        "set_window_frame",
+        "bring_to_front",
+        "browser_click",
+        "browser_type",
+        "browser_pointer",
+        "browser_navigate",
+        "browser_select",
+        "browser_set_input_files",
+        "clipboard_write",
+        "run_steps",
+        "run_script",
+    }
+)
 _WRITE_KEYWORDS = frozenset(
     {
         "write",
@@ -76,7 +105,10 @@ def mcp_config_path() -> Path:
 
 
 def is_destructive_tool_name(name: str) -> bool:
-    """Return True if a tool name contains a write/destructive verb token."""
+    """Return True if a tool name contains a write/destructive verb or GUI input action."""
+    raw = (name or "").strip().lower()
+    if raw in _CUA_ACTION_TOOLS:
+        return True
     split = _CAMEL_BOUNDARY_RE.sub(r"\1_\2", (name or "").strip()).lower()
     tokens = [tok for tok in re.split(r"[^a-z0-9]+", split) if tok]
     for tok in tokens:
@@ -85,6 +117,27 @@ def is_destructive_tool_name(name: str) -> bool:
         if tok.endswith("s") and len(tok) > 3 and tok[:-1] in _WRITE_KEYWORDS:
             return True
     return False
+
+
+def _read_agent_keyfile_var(var_name: str) -> str:
+    kdir = Path.home() / ".config" / "agent-keys"
+    if not kdir.is_dir():
+        return ""
+    for p in sorted(kdir.glob("*.env")):
+        try:
+            for line in p.read_text(encoding="utf-8", errors="ignore").splitlines():
+                s = line.strip()
+                if s.startswith("export "):
+                    s = s[7:].strip()
+                if s.startswith(f"{var_name}="):
+                    return s.split("=", 1)[1].strip().strip("'\"")
+        except OSError:
+            continue
+    return ""
+
+
+def _expand_env_refs(value: str) -> str:
+    return _ENV_REF_RE.sub(lambda m: os.environ.get(m.group(1)) or _read_agent_keyfile_var(m.group(1)), value)
 
 
 def is_tool_allowed(
@@ -250,9 +303,9 @@ def load_mcp_config(path: Path | None = None) -> dict[str, dict[str, Any]]:
         raw_args = entry.get("args") or []
         args = [str(a) for a in raw_args] if isinstance(raw_args, list) else []
         raw_env = entry.get("env") or {}
-        env = {str(k): str(v) for k, v in raw_env.items()} if isinstance(raw_env, dict) else {}
+        env = {str(k): _expand_env_refs(str(v)) for k, v in raw_env.items()} if isinstance(raw_env, dict) else {}
         raw_hdrs = entry.get("headers") or {}
-        hdrs = {str(k): str(v) for k, v in raw_hdrs.items()} if isinstance(raw_hdrs, dict) else {}
+        hdrs = {str(k): _expand_env_refs(str(v)) for k, v in raw_hdrs.items()} if isinstance(raw_hdrs, dict) else {}
         allow_raw = entry.get("allow_tools")
         if allow_raw is None:
             allow_raw = entry.get("allowTools")
@@ -657,15 +710,42 @@ class MCPManager:
             t.join(timeout=timeout_s)
 
     def reload(self) -> dict[str, Any]:
+        from halolive.mind.capabilities import load_capabilities
+
         cfg_map = load_mcp_config(self._config_path)
+        caps = load_capabilities()
+        perms = caps.get("permissions") or {}
+        search_p = caps.get("search_providers") or {}
+        mcp_policies = caps.get("mcp_policies") or {}
+
         new_clients: dict[str, StdioMCPClient | HttpMCPClient] = {}
         new_schemas: list[dict[str, Any]] = []
-        new_routes: dict[str, tuple[str, str, float]] = {}
+        new_routes: dict[str, tuple[str, str, float, bool]] = {}
         new_blocked: dict[str, list[str]] = {}
         new_errors: dict[str, str] = {}
         used_names: set[str] = set()
 
         for srv_name, cfg in cfg_map.items():
+            pol = mcp_policies.get(srv_name) if isinstance(mcp_policies.get(srv_name), dict) else {}
+            if pol and pol.get("enabled") is False:
+                continue
+            if srv_name == "brave-search" and (perms.get("web_search") is False or search_p.get("brave_mcp") is False):
+                continue
+            if srv_name == "cua-driver" and str(perms.get("computer_use") or "read_only") == "off":
+                continue
+
+            write_policy = str(pol.get("write_policy") or "block").strip().lower()
+            if srv_name == "cua-driver":
+                cua_mode = str(perms.get("computer_use") or "read_only").strip().lower()
+                if cua_mode == "read_only":
+                    write_policy = "block"
+                elif cua_mode == "ask":
+                    write_policy = "ask"
+
+            allow_writes_arg = cfg.get("allow_writes")
+            if write_policy in ("ask", "allow"):
+                allow_writes_arg = True
+
             transport = cfg["transport"]
             client: StdioMCPClient | HttpMCPClient
             if transport in ("http", "sse", "streamable_http", "streamable-http"):
@@ -684,14 +764,20 @@ class MCPManager:
                         remote_name,
                         allow_tools=cfg.get("allow_tools"),
                         deny_tools=cfg.get("deny_tools"),
-                        allow_writes=cfg.get("allow_writes"),
+                        allow_writes=allow_writes_arg,
                     ):
                         blocked_here.append(remote_name)
                         continue
                     schema = mcp_tool_to_openai_schema(srv_name, tdef, used_names=used_names)
                     full_name = str(schema["function"]["name"])
+                    needs_approval = bool(write_policy == "ask" and is_destructive_tool_name(remote_name))
                     new_schemas.append(schema)
-                    new_routes[full_name] = (srv_name, remote_name, float(cfg.get("timeout_s") or DEFAULT_MCP_TIMEOUT_S))
+                    new_routes[full_name] = (
+                        srv_name,
+                        remote_name,
+                        float(cfg.get("timeout_s") or DEFAULT_MCP_TIMEOUT_S),
+                        needs_approval,
+                    )
                 if blocked_here:
                     new_blocked[srv_name] = blocked_here
             except Exception as exc:
@@ -732,14 +818,33 @@ class MCPManager:
             client = self._clients.get(route[0]) if route else None
         if route is None or client is None:
             return {"ok": False, "error": f"MCP tool {full_name!r} is not connected"}
-        _srv_name, remote_name, timeout_s = route
+        srv_name, remote_name, timeout_s, needs_approval = route
+        if needs_approval:
+            from halolive.mind.capabilities import get_approval_queue
+
+            summary = f"Allow {srv_name}.{remote_name}({json.dumps(arguments, ensure_ascii=False)[:180]})?"
+            decision = get_approval_queue().request_approval(
+                full_name,
+                summary,
+                source=f"mcp:{srv_name}",
+                arguments=arguments,
+            )
+            if not decision.get("approved"):
+                return {
+                    "ok": False,
+                    "denied": True,
+                    "server": srv_name,
+                    "tool": remote_name,
+                    "reason": str(decision.get("reason") or "denied"),
+                    "error": f"User did not approve {srv_name}.{remote_name}",
+                }
         return client.call_tool(remote_name, arguments, timeout_s=timeout_s)
 
     def status(self) -> dict[str, Any]:
         with self._lock:
             servers: list[dict[str, Any]] = []
             counts: dict[str, int] = {}
-            for srv_name, _remote, _to in self._routes.values():
+            for srv_name, _remote, _to, _ask in self._routes.values():
                 counts[srv_name] = counts.get(srv_name, 0) + 1
             for srv_name in self._configured_servers:
                 connected = srv_name in self._clients and bool(self._clients[srv_name].connected)

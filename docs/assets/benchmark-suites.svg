@@ -1,41 +1,45 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 410" width="1200" height="410" role="img" aria-label="StrixLive 50-Prompt Evaluation Suites bench50_v2, v3, and v4">
-  <rect width="1200" height="410" rx="18" fill="#0b101b"/>
-  <rect x="1" y="1" width="1198" height="408" rx="17" fill="none" stroke="#1e293b" stroke-width="1.5"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 500" width="1200" height="500" role="img" aria-label="StrixLive Evaluation Suites bench50_v2, v3, v4, and bench62_v5 on strix1">
+  <rect width="1200" height="500" rx="18" fill="#0b101b"/>
+  <rect x="1" y="1" width="1198" height="498" rx="17" fill="none" stroke="#1e293b" stroke-width="1.5"/>
 
   <text x="44" y="44" fill="#f8fafc" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="22" font-weight="700">
-    StrixLive End-to-End 50-Prompt Evaluation Scores (strix1 · Amanda · Kokoro · 35B MoE)
+    StrixLive End-to-End Evaluation Progression (strix1 · Amanda · 35B MoE)
   </text>
   <text x="44" y="68" fill="#94a3b8" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13.5">
-    Automated 88-point score across #1–#44 (2 = full pass, 1 = partial constraint miss, 0 = hard failure / wrong tool / leak)
+    Automated #1–#44 (88 pts) + bench62_v5 A7–A18 Parakeet TTS roundtrips (24 pts = 112 max) · Zero skipped assertions
   </text>
 
-  <!-- Chart area -->
   <g font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
-    <!-- bench50_v2 -->
-    <rect x="44" y="96" width="1112" height="84" rx="12" fill="#111827" stroke="#1e293b"/>
+    <rect x="44" y="96" width="1112" height="86" rx="12" fill="#111827" stroke="#1e293b"/>
     <text x="64" y="128" fill="#f8fafc" font-size="16" font-weight="700">bench50_v2</text>
     <text x="64" y="150" fill="#94a3b8" font-size="12.5">Accuracy, ASR, TTS, Barge-In, Session Recall</text>
-    <rect x="360" y="114" width="600" height="28" rx="8" fill="#1e293b"/>
-    <rect x="360" y="114" width="559" height="28" rx="8" fill="#34d399"/>
-    <text x="976" y="134" fill="#f8fafc" font-family="ui-monospace, monospace" font-size="16" font-weight="800">82 / 88 (93.2%)</text>
-    <text x="360" y="164" fill="#94a3b8" font-size="12">Latest: 82/88 (39×2, 4×1, 1×0) · Peak: 83/88 (39×2, 5×1, 0×0) · Barge-in stop: 0.8–3.0 ms</text>
+    <rect x="360" y="114" width="580" height="28" rx="8" fill="#1e293b"/>
+    <rect x="360" y="114" width="540" height="28" rx="8" fill="#34d399"/>
+    <text x="958" y="134" fill="#f8fafc" font-family="ui-monospace, monospace" font-size="16" font-weight="800">82 / 88 (93.2%)</text>
+    <text x="360" y="164" fill="#94a3b8" font-size="12">Peak 83/88 · 5/5 technical names · Spanish switch · Barge-in 0.8–2.0 ms</text>
 
-    <!-- bench50_v3 -->
-    <rect x="44" y="194" width="1112" height="84" rx="12" fill="#111827" stroke="#1e293b"/>
+    <rect x="44" y="194" width="1112" height="86" rx="12" fill="#111827" stroke="#1e293b"/>
     <text x="64" y="226" fill="#f8fafc" font-size="16" font-weight="700">bench50_v3</text>
     <text x="64" y="248" fill="#94a3b8" font-size="12.5">Strict Formatting, State Swaps, Tool Boundaries</text>
-    <rect x="360" y="212" width="600" height="28" rx="8" fill="#1e293b"/>
-    <rect x="360" y="212" width="532" height="28" rx="8" fill="#22d3ee"/>
-    <text x="976" y="232" fill="#f8fafc" font-family="ui-monospace, monospace" font-size="16" font-weight="800">78 / 88 auto · 5/6 live</text>
-    <text x="360" y="262" fill="#94a3b8" font-size="12">Up from 66/88 auto · 39×2, 0×1, 5×0 · Audio 2.10 + Alpha[pause 2s]Omega + #45/#47/#48/#49/#50 PASS</text>
+    <rect x="360" y="212" width="580" height="28" rx="8" fill="#1e293b"/>
+    <rect x="360" y="212" width="514" height="28" rx="8" fill="#22d3ee"/>
+    <text x="958" y="232" fill="#f8fafc" font-family="ui-monospace, monospace" font-size="16" font-weight="800">78 / 88 · 5/6 live</text>
+    <text x="360" y="262" fill="#94a3b8" font-size="12">Up from 66/88 auto · 2.10 audio + Alpha[pause 2s]Omega + #45/#47/#48/#49/#50 PASS</text>
 
-    <!-- bench50_v4 -->
-    <rect x="44" y="292" width="1112" height="84" rx="12" fill="#111827" stroke="#1e293b"/>
+    <rect x="44" y="292" width="1112" height="86" rx="12" fill="#111827" stroke="#1e293b"/>
     <text x="64" y="324" fill="#f8fafc" font-size="16" font-weight="700">bench50_v4</text>
-    <text x="64" y="346" fill="#94a3b8" font-size="12.5">StrixLive Full Stack, Security, Memory, Personas</text>
-    <rect x="360" y="310" width="600" height="28" rx="8" fill="#1e293b"/>
-    <rect x="360" y="310" width="573" height="28" rx="8" fill="#a78bfa"/>
-    <text x="976" y="330" fill="#f8fafc" font-family="ui-monospace, monospace" font-size="16" font-weight="800">84 / 88 auto · 4/6 live</text>
-    <text x="360" y="360" fill="#94a3b8" font-size="12">Up from 72/88 → 84/88 (41×2, 2×1, 1×0) · Plain prose cleaner, weather, SSRF, FTS5, tools list PASS</text>
+    <text x="64" y="346" fill="#94a3b8" font-size="12.5">StrixLive Tools, Security, Memory, Personas</text>
+    <rect x="360" y="310" width="580" height="28" rx="8" fill="#1e293b"/>
+    <rect x="360" y="310" width="554" height="28" rx="8" fill="#a78bfa"/>
+    <text x="958" y="330" fill="#f8fafc" font-family="ui-monospace, monospace" font-size="16" font-weight="800">84 / 88 · 4/6 live</text>
+    <text x="360" y="360" fill="#94a3b8" font-size="12">Progressed 72 → 81 → 84/88 (peak 6/6 live) · Prose cleaner, SSRF, FTS5, memory PASS</text>
+
+    <rect x="44" y="390" width="1112" height="88" rx="12" fill="#111827" stroke="#38bdf8" stroke-opacity="0.45"/>
+    <text x="64" y="422" fill="#38bdf8" font-size="16" font-weight="800">bench62_v5 (New)</text>
+    <text x="64" y="444" fill="#cbd5e1" font-size="12.5">v5 Hard Math/SSRF + A7–A18 TTS Pronunciation</text>
+    <rect x="360" y="408" width="580" height="28" rx="8" fill="#1e293b"/>
+    <rect x="360" y="408" width="528" height="28" rx="8" fill="#60a5fa"/>
+    <text x="958" y="428" fill="#f8fafc" font-family="ui-monospace, monospace" font-size="16" font-weight="800">102 / 112 (91.1%)</text>
+    <text x="360" y="458" fill="#cbd5e1" font-size="12">81/88 core + 21/24 TTS A7–A18 (0.16 ms norm) · 0x7f000001 blocked · 3.1 ms barge-in · 158/158 pytest</text>
   </g>
 </svg>

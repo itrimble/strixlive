@@ -13,6 +13,7 @@ from typing import Any
 import numpy as np
 
 from halolive.engine.interface import BackendNotReady
+from halolive.engine.speech_norm import normalize_for_speech
 
 CHATTERBOX_PARALINGUISTIC_TAGS = (
     "chuckle",
@@ -270,6 +271,19 @@ def clean_for_tts(text: str, backend: str | None = None) -> str:
         return " "
 
     cleaned = _BRACKET_TAG_RE.sub(_replace_bracket, raw)
+    if os.environ.get("HALOLIVE_TTS_NORM", "1").strip() != "0":
+        saved_tags: list[str] = []
+
+        def _stash_cb_tag(m: re.Match[str]) -> str:
+            idx = len(saved_tags)
+            saved_tags.append(m.group(0))
+            return f"__CB_TAG_{idx}__"
+
+        cleaned = _BRACKET_TAG_RE.sub(_stash_cb_tag, cleaned)
+        cleaned = normalize_for_speech(cleaned)
+        for idx, tag in enumerate(saved_tags):
+            cleaned = cleaned.replace(f"__CB_TAG_{idx}__", tag)
+
     cleaned = cleaned.replace("**", "").replace("*", "").replace("`", "")
     cleaned = re.sub(r"^\s*[,;:!?.—-]+\s*", "", cleaned)
     cleaned = re.sub(r"\s+([,.;:!?])", r"\1", cleaned)

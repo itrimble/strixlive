@@ -1,102 +1,90 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 500" width="1200" height="500" role="img" aria-label="StrixLive Single-Box Strix Halo Architecture">
-  <rect width="1200" height="500" rx="18" fill="#0b101b"/>
-  <rect x="1" y="1" width="1198" height="498" rx="17" fill="none" stroke="#1e293b" stroke-width="1.5"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 520" width="1200" height="520" role="img" aria-label="StrixLive Single-Box Strix Halo Architecture">
+  <rect width="1200" height="520" rx="18" fill="#0b101b"/>
+  <rect x="1" y="1" width="1198" height="518" rx="17" fill="none" stroke="#1e293b" stroke-width="1.5"/>
 
-  <text x="44" y="46" fill="#f8fafc" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="22" font-weight="700">
+  <text x="44" y="44" fill="#f8fafc" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="22" font-weight="700">
     StrixLive Pipeline — Everything Running on 1 AMD Strix Halo Machine
   </text>
-  <text x="44" y="70" fill="#94a3b8" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="14">
-    Gateway &amp; WebRTC on :8790 · Engine API &amp; SAL1 chunker on :8791 · Local LLM on :18102
+  <text x="44" y="68" fill="#94a3b8" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="14">
+    Gateway &amp; WebRTC on :8790 · Engine API &amp; SAL1 chunker on :8791 · Local 35B MoE Mind on :18102 · 56 Active Tools
   </text>
 
-  <!-- Row 1: Ingress -> Ears -> Brain -->
   <g font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
-    <!-- Client & Hardware I/O -->
-    <rect x="44" y="102" width="235" height="145" rx="12" fill="#111827" stroke="#22d3ee" stroke-opacity="0.55"/>
-    <text x="62" y="128" fill="#22d3ee" font-size="12" font-weight="700">1. CAPTURE &amp; I/O</text>
-    <text x="62" y="152" fill="#f1f5f9" font-size="15" font-weight="700">Browser WebRTC + C922</text>
-    <text x="62" y="175" fill="#94a3b8" font-size="12.5">• /v1/local/camera.mjpg (20–30 fps)</text>
-    <text x="62" y="195" fill="#94a3b8" font-size="12.5">• ALSA mics + WebRTC AEC</text>
-    <text x="62" y="215" fill="#94a3b8" font-size="12.5">• Selectable PiP, size &amp; mirror</text>
-    <text x="62" y="235" fill="#94a3b8" font-size="12.5">• Smart vision snapshots (≤15s)</text>
+    <rect x="44" y="98" width="242" height="156" rx="12" fill="#111827" stroke="#22d3ee" stroke-opacity="0.55"/>
+    <text x="62" y="124" fill="#22d3ee" font-size="12" font-weight="700">1. CAPTURE &amp; VBD VOICE</text>
+    <text x="62" y="148" fill="#f1f5f9" font-size="15" font-weight="700">WebRTC + C922 + VBD</text>
+    <text x="62" y="171" fill="#cbd5e1" font-size="12.5">• /v1/local/camera.mjpg (20–30 fps)</text>
+    <text x="62" y="191" fill="#cbd5e1" font-size="12.5">• Selectable PiP, size &amp; mirror</text>
+    <text x="62" y="211" fill="#cbd5e1" font-size="12.5">• Smart vision frames (≤15s)</text>
+    <text x="62" y="231" fill="#cbd5e1" font-size="12.5">• VBD / Handy webhook (/v1/vbd)</text>
 
-    <!-- Ears -->
-    <rect x="320" y="102" width="250" height="145" rx="12" fill="#111827" stroke="#34d399" stroke-opacity="0.55"/>
-    <text x="338" y="128" fill="#34d399" font-size="12" font-weight="700">2. EARS &amp; TURN-TAKING</text>
-    <text x="338" y="152" fill="#f1f5f9" font-size="15" font-weight="700">Silero VAD + Parakeet v3</text>
-    <text x="338" y="175" fill="#94a3b8" font-size="12.5">• Silero ONNX (0.055 ms/frame)</text>
-    <text x="338" y="195" fill="#94a3b8" font-size="12.5">• Echo-guarded barge-in (&lt;3 ms)</text>
-    <text x="338" y="215" fill="#94a3b8" font-size="12.5">• IncompleteTurnMerger (2.3s hold)</text>
-    <text x="338" y="235" fill="#94a3b8" font-size="12.5">• Parakeet-TDT-0.6B-v3 (~90 ms)</text>
+    <rect x="320" y="98" width="250" height="156" rx="12" fill="#111827" stroke="#34d399" stroke-opacity="0.55"/>
+    <text x="338" y="124" fill="#34d399" font-size="12" font-weight="700">2. EARS &amp; BARGE-IN</text>
+    <text x="338" y="148" fill="#f1f5f9" font-size="15" font-weight="700">Silero VAD + Parakeet v3</text>
+    <text x="338" y="171" fill="#cbd5e1" font-size="12.5">• Silero ONNX (0.055 ms/frame)</text>
+    <text x="338" y="191" fill="#cbd5e1" font-size="12.5">• Echo-guarded stop (1–3.1 ms)</text>
+    <text x="338" y="211" fill="#cbd5e1" font-size="12.5">• IncompleteTurnMerger</text>
+    <text x="338" y="231" fill="#cbd5e1" font-size="12.5">• Parakeet-TDT-0.6B-v3 (~90 ms)</text>
 
-    <!-- Mind -->
-    <rect x="612" y="102" width="265" height="145" rx="12" fill="#111827" stroke="#a78bfa" stroke-opacity="0.55"/>
-    <text x="630" y="128" fill="#a78bfa" font-size="12" font-weight="700">3. MIND (LLM + TOOLS)</text>
-    <text x="630" y="152" fill="#f1f5f9" font-size="15" font-weight="700">halogen-qwen4-35b-a3b</text>
-    <text x="630" y="175" fill="#94a3b8" font-size="12.5">• 24.8 GiB · 102–136 tok/s · 256K ctx</text>
-    <text x="630" y="195" fill="#94a3b8" font-size="12.5">• Parallel OpenAI tool calling</text>
-    <text x="630" y="215" fill="#94a3b8" font-size="12.5">• Weather · Web · Places · YouTube</text>
-    <text x="630" y="235" fill="#94a3b8" font-size="12.5">• SQLite FTS5 + Memory JSON</text>
+    <rect x="604" y="98" width="276" height="156" rx="12" fill="#111827" stroke="#a78bfa" stroke-opacity="0.55"/>
+    <text x="622" y="124" fill="#a78bfa" font-size="12" font-weight="700">3. MIND &amp; 56-TOOL HUB</text>
+    <text x="622" y="148" fill="#f1f5f9" font-size="15" font-weight="700">halogen-qwen4-35b-a3b</text>
+    <text x="622" y="171" fill="#cbd5e1" font-size="12.5">• 102–136 t/s · 256K ctx · 12/14 CUA</text>
+    <text x="622" y="191" fill="#cbd5e1" font-size="12.5">• Brave MCP + Exa + Tavily + Serper</text>
+    <text x="622" y="211" fill="#cbd5e1" font-size="12.5">• Cua Driver (12), Shared-Brain, Fleet</text>
+    <text x="622" y="231" fill="#cbd5e1" font-size="12.5">• GitHub, HF, Tutor &amp; Worktree Agents</text>
 
-    <!-- Storage / Guardrails -->
-    <rect x="918" y="102" width="238" height="145" rx="12" fill="#111827" stroke="#60a5fa" stroke-opacity="0.55"/>
-    <text x="936" y="128" fill="#60a5fa" font-size="12" font-weight="700">LOCAL STATE &amp; SAFETY</text>
-    <text x="936" y="152" fill="#f1f5f9" font-size="15" font-weight="700">Personas &amp; Guardrails</text>
-    <text x="936" y="175" fill="#94a3b8" font-size="12.5">• Personas: default / amanda / velvet</text>
-    <text x="936" y="195" fill="#94a3b8" font-size="12.5">• SSRF localhost/LAN block</text>
-    <text x="936" y="215" fill="#94a3b8" font-size="12.5">• Read-only projects + *tax*/.env</text>
-    <text x="936" y="235" fill="#94a3b8" font-size="12.5">• Background auto-memory JSON</text>
+    <rect x="914" y="98" width="242" height="156" rx="12" fill="#111827" stroke="#60a5fa" stroke-opacity="0.55"/>
+    <text x="932" y="124" fill="#60a5fa" font-size="12" font-weight="700">4. ACCESS &amp; MEMORY V2</text>
+    <text x="932" y="148" fill="#f1f5f9" font-size="15" font-weight="700">RAG · Approval · Privacy</text>
+    <text x="932" y="171" fill="#cbd5e1" font-size="12.5">• Shared Folders + Projects FTS5</text>
+    <text x="932" y="191" fill="#cbd5e1" font-size="12.5">• SQLite Mem v2 + EmbeddingGemma-2</text>
+    <text x="932" y="211" fill="#cbd5e1" font-size="12.5">• Approve Once / Deny Gate</text>
+    <text x="932" y="231" fill="#cbd5e1" font-size="12.5">• Hex/loopback SSRF &amp; *tax* blocks</text>
   </g>
 
-  <!-- Connectors Row 1 -->
   <g stroke="#475569" stroke-width="2" fill="none">
-    <line x1="279" y1="174" x2="314" y2="174"/>
-    <polygon points="314,169 322,174 314,179" fill="#475569" stroke="none"/>
-    <line x1="570" y1="174" x2="606" y2="174"/>
-    <polygon points="606,169 614,174 606,179" fill="#475569" stroke="none"/>
-    <line x1="877" y1="174" x2="912" y2="174"/>
-    <polygon points="912,169 920,174 912,179" fill="#475569" stroke="none"/>
+    <line x1="286" y1="176" x2="314" y2="176"/>
+    <polygon points="314,171 322,176 314,181" fill="#475569" stroke="none"/>
+    <line x1="570" y1="176" x2="598" y2="176"/>
+    <polygon points="598,171 606,176 598,181" fill="#475569" stroke="none"/>
+    <line x1="880" y1="176" x2="908" y2="176"/>
+    <polygon points="908,171 916,176 908,181" fill="#475569" stroke="none"/>
   </g>
 
-  <!-- Connector down from Mind -->
-  <path d="M 744 247 L 744 286 L 235 286 L 235 314" stroke="#475569" stroke-width="2" fill="none"/>
-  <polygon points="230,312 235,320 240,312" fill="#475569"/>
+  <path d="M 742 254 L 742 290 L 230 290 L 230 318" stroke="#475569" stroke-width="2" fill="none"/>
+  <polygon points="225,316 230,324 235,316" fill="#475569"/>
 
-  <!-- Row 2: Voice -> Face -> Motion -> Stream Out -->
   <g font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
-    <!-- Voice -->
-    <rect x="44" y="322" width="335" height="142" rx="12" fill="#111827" stroke="#f59e0b" stroke-opacity="0.55"/>
-    <text x="62" y="348" fill="#f59e0b" font-size="12" font-weight="700">4. PLUGGABLE VOICE (TTS)</text>
-    <text x="62" y="372" fill="#f1f5f9" font-size="15" font-weight="700">Kokoro-82M · Chatterbox · Qwen3-TTS</text>
-    <text x="62" y="395" fill="#94a3b8" font-size="12.5">• First-clause streaming before sentence completes</text>
-    <text x="62" y="415" fill="#94a3b8" font-size="12.5">• Kokoro default (132–246 ms) · custom voice blends</text>
-    <text x="62" y="435" fill="#94a3b8" font-size="12.5">• Real [pause Ns] silence PCM splicing</text>
-    <text x="62" y="455" fill="#94a3b8" font-size="12.5">• Chatterbox paralinguistic cues ([chuckle], [sigh])</text>
+    <rect x="44" y="326" width="335" height="156" rx="12" fill="#111827" stroke="#f59e0b" stroke-opacity="0.55"/>
+    <text x="62" y="352" fill="#f59e0b" font-size="12" font-weight="700">5. VOICE + 0.16 MS NORMALIZER</text>
+    <text x="62" y="376" fill="#f1f5f9" font-size="15" font-weight="700">Kokoro · Chatterbox · Qwen3-TTS</text>
+    <text x="62" y="399" fill="#cbd5e1" font-size="12.5">• First-clause streaming (98 ms TTS)</text>
+    <text x="62" y="419" fill="#cbd5e1" font-size="12.5">• Chatterbox (0.46x) &amp; Qwen3-1.7B ICL</text>
+    <text x="62" y="439" fill="#cbd5e1" font-size="12.5">• Sub-5ms A7–A18 math/IP/URL norm</text>
+    <text x="62" y="459" fill="#cbd5e1" font-size="12.5">• Live /v1/live/voice_ref .wav upload</text>
 
-    <!-- Face -->
-    <rect x="419" y="322" width="355" height="142" rx="12" fill="#111827" stroke="#22d3ee" stroke-opacity="0.55"/>
-    <text x="437" y="348" fill="#22d3ee" font-size="12" font-weight="700">5. LIVE FACE &amp; MOTION</text>
-    <text x="437" y="372" fill="#f1f5f9" font-size="15" font-weight="700">AvatarForcing (51 FPS) + LTX-Video</text>
-    <text x="437" y="395" fill="#94a3b8" font-size="12.5">• Audio-driven 512×512 @ 25 fps (~195 ms/chunk)</text>
-    <text x="437" y="415" fill="#94a3b8" font-size="12.5">• Zero-GPU ping-pong idle + smoothstep settles</text>
-    <text x="437" y="435" fill="#94a3b8" font-size="12.5">• LTX-Video 0.9.8-distilled forward-only gestures</text>
-    <text x="437" y="455" fill="#94a3b8" font-size="12.5">• Auto-unloads back to 0 GiB VRAM when idle</text>
+    <rect x="419" y="326" width="355" height="156" rx="12" fill="#111827" stroke="#22d3ee" stroke-opacity="0.55"/>
+    <text x="437" y="352" fill="#22d3ee" font-size="12" font-weight="700">6. LIVE FACE, MOTION &amp; PORTRAITS</text>
+    <text x="437" y="376" fill="#f1f5f9" font-size="15" font-weight="700">AvatarForcing + Motion Forge v2</text>
+    <text x="437" y="399" fill="#cbd5e1" font-size="12.5">• 51.04 FPS (195.9 ms) w/ closure boost</text>
+    <text x="437" y="419" fill="#cbd5e1" font-size="12.5">• DIS optical-flow joins (0 &gt;20px jumps)</text>
+    <text x="437" y="439" fill="#cbd5e1" font-size="12.5">• LivePortrait fp16 + LTX-Video takes</text>
+    <text x="437" y="459" fill="#cbd5e1" font-size="12.5">• Z-Image-Turbo studio portrait (0 GB idle)</text>
 
-    <!-- Stream Out -->
-    <rect x="814" y="322" width="342" height="142" rx="12" fill="#111827" stroke="#ec4899" stroke-opacity="0.55"/>
-    <text x="832" y="348" fill="#ec4899" font-size="12" font-weight="700">6. BROWSER &amp; TELEMETRY UI</text>
-    <text x="832" y="372" fill="#f1f5f9" font-size="15" font-weight="700">SparkLive WebRTC + StrixLive Controls</text>
-    <text x="832" y="395" fill="#94a3b8" font-size="12.5">• SAL1 synchronized 25 fps video + 44.1 kHz audio</text>
-    <text x="832" y="415" fill="#94a3b8" font-size="12.5">• Live top-bar hostname &amp; turn latency pill</text>
-    <text x="832" y="435" fill="#94a3b8" font-size="12.5">• Engine drawer: live Stack + AV Source picker</text>
-    <text x="832" y="455" fill="#94a3b8" font-size="12.5">• Works over SSH tunnel (:8795 → :8790) or LAN</text>
+    <rect x="814" y="326" width="342" height="156" rx="12" fill="#111827" stroke="#ec4899" stroke-opacity="0.55"/>
+    <text x="832" y="352" fill="#ec4899" font-size="12" font-weight="700">7. SPARKLIVE + CODEX-STYLE UI</text>
+    <text x="832" y="376" fill="#f1f5f9" font-size="15" font-weight="700">Stage · Tutor · Access Modal</text>
+    <text x="832" y="399" fill="#cbd5e1" font-size="12.5">• 25 fps WebRTC + speaker-synced CC</text>
+    <text x="832" y="419" fill="#cbd5e1" font-size="12.5">• Access modal w/ folder &amp; MCP toggles</text>
+    <text x="832" y="439" fill="#cbd5e1" font-size="12.5">• Split Stage card (slides, quizzes, diffs)</text>
+    <text x="832" y="459" fill="#cbd5e1" font-size="12.5">• Unmodified third_party/sparklive/</text>
   </g>
 
-  <!-- Connectors Row 2 -->
   <g stroke="#475569" stroke-width="2" fill="none">
-    <line x1="379" y1="393" x2="413" y2="393"/>
-    <polygon points="413,388 421,393 413,398" fill="#475569" stroke="none"/>
-    <line x1="774" y1="393" x2="808" y2="393"/>
-    <polygon points="808,388 816,393 808,398" fill="#475569" stroke="none"/>
+    <line x1="379" y1="404" x2="413" y2="404"/>
+    <polygon points="413,399 421,404 413,409" fill="#475569" stroke="none"/>
+    <line x1="774" y1="404" x2="808" y2="404"/>
+    <polygon points="808,399 816,404 808,409" fill="#475569" stroke="none"/>
   </g>
 </svg>
