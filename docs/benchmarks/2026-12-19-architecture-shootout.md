@@ -20,7 +20,7 @@ Reproducible harness: [`halolive/eval/benchmark_video_shootout.py`](../../haloli
 
 ### Visual & Architectural Findings
 - **AvatarForcing beats MuseTalk v1.5 on both speed and frame naturalness**: AvatarForcing renders the full 512x512 portrait with head motion, blinks, and expression dynamics at **49.2–63.8 FPS** (~2.13 GB VRAM), whereas MuseTalk v1.5 (`23.9–31.2 FPS`, `2.61–3.26 GB` VRAM) only inpaints a 256x256 lower-face crop over static frames, leaving a softer mouth interior relative to surrounding pixels and zero natural head movement.
-- **`nfe8_bf16_fast` vs `nfe12_fp32_fast`**: Dropping NFE from 12 to 8 with `bf16` flow cuts chunk compute from **203.4 ms** to **163.9 ms** (**+24.1% FPS**: 49.16 -> 61.01 FPS) at equal peak VRAM (`2.128 GB` vs `2.134 GB`). Live activation (`HALOLIVE_AF_NFE=8`) is staged pending user sign-off.
+- **`nfe8_bf16_fast` vs `nfe12_fp32_fast`**: Dropping NFE from 12 to 8 with `bf16` flow cuts chunk compute from **203.4 ms** to **163.9 ms** (**+24.1% FPS**: 49.16 -> 61.01 FPS) at equal peak VRAM (`2.128 GB` vs `2.134 GB`), now active by default in `bin/run-strix.sh` (`HALOLIVE_AF_NFE=8`).
 
 ---
 
