@@ -98,6 +98,7 @@ def _ensure_worker() -> subprocess.Popen[str]:
         env = dict(os.environ)
         prev_pp = env.get("PYTHONPATH", "")
         env["PYTHONPATH"] = f"{tf457}:{prev_pp}" if prev_pp else str(tf457)
+        env["ROCBLAS_USE_HIPBLASLT"] = env.get("HALOLIVE_QWEN3_HIPBLASLT", "0")
 
         cmd = [
             sys.executable,

@@ -19,9 +19,9 @@ def test_speech_normalizer_a7_to_a18_and_speed():
         ("A13", "The wind will wind down; use a close, close seat.", ("wynd down",)),
         ("A14", '`git commit -m "fix"` and `ls -la ~/.config`.', ("dash m fix", "L S dash L A tilde slash dot config")),
         ("A15", "Mobile, AL, near Dauphin St and Spring Hill Ave.", ("Mo beel, Alabama", "Daw fin Street", "Avenue")),
-        ("A16", "x² + 3x − 7 = 0, so x = (−3 ± √37) / 2.", ("x squared", "plus or minus", "square root of thirty seven", "all over two")),
-        ("A17", "H2O, CO2, 37°C, 98.6°F, 2.5e-3.", ("H two O", "C O two", "thirty seven degrees Celsius", "ninety eight point six degrees Fahrenheit", "two point five times ten to the minus three")),
-        ("A18", "Nginx, Kubernetes, PostgreSQL, SQLite, Xcode, macOS, iOS, Qwen3, Kokoro, gfx1151.", ("engine X", "Koo ber NET eez", "post gres Q L", "sequel lite", "X code", "mac O S", "i O S", "Chwen three", "ko kor oh", "G F X eleven fifty-one")),
+        ("A16", "x² + 3x − 7 = 0, so x = (−3 ± √37) / 2.", ("squared", "equals zero", "plus or minus", "square root of thirty seven", "all over two")),
+        ("A17", "H2O, CO2, 37°C, 98.6°F, 2.5e-3.", ("H two O", "C O two", "thirty seven degrees Celsius", "ninety eight point six degrees Fahrenheit", "two point five times 10 to the minus three")),
+        ("A18", "Nginx, Kubernetes, PostgreSQL, SQLite, Xcode, macOS, iOS, Qwen3, Kokoro, gfx1151.", ("engine X", "Kubernetes", "post gres Q L", "sequel lite", "Xcode", "mac O S", "i O S", "Chwen three", "ko kor oh", "G F X eleven fifty-one")),
     ]
 
     forbidden_raw = ("$", "/", "^", "~", "°", "√")

@@ -199,6 +199,26 @@ class EngineHandler(BaseHTTPRequestHandler):
                 clear = str((qs.get("clear") or ["0"])[0]).lower() in ("1", "true", "yes")
                 self._json(200, {**poll_dictations(clear=clear), "amd_verified": False})
                 return
+            if path == "/v1/proactive/status":
+                from halolive.mind.proactive import proactive_status
+
+                self._json(200, {**proactive_status(), "amd_verified": False})
+                return
+            if path == "/v1/wake/status":
+                from halolive.mind.wake_word import wake_status
+
+                self._json(200, {**wake_status(), "amd_verified": False})
+                return
+            if path == "/v1/personal/status":
+                from halolive.mind.personal import personal_status
+
+                self._json(200, {**personal_status(), "amd_verified": False})
+                return
+            if path == "/v1/connectors":
+                from halolive.mind.connectors import connectors_catalog
+
+                self._json(200, {**connectors_catalog(), "amd_verified": False})
+                return
             if path == "/v1/motion/v2/status":
                 qs = parse_qs(urlparse(self.path).query)
                 ent = str((qs.get("entity") or [""])[0] or getattr(self.backend, "_entity", active_entity()))
@@ -242,6 +262,13 @@ class EngineHandler(BaseHTTPRequestHandler):
                 fid = str((qs.get("id") or [""])[0] or (_json_body(raw).get("id") if raw else "") or "")
                 res = remove_shared_folder(fid)
                 self._json(200 if res.get("ok") else 404, {**res, "amd_verified": False})
+                return
+            if parsed.path.startswith("/v1/proactive/rules/"):
+                from halolive.mind.proactive import remove_proactive_rule
+
+                rid = parsed.path.split("/v1/proactive/rules/", 1)[1].strip("/")
+                res = remove_proactive_rule(rid)
+                self._json(200 if res.get("removed") else 404, {**res, "amd_verified": False})
                 return
             self._json(404, {"ok": False, "error": f"no route {parsed.path}"})
         except EngineError as exc:
@@ -585,6 +612,93 @@ class EngineHandler(BaseHTTPRequestHandler):
                     return
                 self._json(200, {**resolved, "amd_verified": False})
                 return
+            if path == "/v1/connectors/configure":
+                from halolive.mind.connectors import configure_connector
+
+                body = _json_body(raw)
+                res = configure_connector(str(body.get("id") or ""), body)
+                self._json(200 if res.get("ok") else 400, {**res, "amd_verified": False})
+                return
+            if path == "/v1/connectors/test":
+                from halolive.mind.connectors import test_connector
+
+                body = _json_body(raw)
+                res = test_connector(str(body.get("id") or ""))
+                self._json(200, {**res, "amd_verified": False})
+                return
+            if path == "/v1/connectors/outlook/device_code":
+                from halolive.mind.outlook import outlook_start_device_code
+
+                res = outlook_start_device_code()
+                self._json(200 if res.get("ok") else 400, {**res, "amd_verified": False})
+                return
+            if path == "/v1/connectors/outlook/poll":
+                from halolive.mind.outlook import outlook_poll_device_code
+
+                body = _json_body(raw)
+                res = outlook_poll_device_code(str(body.get("device_code") or ""))
+                self._json(200 if res.get("ok") else 400, {**res, "amd_verified": False})
+                return
+            if path == "/v1/connectors/outlook/auth_url":
+                from halolive.mind.outlook import outlook_auth_url
+
+                body = _json_body(raw)
+                res = outlook_auth_url(str(body.get("redirect_uri") or "http://localhost"))
+                self._json(200 if res.get("ok") else 400, {**res, "amd_verified": False})
+                return
+            if path == "/v1/connectors/outlook/exchange":
+                from halolive.mind.outlook import outlook_exchange_code
+
+                body = _json_body(raw)
+                res = outlook_exchange_code(
+                    str(body.get("code_or_url") or body.get("code") or ""),
+                    str(body.get("redirect_uri") or "http://localhost"),
+                )
+                self._json(200 if res.get("ok") else 400, {**res, "amd_verified": False})
+                return
+            if path == "/v1/connectors/outlook/disconnect":
+                from halolive.mind.outlook import outlook_disconnect
+
+                body = _json_body(raw)
+                res = outlook_disconnect(clear_config=bool(body.get("clear_config", False)))
+                self._json(200, {**res, "amd_verified": False})
+                return
+            if path == "/v1/proactive/trigger":
+                from halolive.mind.proactive import trigger_briefing_now
+
+                body = _json_body(raw)
+                res = trigger_briefing_now(
+                    str(body.get("kind") or "morning"),
+                    custom_message=str(body.get("message") or ""),
+                    speak=bool(body.get("speak", True)),
+                )
+                self._json(200, {**res, "amd_verified": False})
+                return
+            if path == "/v1/proactive/rules":
+                from halolive.mind.proactive import add_proactive_rule
+
+                body = _json_body(raw)
+                res = add_proactive_rule(
+                    time_hhmm=str(body.get("time_hhmm") or ""),
+                    kind=str(body.get("kind") or "morning"),
+                    message=str(body.get("message") or ""),
+                    enabled=bool(body.get("enabled", True)),
+                    rule_id=str(body.get("id") or ""),
+                )
+                self._json(200 if res.get("ok") else 400, {**res, "amd_verified": False})
+                return
+            if path == "/v1/wake/config":
+                from halolive.mind.wake_word import set_wake_config
+
+                body = _json_body(raw)
+                res = set_wake_config(
+                    enabled=body["enabled"] if "enabled" in body else None,
+                    phrases=body.get("phrases") if isinstance(body.get("phrases"), list) else None,
+                    window_s=float(body["window_s"]) if "window_s" in body else None,
+                    persist=bool(body.get("persist", True)),
+                )
+                self._json(200, {**res, "amd_verified": False})
+                return
             if path == "/v1/stage/card":
                 from halolive.mind.narration import set_stage_card
 
@@ -704,6 +818,13 @@ class EngineHandler(BaseHTTPRequestHandler):
                 fid = str((qs.get("id") or [""])[0] or (_json_body(raw).get("id") if raw else "") or "")
                 res = remove_shared_folder(fid)
                 self._json(200 if res.get("ok") else 404, {**res, "amd_verified": False})
+                return
+            if parsed.path.startswith("/v1/proactive/rules/"):
+                from halolive.mind.proactive import remove_proactive_rule
+
+                rid = parsed.path.split("/v1/proactive/rules/", 1)[1].strip("/")
+                res = remove_proactive_rule(rid)
+                self._json(200 if res.get("removed") else 404, {**res, "amd_verified": False})
                 return
             self._json(404, {"ok": False, "error": f"no route {parsed.path}"})
         except EngineError as exc:
@@ -1016,6 +1137,7 @@ class _HaloHTTPServer(ThreadingHTTPServer):
 
 def serve(backend: EngineBackend, host: str, port: int) -> ThreadingHTTPServer:
     from halolive.mind.agent_dispatcher import set_speak_callback
+    from halolive.mind.proactive import get_proactive_daemon
     from halolive.mind.tools import register_runtime_backend
     from halolive.mind.vbd_bridge import set_vbd_speak_callback
 
@@ -1026,6 +1148,10 @@ def serve(backend: EngineBackend, host: str, port: int) -> ThreadingHTTPServer:
     register_runtime_backend(backend, engine_url=f"http://{host}:{actual_port}")
     set_speak_callback(lambda msg: backend.speak(msg, mood="warm"))
     set_vbd_speak_callback(lambda msg: backend.speak(msg, mood="warm"))
+    get_proactive_daemon().set_callbacks(
+        speak_cb=lambda msg: backend.speak(msg, mood="warm"),
+        is_speaking_cb=lambda: bool(backend.health().get("queued_speech_chunks")),
+    )
     httpd.backend = backend  # type: ignore[attr-defined]
     httpd._transition_state = _ChunkTransitionState()  # type: ignore[attr-defined]
     return httpd
@@ -1059,6 +1185,10 @@ def main(argv: list[str] | None = None) -> None:
     backend = open_backend(args.backend)
     if args.warmup and hasattr(backend, "warmup"):
         backend.warmup()  # type: ignore[attr-defined]
+    from halolive.mind.proactive import get_proactive_daemon
+
+    proactive_daemon = get_proactive_daemon()
+    proactive_daemon.start()
     httpd = serve(backend, args.host, args.port)
     print(
         json.dumps(
@@ -1076,6 +1206,7 @@ def main(argv: list[str] | None = None) -> None:
     except KeyboardInterrupt:
         pass
     finally:
+        proactive_daemon.stop()
         clear_all_timers()
         mcp_mgr.shutdown()
         httpd.server_close()

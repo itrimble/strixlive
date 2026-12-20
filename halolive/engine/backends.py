@@ -642,12 +642,12 @@ class RocmBackend:
         from halolive.video.avatarforcing import AvatarForcingRunner
         from halolive.video.avatarforcing_worker import AvatarForcingWorker
 
-        nfe = int(os.environ.get("HALOLIVE_AF_NFE", "12"))
+        nfe = int(os.environ.get("HALOLIVE_AF_NFE", "8"))
         a_cfg_scale = float(os.environ.get("HALOLIVE_AF_A_CFG", "3.5"))
         sharpen = float(os.environ.get("HALOLIVE_AF_SHARPEN", "0.12"))
         closure_boost = float(os.environ.get("HALOLIVE_AF_CLOSURE_BOOST", "0.65"))
         audio_shift_frames = int(os.environ.get("HALOLIVE_AF_AUDIO_SHIFT", "0"))
-        flow_dtype = os.environ.get("HALOLIVE_AF_FLOW_DTYPE", "fp32").strip().lower() or "fp32"
+        flow_dtype = os.environ.get("HALOLIVE_AF_FLOW_DTYPE", "bf16").strip().lower() or "bf16"
         decoder_dtype = os.environ.get("HALOLIVE_AF_DEC_DTYPE", "fp16").strip().lower() or "fp16"
 
         def _compile_arg(env_name: str, default: str) -> str | None:
@@ -821,12 +821,13 @@ class RocmBackend:
             except (TypeError, ValueError):
                 chunk_ms = None
         hostname = socket.gethostname()
-        nfe = os.environ.get("HALOLIVE_AF_NFE", "12").strip() or "12"
+        nfe = os.environ.get("HALOLIVE_AF_NFE", "8").strip() or "8"
+        flow_dt = os.environ.get("HALOLIVE_AF_FLOW_DTYPE", "bf16").strip().lower() or "bf16"
         a_cfg = os.environ.get("HALOLIVE_AF_A_CFG", "3.5").strip() or "3.5"
         if self._video_backend == "avatarforcing" and self._loaded["avatarforcing"]:
-            face_label = f"AvatarForcing (NFE={nfe}, cfg={a_cfg}, {FPS} fps)"
+            face_label = f"AvatarForcing (NFE={nfe} {flow_dt}, cfg={a_cfg}, {FPS} fps)"
         elif self._video_backend == "avatarforcing":
-            face_label = f"AvatarForcing (NFE={nfe}, cfg={a_cfg}, initializing)"
+            face_label = f"AvatarForcing (NFE={nfe} {flow_dt}, cfg={a_cfg}, initializing)"
         elif self._video_backend == "flashhead_lite" and self._loaded["flashhead_lite"]:
             face_label = f"SoulX-FlashHead-Lite (2-step, {FPS} fps)"
         elif self._video_backend == "flashhead_lite":
@@ -1022,7 +1023,7 @@ class RocmBackend:
             active_tts_backend,
             clean_for_tts,
             extract_gesture_cue,
-            split_first_clause,
+            split_streaming_clauses,
             synthesize_pcm as tts_synthesize_pcm,
             tts_health_info,
         )
@@ -1063,8 +1064,9 @@ class RocmBackend:
 
         worker = self._active_video_worker()
         if worker is not None:
+            first_max = max(24, int(os.environ.get("HALOLIVE_TTS_FIRST_CLAUSE_CHARS", "55")))
             clauses = (
-                split_first_clause(cleaned)
+                split_streaming_clauses(cleaned, first_max_chars=first_max)
                 if tts_name != "kokoro" and os.environ.get("HALOLIVE_TTS_CLAUSE_SPLIT", "1").strip() != "0"
                 else [cleaned]
             )
@@ -1072,16 +1074,22 @@ class RocmBackend:
                 pcm44, pcm16 = tts_synthesize_pcm(clauses[0], mood=mood, backend=tts_name)
             total_frames = worker.enqueue_speech(pcm44, pcm16) if pcm44 else 0
             if len(clauses) > 1:
-                rest_text = " ".join(clauses[1:])
+                tail_clauses = list(clauses[1:])
 
                 def _bg_tail() -> None:
                     try:
-                        with worker.prioritize_tts():
-                            tail44, tail16 = tts_synthesize_pcm(rest_text, mood=mood, backend=tts_name)
-                        with self._lock:
-                            still_valid = self._speak_gen == speak_gen
-                        if still_valid and tail44:
-                            worker.enqueue_speech(tail44, tail16)
+                        for seg in tail_clauses:
+                            with self._lock:
+                                if self._speak_gen != speak_gen:
+                                    return
+                            with worker.prioritize_tts():
+                                tail44, tail16 = tts_synthesize_pcm(seg, mood=mood, backend=tts_name)
+                            with self._lock:
+                                still_valid = self._speak_gen == speak_gen
+                            if not still_valid:
+                                return
+                            if tail44:
+                                worker.enqueue_speech(tail44, tail16)
                     except Exception:
                         pass
 

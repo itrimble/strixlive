@@ -21,6 +21,7 @@ avatar-face.png
 *.db
 
 # Scratch logs, ad-hoc bench scripts, and secrets
+.impeccable/
 *.log
 *.done
 *.pem

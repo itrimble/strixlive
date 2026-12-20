@@ -137,7 +137,19 @@ def _read_agent_keyfile_var(var_name: str) -> str:
 
 
 def _expand_env_refs(value: str) -> str:
-    return _ENV_REF_RE.sub(lambda m: os.environ.get(m.group(1)) or _read_agent_keyfile_var(m.group(1)), value)
+    def _lookup(m: re.Match[str]) -> str:
+        name = m.group(1)
+        try:
+            from halolive.mind.connectors import resolve_api_key
+
+            val = resolve_api_key(name)
+            if val:
+                return val
+        except Exception:
+            pass
+        return os.environ.get(name) or _read_agent_keyfile_var(name)
+
+    return _ENV_REF_RE.sub(_lookup, value)
 
 
 def is_tool_allowed(

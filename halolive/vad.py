@@ -343,6 +343,36 @@ _DANGLING_END_WORDS = frozenset(
 )
 
 
+_BACKCHANNEL_PHRASES = frozenset(
+    {
+        "mm",
+        "mm hmm",
+        "mmhmm",
+        "mhm",
+        "uh huh",
+        "uhhuh",
+        "yeah",
+        "yep",
+        "yes",
+        "ok",
+        "okay",
+        "right",
+        "sure",
+        "got it",
+        "i see",
+        "cool",
+    }
+)
+
+
+def is_backchannel_utterance(text: str) -> bool:
+    """Return True when a short transcript during speech is only a conversational backchannel."""
+    words = [w.lower() for w in re.findall(r"[A-Za-z']+", str(text or ""))]
+    if not words or len(words) > 3:
+        return False
+    return " ".join(words) in _BACKCHANNEL_PHRASES
+
+
 def is_incomplete_utterance(text: str) -> bool:
     """Return True when an utterance ends on a clear dangling clause/preposition across a pause."""
     raw = (text or "").strip()

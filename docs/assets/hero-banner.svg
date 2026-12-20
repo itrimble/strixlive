@@ -25,10 +25,10 @@
   <rect width="1200" height="420" rx="20" fill="url(#violetGlow)"/>
   <rect x="1" y="1" width="1198" height="418" rx="19" fill="none" stroke="#334155" stroke-width="1.5"/>
 
-  <rect x="52" y="38" width="520" height="32" rx="16" fill="#0f172a" stroke="#22d3ee" stroke-opacity="0.45"/>
+  <rect x="52" y="38" width="720" height="32" rx="16" fill="#0f172a" stroke="#22d3ee" stroke-opacity="0.45"/>
   <circle cx="72" cy="54" r="5" fill="#34d399"/>
-  <text x="86" y="59" fill="#cbd5e1" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="600">
-    AMD Strix Halo · Ryzen AI Max+ 395 · gfx1151 · ROCm 10.2 · 56 Tools
+  <text x="86" y="59" fill="#cbd5e1" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="600">
+    AMD Strix Halo · Ryzen AI Max+ 395 · gfx1151 · ROCm 10.2 · 81 Tools · 21 Connectors
   </text>
 
   <text x="52" y="128" fill="#f8fafc" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="56" font-weight="800" letter-spacing="-1.2">
@@ -40,33 +40,33 @@
     Single-box local real-time AI talking avatar on 128 GB unified memory
   </text>
   <text x="52" y="216" fill="#94a3b8" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="15">
-    56 Live Tools (Brave/Exa/Tavily + Cua Driver MCP) · Tutor Slides · Worktree Coding Agents · VBD Voice · Z-Image-Turbo
+    81 Live Tools · 21 BYOK &amp; Notion/Obsidian Connectors · Zoom A/V Lab (17 V4L2) · Touch Mobile UI · Tutor &amp; Worktrees
   </text>
 
   <g font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
     <rect x="52" y="254" width="208" height="116" rx="14" fill="#0f172a" fill-opacity="0.88" stroke="#1e293b"/>
     <text x="72" y="284" fill="#94a3b8" font-size="12" font-weight="700" letter-spacing="1">FACE RENDER</text>
-    <text x="72" y="322" fill="#22d3ee" font-size="30" font-weight="800">51.0 FPS</text>
-    <text x="72" y="348" fill="#cbd5e1" font-size="12.5">195.9 ms chunk · closure boost</text>
+    <text x="72" y="322" fill="#22d3ee" font-size="30" font-weight="800">61.0 FPS</text>
+    <text x="72" y="348" fill="#cbd5e1" font-size="11.8">NFE=8 bf16 · 163.9 ms · 2x vs MuseTalk</text>
 
     <rect x="276" y="254" width="208" height="116" rx="14" fill="#0f172a" fill-opacity="0.88" stroke="#1e293b"/>
     <text x="296" y="284" fill="#94a3b8" font-size="12" font-weight="700" letter-spacing="1">VOICE &amp; NORM</text>
-    <text x="296" y="322" fill="#34d399" font-size="30" font-weight="800">98–246 ms</text>
-    <text x="296" y="348" fill="#cbd5e1" font-size="12.5">0.16 ms A7–A18 norm · Chatterbox 0.46x</text>
+    <text x="296" y="322" fill="#34d399" font-size="30" font-weight="800">92–161 ms</text>
+    <text x="296" y="348" fill="#cbd5e1" font-size="12">0.13 ms norm · 24/24 A7–A18</text>
 
     <rect x="500" y="254" width="208" height="116" rx="14" fill="#0f172a" fill-opacity="0.88" stroke="#1e293b"/>
-    <text x="520" y="284" fill="#94a3b8" font-size="12" font-weight="700" letter-spacing="1">35B MOE + CUA</text>
-    <text x="520" y="322" fill="#a78bfa" font-size="30" font-weight="800">12 / 14 CUA</text>
-    <text x="520" y="348" fill="#cbd5e1" font-size="12.5">67.8–136 t/s · beats Muse 30B (7/14)</text>
+    <text x="520" y="284" fill="#94a3b8" font-size="12" font-weight="700" letter-spacing="1">TOOLS &amp; CUA</text>
+    <text x="520" y="322" fill="#a78bfa" font-size="30" font-weight="800">81 Tools</text>
+    <text x="520" y="348" fill="#cbd5e1" font-size="12">49 built-in + 32 MCP · 12/14 CUA</text>
 
     <rect x="724" y="254" width="208" height="116" rx="14" fill="#0f172a" fill-opacity="0.88" stroke="#1e293b"/>
     <text x="744" y="284" fill="#94a3b8" font-size="12" font-weight="700" letter-spacing="1">BENCH62 &amp; TESTS</text>
-    <text x="744" y="322" fill="#60a5fa" font-size="30" font-weight="800">102 / 112</text>
-    <text x="744" y="348" fill="#cbd5e1" font-size="12.5">21/24 TTS · 158/158 pytest (rc=0)</text>
+    <text x="744" y="322" fill="#60a5fa" font-size="30" font-weight="800">105 / 112</text>
+    <text x="744" y="348" fill="#cbd5e1" font-size="12">170/170 pytest · 2.9 ms barge-in</text>
 
     <rect x="948" y="254" width="200" height="116" rx="14" fill="#0f172a" fill-opacity="0.88" stroke="#1e293b"/>
     <text x="968" y="284" fill="#94a3b8" font-size="12" font-weight="700" letter-spacing="1">CHIP BUDGET</text>
     <text x="968" y="322" fill="#f8fafc" font-size="30" font-weight="800">21 W idle</text>
-    <text x="968" y="348" fill="#cbd5e1" font-size="12.5">31.3 / 116.4 GiB (85.1 free)</text>
+    <text x="968" y="348" fill="#cbd5e1" font-size="12">31.3 / 116.4 GiB (85.1 free)</text>
   </g>
 </svg>

@@ -256,6 +256,61 @@ def split_first_clause(
     return [head, tail]
 
 
+def split_streaming_clauses(
+    text: str,
+    *,
+    first_max_chars: int = 55,
+    next_max_chars: int = 120,
+    min_clause_chars: int = 18,
+) -> list[str]:
+    """Chunk speech so clause 0 completes quickly (<=first_max_chars when punctuated) and tail streams."""
+    clean = " ".join(str(text or "").split()).strip()
+    if not clean:
+        return []
+    first_cap = max(24, int(first_max_chars))
+    next_cap = max(48, int(next_max_chars))
+    if len(clean) <= first_cap:
+        return [clean]
+
+    seps = (". ", "! ", "? ", "; ", ": ", ", ", " — ", " - ")
+    out: list[str] = []
+    rem = clean
+    first = True
+    while rem:
+        cap = first_cap if first else next_cap
+        if len(rem) <= cap:
+            out.append(rem)
+            break
+        best_end = -1
+        for sep in seps:
+            pos = rem.find(sep, min_clause_chars)
+            if pos != -1 and pos <= cap and (len(rem) - (pos + len(sep))) >= 12:
+                cand = pos + (1 if sep[0] in (".", "!", "?", ",", ";", ":") else 0)
+                if first:
+                    if best_end == -1 or cand < best_end:
+                        best_end = cand
+                else:
+                    if cand > best_end:
+                        best_end = cand
+        if best_end == -1:
+            if len(rem) > cap + 24:
+                ws = rem.rfind(" ", min_clause_chars, cap + 1)
+                if ws != -1 and (len(rem) - ws) >= 12:
+                    best_end = ws
+        if best_end == -1:
+            out.append(rem)
+            break
+        head = rem[:best_end].strip()
+        tail = rem[best_end:].lstrip(" ,;:-—").strip()
+        if len(head) < min_clause_chars or len(tail) < 12:
+            out.append(rem)
+            break
+        out.append(head)
+        rem = tail
+        first = False
+    return out
+
+
 def clean_for_tts(text: str, backend: str | None = None) -> str:
     """Clean LLM text for the selected TTS backend, keeping Chatterbox native cues only for Chatterbox."""
     resolved = active_tts_backend(backend)

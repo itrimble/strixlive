@@ -191,3 +191,56 @@ for line in sys.stdin:
     finally:
         httpd.shutdown()
         mgr.shutdown()
+
+
+def test_exhausted_search_provider_tracked_and_skipped(tmp_path, monkeypatch):
+    import io
+    import urllib.error
+    from halolive.mind import tools
+    from halolive.mind.capabilities import capabilities_snapshot
+
+    monkeypatch.setenv("HALOLIVE_CAPABILITIES_PATH", str(tmp_path / "caps.json"))
+    tools.clear_exhausted_providers()
+
+    serper_calls = {"n": 0}
+    exa_calls = {"n": 0}
+
+    def _fail_brave(_q, _n):
+        return {"ok": False, "provider": "brave", "error": "no key"}
+
+    def _fail_tavily(_q, _n):
+        return {"ok": False, "provider": "tavily", "error": "no key"}
+
+    def _exhaust_serper(_q, _n):
+        serper_calls["n"] += 1
+        raise urllib.error.HTTPError(
+            "https://google.serper.dev/search",
+            400,
+            "Bad Request",
+            hdrs={},
+            fp=io.BytesIO(b'{"message":"Not enough credits","statusCode":400}'),
+        )
+
+    def _ok_exa(q, _n):
+        exa_calls["n"] += 1
+        return {"ok": True, "provider": "exa", "query": q, "results": [{"title": "E", "snippet": "S", "url": "https://e.test"}]}
+
+    monkeypatch.setattr(tools, "search_brave", _fail_brave)
+    monkeypatch.setattr(tools, "search_tavily", _fail_tavily)
+    monkeypatch.setattr(tools, "search_serper", _exhaust_serper)
+    monkeypatch.setattr(tools, "search_exa", _ok_exa)
+
+    try:
+        r1 = tools.web_search("strix halo")
+        assert r1["provider"] == "exa"
+        assert serper_calls["n"] == 1
+        assert "serper" in tools.exhausted_search_providers()
+        assert "serper" in capabilities_snapshot()["exhausted_search"]
+
+        # Second auto search skips exhausted serper cleanly without calling it again
+        r2 = tools.web_search("strix halo 2")
+        assert r2["provider"] == "exa"
+        assert serper_calls["n"] == 1
+        assert exa_calls["n"] == 2
+    finally:
+        tools.clear_exhausted_providers()

@@ -43,7 +43,7 @@ Verify the test suite (safe on CPU too):
 .venv/bin/pytest -v
 ```
 
-*(Should report `158 passed`.)*
+*(Should report `170 passed`.)*
 
 ---
 
@@ -150,11 +150,11 @@ Point `HALOLIVE_PROJECTS_DIR` at your workspace root (defaults to `/mnt/nas/proj
 - Automatically builds an incremental SQLite FTS5 index at `~/.cache/halolive-sparklive/projects_fts.sqlite` in the background (`~0.4–5 ms` search latency).
 - Enforces strict path traversal blocking, read-only access, and denies dotfiles, `.env`, `.pem`/`.key`, `*secret*`, `*password*`, `*tax*`, and `weights/`.
 
-### Optional MCP Server Bridge, Access Control Center, Cua Driver, Tutor & Worktree Agents
+### Audio & Video Test Lab, 21 Connectors, MCP Bridge & Companion
 
-StrixLive exposes **32 built-in tools** (weather, local places, multi-engine web search across Brave/Exa/Tavily/Serper, YouTube/URL reader, `0x7f000001`-hardened SSRF blocks, persistent Memory v2, shared-folder RAG, project progress tracking, plain-English narration stage cards, Tutor Mode decks & quizzes, worktree coding-agent launcher, Hugging Face & GitHub lookups, approval-gated shell execution, avatar self-control, host telemetry, and countdown timers) plus up to **24 MCP tools** (`brave-search`, `cua-driver`, `shared-brain`, `fleet-machines`).
+StrixLive exposes **49 built-in tools** (weather, local places, multi-engine web search across Brave/Exa/Tavily/Serper with automatic exhausted-quota skipping, **Notion** &amp; **Obsidian** knowledgebase read/search/capture, **Outlook** Graph mail &amp; calendar, Mac Companion Reminders/iMessage/Gmail proxy, YouTube/URL reader, `0x7f000001`-hardened SSRF blocks, persistent Memory v2, shared-folder RAG, Tutor Mode decks &amp; quizzes, worktree coding-agent launcher, Hugging Face &amp; GitHub lookups, approval-gated shell execution, avatar self-control, host telemetry, and countdown timers) plus **32 MCP tools** (`brave-search`, `cua-driver`, `shared-brain`, `fleet-machines`) — **81 tools total**.
 
-Open **Access** in the top bar for the Codex-style control modal (`Permissions`, `Shared Folders`, `Web Search & MCP`, `Tutor Mode`, `Coding Agents`, `Voice & Narration`) and `Stage` for the side-by-side slide/diff panel. Connect external MCP servers in `~/.config/halolive/mcp.json` (secrets placed cleanly in `~/.config/agent-keys/*.env` are loaded silently by `bin/run-strix.sh` and expanded via `${VAR_NAME}`):
+Open **Settings** in the collapsible top dock for the sidebar control center (`Permissions`, `Audio & Video` with 17 V4L2 sliders + mic VU meter + speaker chime test, `Voice & Narration`, `Connectors` with 21 BYOK &amp; OAuth integrations, `Shared Folders`, `Tutor Mode`, `Coding Agents`) — it automatically refactors into touch-friendly bottom sheets on iOS &amp; Android browsers. Connect external MCP servers in `~/.config/halolive/mcp.json` (secrets placed cleanly in `~/.config/agent-keys/*.env` are loaded silently by `bin/run-strix.sh` and expanded via `${VAR_NAME}`):
 
 ```json
 {
@@ -189,25 +189,27 @@ bash bin/run-strix.sh
 
 Wait until you see `[gateway] http://0.0.0.0:8790`.
 
-**From a MacBook / desktop over SSH (required for browser WebRTC mic on `localhost`):**
+**From a MacBook / desktop over SSH or iPhone / Android via Tailscale HTTPS (required for browser WebRTC mic):**
 
 ```bash
-ssh -N -L 8795:127.0.0.1:8790 -L 8791:127.0.0.1:8791 <your-strix-host>
+ssh -N -L 8795:127.0.0.1:8790 -L 8791:127.0.0.1:8791 <your-strix-host>   # Open http://localhost:8795
+bash bin/enable-tailscale-https.sh                                        # Serves https://<host>.ts.net -> :8790
 ```
 
-Then open **`http://localhost:8795`** in Chrome/Comet/Safari.
+*(Optional Mac Companion for Apple Reminders, iMessage, Gmail, and screen snapshots from Linux: `python3 bin/strixlive-companion.py` on macOS, paired in Settings → Connectors → Mac Companion.)*
 
 ### Key Tuning Environment Variables (`bin/run-strix.sh` Defaults)
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `HALOLIVE_AF_NFE` | `12` | Flow-matching steps per 10-frame video block |
-| `HALOLIVE_AF_A_CFG` | `3.5` | Audio classifier-free guidance strength for sharper lip articulation (`48.4 FPS` measured) |
+| `HALOLIVE_AF_NFE` | `8` | Flow-matching steps per 10-frame video block (`61.0 FPS` / `163.9 ms` w/ `bf16`) |
+| `HALOLIVE_AF_FLOW_DTYPE` | `bf16` | Half-precision DiT flow precision (`2.128 GB` peak alloc) |
+| `HALOLIVE_AF_A_CFG` | `3.5` | Audio classifier-free guidance strength for crisp bilabial lip articulation |
 | `HALOLIVE_AF_SHARPEN` | `0.12` | Lightweight in-GPU 3×3 unsharp mask after decode |
-| `HALOLIVE_AF_CLOSURE_BOOST` | `0.65` | Acoustic pause & pre-plosive closure boost for crisp mouth shut frames |
+| `HALOLIVE_AF_CLOSURE_BOOST` | `0.65` | Acoustic pause &amp; pre-plosive closure boost for crisp mouth shut frames |
 | `HALOLIVE_AF_INSET_JOINS` | `1` | DIS optical-flow gesture/mood boundary joins (`clip_joins.py`) |
 | `HALOLIVE_AF_FLOW_ONSET` / `SETTLE` | `1` / `1` | Optical-flow speech onset (`inset_entry_join`) and speech-to-idle settle (`flow_bridge`) |
-| `HALOLIVE_QWEN3_XVEC` | `0` | Use Qwen3-TTS ICL mode with `voice_ref.txt` (falls back to `1` if transcript missing) |
+| `HALOLIVE_QWEN3_XVEC` | `0` | Use Qwen3-TTS ICL mode (`ROCBLAS_USE_HIPBLASLT=0` cut ICL latency `-14.4%` below `1.0×` RTF) |
 | `HALOLIVE_TTS_TRIM_SILENCE` / `HALOLIVE_QWEN3_TRIM_SILENCE` | `1` | Trim leading/trailing dead air from cloned TTS speech without clipping |
 
 ---

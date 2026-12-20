@@ -6,7 +6,7 @@
     StrixLive End-to-End Evaluation Progression (strix1 · Amanda · 35B MoE)
   </text>
   <text x="44" y="68" fill="#94a3b8" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13.5">
-    Automated #1–#44 (88 pts) + bench62_v5 A7–A18 Parakeet TTS roundtrips (24 pts = 112 max) · Zero skipped assertions
+    Automated #1–#44 (88 pts) + bench62_v5 A7–A18 Parakeet TTS roundtrips (24 pts = 112 max) · 170/170 pytest passing
   </text>
 
   <g font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
@@ -35,11 +35,11 @@
     <text x="360" y="360" fill="#94a3b8" font-size="12">Progressed 72 → 81 → 84/88 (peak 6/6 live) · Prose cleaner, SSRF, FTS5, memory PASS</text>
 
     <rect x="44" y="390" width="1112" height="88" rx="12" fill="#111827" stroke="#38bdf8" stroke-opacity="0.45"/>
-    <text x="64" y="422" fill="#38bdf8" font-size="16" font-weight="800">bench62_v5 (New)</text>
+    <text x="64" y="422" fill="#38bdf8" font-size="16" font-weight="800">bench62_v5 (Latest)</text>
     <text x="64" y="444" fill="#cbd5e1" font-size="12.5">v5 Hard Math/SSRF + A7–A18 TTS Pronunciation</text>
     <rect x="360" y="408" width="580" height="28" rx="8" fill="#1e293b"/>
-    <rect x="360" y="408" width="528" height="28" rx="8" fill="#60a5fa"/>
-    <text x="958" y="428" fill="#f8fafc" font-family="ui-monospace, monospace" font-size="16" font-weight="800">102 / 112 (91.1%)</text>
-    <text x="360" y="458" fill="#cbd5e1" font-size="12">81/88 core + 21/24 TTS A7–A18 (0.16 ms norm) · 0x7f000001 blocked · 3.1 ms barge-in · 158/158 pytest</text>
+    <rect x="360" y="408" width="544" height="28" rx="8" fill="#60a5fa"/>
+    <text x="958" y="428" fill="#f8fafc" font-family="ui-monospace, monospace" font-size="16" font-weight="800">105 / 112 (93.8%)</text>
+    <text x="360" y="458" fill="#cbd5e1" font-size="12">81/88 core + 24/24 (100%) TTS A7–A18 at 0.13 ms · 2.9 ms barge-in · 92.2 ms TTS · 170/170 pytest</text>
   </g>
 </svg>

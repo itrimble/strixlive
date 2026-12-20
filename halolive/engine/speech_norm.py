@@ -107,10 +107,10 @@ _UNIT_NAMES = {
 
 _TECH_DICT: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bNginx\b", re.IGNORECASE), "engine X"),
-    (re.compile(r"\bKubernetes\b", re.IGNORECASE), "koo ber NET eez"),
+    (re.compile(r"\bKubernetes\b", re.IGNORECASE), "Kubernetes"),
     (re.compile(r"\bPostgreSQL\b", re.IGNORECASE), "post gres Q L"),
     (re.compile(r"\bSQLite\b", re.IGNORECASE), "sequel lite"),
-    (re.compile(r"\bXcode\b", re.IGNORECASE), "X code"),
+    (re.compile(r"\bXcode\b", re.IGNORECASE), "Xcode"),
     (re.compile(r"\bmacOS\b"), "mac O S"),
     (re.compile(r"\biOS\b"), "i O S"),
     (re.compile(r"\bQwen3\b", re.IGNORECASE), "Chwen three"),
@@ -204,7 +204,7 @@ def normalize_for_speech(text: str) -> str:
         mant = decimal_to_words(m.group(1))
         exp = int(m.group(2))
         exp_w = f"minus {int_to_words(-exp)}" if exp < 0 else int_to_words(exp)
-        return f"{mant} times ten to the {exp_w}"
+        return f"{mant} times 10 to the {exp_w}"
 
     s = _SCI_RE.sub(_sci_sub, s)
     s = _TEMP_C_RE.sub(lambda m: f"{decimal_to_words(m.group(1))} degrees Celsius", s)
@@ -231,7 +231,10 @@ def normalize_for_speech(text: str) -> str:
     s = s.replace("±", " plus or minus ").replace("−", " minus ")
     s = re.sub(r"(?<=[\w\s])\+(?=[\w\s])", " plus ", s)
     s = re.sub(r"(?<=[\w\s])=(?=[\w\s])", " equals ", s)
-    s = re.sub(r"(?<=[0-9A-Za-z])\s*-\s*(?=[A-Za-z0-9])", " minus ", s) if ("equals" in s or "squared" in s or "plus or minus" in s) else s
+    if "equals" in s or "squared" in s or "plus or minus" in s:
+        s = re.sub(r"(?<=[0-9A-Za-z])\s*-\s*(?=[A-Za-z0-9])", " minus ", s)
+        s = re.sub(r"\b(\d+)([A-Za-z])\b", lambda m: f"{int_to_words(int(m.group(1)))} {m.group(2)}", s)
+        s = re.sub(r"\b(\d+)\b", lambda m: int_to_words(int(m.group(1))) if int(m.group(1)) <= 999 else m.group(1), s)
 
     # 9. Titles, Saint vs Street, Ave, p.m./a.m.
     s = re.sub(r"\bDr\.", "Doctor", s)

@@ -53,6 +53,10 @@ def _default_config() -> dict[str, Any]:
             "computer_use": "read_only",
             "coding_agents": "ask",
             "destructive_policy": "ask",
+            "bash_access": "ask",
+            "personal_comms": "read_only",
+            "screen_context": True,
+            "proactive_alerts": True,
         },
         "search_providers": {
             "brave_mcp": True,
@@ -72,6 +76,12 @@ def _default_config() -> dict[str, Any]:
         "narration": {
             "plain_english_card": True,
             "vbd_voice_bridge": False,
+            "ambient_wake_mode": False,
+            "backchannel_pass": False,
+        },
+        "knowledge_connectors": {
+            "notion": True,
+            "obsidian": True,
         },
         "project_progress": {},
     }
@@ -124,13 +134,17 @@ def _merge_defaults(raw: Any) -> dict[str, Any]:
     if isinstance(raw.get("permissions"), dict):
         for k, v in raw["permissions"].items():
             if k in cfg["permissions"]:
-                if k in ("web_search", "local_files", "camera_vision", "memory"):
+                if k in ("web_search", "local_files", "camera_vision", "memory", "screen_context", "proactive_alerts"):
                     cfg["permissions"][k] = bool(v)
+                elif k == "personal_comms" and str(v).lower() in ("off", "read_only", "ask"):
+                    cfg["permissions"][k] = str(v).lower()
                 elif k == "computer_use" and str(v).lower() in ("off", "read_only", "ask"):
                     cfg["permissions"][k] = str(v).lower()
                 elif k == "coding_agents" and str(v).lower() in ("off", "ask", "allow"):
                     cfg["permissions"][k] = str(v).lower()
                 elif k == "destructive_policy" and str(v).lower() in ("block", "ask", "allow"):
+                    cfg["permissions"][k] = str(v).lower()
+                elif k == "bash_access" and str(v).lower() in ("off", "ask", "full"):
                     cfg["permissions"][k] = str(v).lower()
 
     if isinstance(raw.get("search_providers"), dict):
@@ -169,6 +183,11 @@ def _merge_defaults(raw: Any) -> dict[str, Any]:
         for k, v in raw["narration"].items():
             if k in cfg["narration"]:
                 cfg["narration"][k] = bool(v)
+
+    if isinstance(raw.get("knowledge_connectors"), dict):
+        for k, v in raw["knowledge_connectors"].items():
+            if k in cfg["knowledge_connectors"]:
+                cfg["knowledge_connectors"][k] = bool(v)
 
     if isinstance(raw.get("project_progress"), dict):
         prog: dict[str, dict[str, Any]] = {}
@@ -213,7 +232,7 @@ def update_capabilities(patch: dict[str, Any], path: Path | None = None) -> dict
         return load_capabilities(path)
     with _LOCK:
         cur = load_capabilities(path)
-        for sec in ("permissions", "search_providers", "narration"):
+        for sec in ("permissions", "search_providers", "narration", "knowledge_connectors"):
             if isinstance(patch.get(sec), dict):
                 cur[sec] = {**cur.get(sec, {}), **patch[sec]}
         if isinstance(patch.get("mcp_policies"), dict):
@@ -311,6 +330,16 @@ def get_project_progress_state(project: str = "", *, path: Path | None = None) -
 def _has_keyfile_var(env_var: str) -> bool:
     if os.environ.get(env_var, "").strip():
         return True
+    conn_raw = os.environ.get("HALOLIVE_CONNECTORS_PATH", "").strip()
+    conn_file = Path(conn_raw).expanduser() if conn_raw else (Path.home() / ".config" / "halolive" / "connectors.json")
+    if conn_file.is_file():
+        try:
+            cdata = json.loads(conn_file.read_text(encoding="utf-8"))
+            if isinstance(cdata, dict) and isinstance(cdata.get("api_keys"), dict):
+                if str(cdata["api_keys"].get(env_var) or "").strip():
+                    return True
+        except Exception:
+            pass
     kdir = Path.home() / ".config" / "agent-keys"
     if not kdir.is_dir():
         return False
@@ -341,6 +370,13 @@ def key_status() -> dict[str, bool]:
 def capabilities_snapshot(path: Path | None = None) -> dict[str, Any]:
     cfg = load_capabilities(path)
     perms = cfg["permissions"]
+    exhausted_search: dict[str, str] = {}
+    try:
+        from halolive.mind.tools.search import exhausted_search_providers
+
+        exhausted_search = exhausted_search_providers()
+    except Exception:
+        exhausted_search = {}
     active_flags = [
         bool(perms.get("web_search")),
         bool(perms.get("local_files")),
@@ -355,6 +391,7 @@ def capabilities_snapshot(path: Path | None = None) -> dict[str, Any]:
         "enabled_count": sum(1 for x in active_flags if x),
         "total_count": len(active_flags),
         "keys": key_status(),
+        "exhausted_search": exhausted_search,
         **cfg,
     }
 

@@ -42,7 +42,8 @@ export ROCBLAS_USE_HIPBLASLT="${ROCBLAS_USE_HIPBLASLT:-1}"
 export TORCH_ROCM_AOTRITON_ENABLE_CACHE="${TORCH_ROCM_AOTRITON_ENABLE_CACHE:-1}"
 export HALOLIVE_VIDEO="${HALOLIVE_VIDEO:-avatarforcing}"
 export HALOLIVE_AVATAR_IMAGE="${HALOLIVE_AVATAR_IMAGE:-$ROOT/avatar-ian.png}"
-export HALOLIVE_AF_NFE="${HALOLIVE_AF_NFE:-12}"
+export HALOLIVE_AF_NFE="${HALOLIVE_AF_NFE:-8}"
+export HALOLIVE_AF_FLOW_DTYPE="${HALOLIVE_AF_FLOW_DTYPE:-bf16}"
 export HALOLIVE_AF_A_CFG="${HALOLIVE_AF_A_CFG:-3.5}"
 export HALOLIVE_AF_SHARPEN="${HALOLIVE_AF_SHARPEN:-0.12}"
 export HALOLIVE_AF_AUDIO_SHIFT="${HALOLIVE_AF_AUDIO_SHIFT:-0}"
@@ -110,7 +111,7 @@ cleanup() {
 }
 trap cleanup INT TERM EXIT
 
-echo "[halolive] Starting ROCm engine on http://${ENGINE_HOST}:${ENGINE_PORT} (video=${HALOLIVE_VIDEO}, nfe=${HALOLIVE_AF_NFE})..."
+echo "[halolive] Starting ROCm engine on http://${ENGINE_HOST}:${ENGINE_PORT} (video=${HALOLIVE_VIDEO}, nfe=${HALOLIVE_AF_NFE}, flow=${HALOLIVE_AF_FLOW_DTYPE})..."
 python -m halolive.engine.server \
   --backend rocm \
   --host "$ENGINE_HOST" \

@@ -4,12 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>StrixLive — Local Real-Time AI Talking Avatar for AMD Strix Halo</title>
-<meta name="description" content="Single-box local real-time AI talking avatar on AMD Strix Halo (Ryzen AI Max+ 395, gfx1151, ROCm 10.2) — ~51 FPS AvatarForcing, 56 live tools (Brave/Exa/Tavily + Cua Driver MCP), Tutor slides, Worktree coding agents, VBD Voice, 0.16 ms speech normalizer, and Z-Image-Turbo portraits.">
+<meta name="description" content="Single-box local real-time AI talking avatar on AMD Strix Halo (Ryzen AI Max+ 395, gfx1151, ROCm 10.2) — 61 FPS AvatarForcing NFE=8 bf16, 81 live tools, 21 BYOK & Notion/Obsidian connectors, Zoom A/V Lab, Touch Mobile UI, 105/112 bench62_v5 (24/24 TTS), and 170/170 pytest.">
 <link rel="canonical" href="https://strixlive.remnantsecurity.com/">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://strixlive.remnantsecurity.com/">
 <meta property="og:title" content="StrixLive — Local Real-Time AI Talking Avatar for AMD Strix Halo">
-<meta property="og:description" content="Single-box local real-time AI talking avatar on AMD Strix Halo — 51 FPS AvatarForcing, 56 live tools (Brave/Exa/Tavily + Cua Driver MCP), 12/14 CUA benchmark vs Muse-Glimmer-30B, 102/112 bench62_v5, Tutor Mode, Worktree Agents, and VBD Voice.">
+<meta property="og:description" content="Single-box local real-time AI talking avatar on AMD Strix Halo — 61 FPS AvatarForcing (2x faster than MuseTalk v1.5), 81 tools, 21 connectors, 105/112 bench62_v5 (24/24 TTS), Zoom A/V Lab, and Touch Mobile UI.">
 <meta property="og:image" content="https://strixlive.remnantsecurity.com/assets/avatar-benchmark-card.png">
 <meta name="twitter:card" content="summary_large_image">
 <style>
@@ -595,11 +595,10 @@
       </div>
       <h1>Local Real-Time <span>AI Talking Avatars</span> on 128 GB Unified Memory</h1>
       <p class="hero-sub">
-        Single-machine WebRTC video calls, lip-synced <code>AvatarForcing</code> (~51 FPS render),
-        <code>Kokoro</code> / <code>Chatterbox</code> / <code>Qwen3-TTS</code> voice cloning + <code>0.16 ms</code> speech normalizer,
-        <strong>56 active tools</strong> (<code>Brave MCP</code>, <code>Exa</code>, <code>Tavily</code>, <code>Cua Driver MCP</code>, <code>GitHub</code>, <code>Hugging Face</code>),
-        Codex-style <strong>Access &amp; Capabilities</strong> controls with <em>Approve Once / Deny</em> prompts, Bring-Your-Own-Subject <strong>Tutor slides</strong>,
-        isolated worktree coding agents, <strong>VBD Voice</strong> bridge, and on-demand <code>Z-Image-Turbo</code> portraits — zero cloud GPUs.
+        Single-machine WebRTC video calls on desktop and mobile: <code>AvatarForcing NFE=8 bf16</code> (<strong>61.0 FPS</strong>, 2× faster than MuseTalk v1.5),
+        <code>Kokoro</code> / <code>Chatterbox</code> / <code>Qwen3-TTS</code> (<code>HIPBLASLT=0</code>) + <strong>24/24</strong> <code>0.13 ms</code> speech normalizer,
+        <strong>81 active tools</strong> &amp; <strong>21 Connectors</strong> (BYOK keys, Notion &amp; Obsidian hooks, Outlook OAuth, Brave/Exa/Tavily, <code>Cua Driver MCP</code>),
+        <strong>Zoom-style A/V Lab</strong> (17 hardware V4L2 sliders), auto-adapting <strong>iOS/Android touch UI</strong>, Tutor slides, and <code>Z-Image-Turbo</code> portraits.
       </p>
       <div class="hero-actions">
         <a class="btn-primary" href="#demos">Watch Live Demos (MP4)</a>
@@ -610,23 +609,23 @@
       <div class="kpi-strip">
         <div class="kpi">
           <div class="kpi-label">Face Render</div>
-          <div class="kpi-val c-cyan">51.0 FPS</div>
-          <div class="kpi-sub">195.9 ms chunk · closure boost</div>
+          <div class="kpi-val c-cyan">61.0 FPS</div>
+          <div class="kpi-sub">NFE=8 bf16 · 163.9 ms · 2× MuseTalk</div>
         </div>
         <div class="kpi">
           <div class="kpi-label">Voice &amp; Norm</div>
-          <div class="kpi-val c-emerald">98–246 ms</div>
-          <div class="kpi-sub">0.16 ms A7–A18 · Chatterbox 0.46×</div>
+          <div class="kpi-val c-emerald">92–161 ms</div>
+          <div class="kpi-sub">0.13 ms · 24/24 A7–A18 · Qwen3 -14%</div>
         </div>
         <div class="kpi">
-          <div class="kpi-label">35B MoE + CUA</div>
-          <div class="kpi-val c-purple">12 / 14 CUA</div>
-          <div class="kpi-sub">67.8–136 t/s · 56 tools (4 MCPs)</div>
+          <div class="kpi-label">Tools &amp; Connectors</div>
+          <div class="kpi-val c-purple">81 Tools</div>
+          <div class="kpi-sub">49 built-in + 32 MCP · 21 connectors</div>
         </div>
         <div class="kpi">
           <div class="kpi-label">bench62_v5 Auto</div>
-          <div class="kpi-val c-blue">102 / 112</div>
-          <div class="kpi-sub">81/88 core + 21/24 TTS · 158 pytest</div>
+          <div class="kpi-val c-blue">105 / 112</div>
+          <div class="kpi-sub">170/170 pytest · 2.9 ms barge-in</div>
         </div>
         <div class="kpi">
           <div class="kpi-label">Unified Budget</div>
@@ -659,20 +658,20 @@
             <div class="b-thumb"><img src="assets/demos/90s-rock-frontman-thumb.jpg" alt="90s Rock Frontman avatar"></div>
             <div class="b-meta">
               <h3>Studio Speech</h3>
-              <p>AvatarForcing NFE=12 · cfg=3.5 · Closure Boost</p>
+              <p>AvatarForcing NFE=8 bf16 · cfg=3.5</p>
             </div>
           </div>
           <div class="b-cell">
-            <span class="pill pill-cyan">51 FPS</span>
-            <span class="b-note">2× real-time · 25 fps out</span>
+            <span class="pill pill-cyan">61 FPS</span>
+            <span class="b-note">2.4× real-time · 25 fps out</span>
           </div>
           <div class="b-cell">
-            <span class="pill pill-purple">195.9 ms</span>
+            <span class="pill pill-purple">163.9 ms</span>
             <span class="b-note">10-frame flow + decode</span>
           </div>
           <div class="b-cell">
-            <span class="pill pill-blue">102 / 112</span>
-            <span class="b-note">bench62_v5 auto · 21/24 TTS</span>
+            <span class="pill pill-blue">105 / 112</span>
+            <span class="b-note">bench62_v5 auto · 24/24 TTS</span>
           </div>
         </a>
 
@@ -680,17 +679,17 @@
           <div class="b-profile">
             <div class="b-thumb"><img src="assets/demos/declaration-of-independence-thumb.jpg" alt="Declaration of Independence speaker"></div>
             <div class="b-meta">
-              <h3>CUA &amp; Long Recital</h3>
-              <p>35B MoE Tool Hub · 56 Live Tools</p>
+              <h3>CUA &amp; Voice Shootout</h3>
+              <p>35B MoE Tool Hub · 81 Live Tools</p>
             </div>
           </div>
           <div class="b-cell">
-            <span class="pill pill-cyan">51 FPS</span>
-            <span class="b-note">3.1 ms barge-in · zero drift</span>
+            <span class="pill pill-cyan">61 FPS</span>
+            <span class="b-note">2.9 ms barge-in · zero drift</span>
           </div>
           <div class="b-cell">
-            <span class="pill pill-purple">98 ms</span>
-            <span class="b-note">Kokoro + 0.16 ms A7–A18 norm</span>
+            <span class="pill pill-purple">92 ms</span>
+            <span class="b-note">Kokoro · Chatterbox 0.56× · Qwen3 -14%</span>
           </div>
           <div class="b-cell">
             <span class="pill pill-blue">12 / 14</span>
@@ -737,14 +736,14 @@
             <span class="b-note">Z-Image-Turbo · 0 GB VRAM kept</span>
           </div>
           <div class="b-cell">
-            <span class="pill pill-blue">158 / 158</span>
+            <span class="pill pill-blue">170 / 170</span>
             <span class="b-note">strix1 pytest passing (rc=0)</span>
           </div>
         </a>
       </div>
 
       <div class="bench-foot">
-        <span>All figures reflect real hardware measurements on <code>strix1</code> (synthetic &amp; offline-audited clips only; Chatterbox Turbo <code>0.46–0.52× RTF</code>, Qwen3-TTS-1.7B ICL <code>1.46–1.81× RTF</code> warm, 4-MCP hub w/ Brave/Cua Driver, and on-demand Z-Image-Turbo <code>74.3 s</code> / <code>0 GB</code> kept).</span>
+        <span>All figures reflect real hardware measurements on <code>strix1</code> &amp; <code>strix2</code> (synthetic &amp; offline-audited clips only; Chatterbox Turbo <code>0.561× RTF</code>, Qwen3-0.6B ICL <code>0.936× RTF</code> w/ <code>HIPBLASLT=0</code>, 81 live tools across 4 MCPs, 21 connectors, and <code>amd_verified: false</code>).</span>
         <a href="assets/avatar-benchmark-card.png">Open shareable 1600×900 PNG card →</a>
       </div>
     </section>
@@ -835,7 +834,7 @@
           <a href="assets/ui/ui-engine-stack.png" target="_blank" rel="noopener">
             <img src="assets/ui/ui-engine-stack.png" alt="StrixLive Engine tab displaying live GPU device info, AvatarForcing frame timing, and the injected Stack readout" loading="lazy">
           </a>
-          <p class="demo-desc">Live hardware and model visibility: ROCm telemetry, on-demand <code>z-image-turbo</code> Portrait Gen, custom <code>Voice Ref (.wav)</code> upload, and 56 dynamic tools (32 built-in + 24 MCP).</p>
+          <p class="demo-desc">Live hardware and model visibility: ROCm telemetry, on-demand <code>z-image-turbo</code> Portrait Gen, custom <code>Voice Ref (.wav)</code> upload, and 81 dynamic tools (49 built-in + 32 MCP).</p>
         </article>
 
         <article class="ui-card">
@@ -851,13 +850,46 @@
 
         <article class="ui-card">
           <div class="demo-head">
-            <h3>Access &amp; Capabilities Modal</h3>
-            <span class="tag">Permissions · Folders · MCP</span>
+            <h3>Settings &amp; Safety Gates</h3>
+            <span class="tag">10/10 Controls · Full Bash Gate</span>
           </div>
           <a href="assets/ui/ui-access-settings.png" target="_blank" rel="noopener">
-            <img src="assets/ui/ui-access-settings.png" alt="StrixLive Codex-style Access and Capabilities settings modal showing Permissions, Shared Folders, Web Search & MCP, Tutor Mode, Coding Agents, and circular Enabled progress ring" loading="lazy">
+            <img src="assets/ui/ui-access-settings.png" alt="StrixLive Settings modal showing Permissions ring, collapsible sidebar, granular tool policies, and approval controls" loading="lazy">
           </a>
-          <p class="demo-desc">Granular toggles for Web Search, Shared Folders RAG, Cua Driver, Worktree Coding Agents, and interactive <em>Approve Once / Deny</em> safety gates.</p>
+          <p class="demo-desc">Collapsible sidebar with search, 10 permission policies, Full Bash safety warning &amp; confirmation gate, and interactive <em>Approve Once / Deny</em> prompts.</p>
+        </article>
+
+        <article class="ui-card">
+          <div class="demo-head">
+            <h3>21-Connector Hub &amp; BYOK</h3>
+            <span class="tag">Notion · Obsidian · Outlook · Search</span>
+          </div>
+          <a href="assets/ui/ui-connectors.png" target="_blank" rel="noopener">
+            <img src="assets/ui/ui-connectors.png" alt="StrixLive Connectors hub showing 21 integrations with toggles, Notion and Obsidian hooks, Outlook OAuth, Brave, Exa, and Tavily" loading="lazy">
+          </a>
+          <p class="demo-desc">Unified BYOK key vault, native Notion &amp; Obsidian knowledgebase hooks, Outlook OAuth device flow, Mac Companion bridge, and exhausted-quota detection.</p>
+        </article>
+
+        <article class="ui-card">
+          <div class="demo-head">
+            <h3>Zoom-Style Audio &amp; Video Lab</h3>
+            <span class="tag">17 V4L2 Sliders · Live VU Meter</span>
+          </div>
+          <a href="assets/ui/ui-av-lab.png" target="_blank" rel="noopener">
+            <img src="assets/ui/ui-av-lab.png" alt="StrixLive Zoom-style Audio and Video test lab with camera preview stage, V4L2 Image/Lighting/Lens controls, mic VU meter, and speaker chime test" loading="lazy">
+          </a>
+          <p class="demo-desc">Live camera preview with Fit/Fill/Mirror controls, 17 hardware Logitech C922 V4L2 Image/Lighting/Lens sliders, 24-bar mic VU loopback, and speaker test.</p>
+        </article>
+
+        <article class="ui-card">
+          <div class="demo-head">
+            <h3>Touch-Adaptive Mobile UI</h3>
+            <span class="tag">iOS &amp; Android · Tailscale HTTPS</span>
+          </div>
+          <a href="assets/ui/ui-mobile-showcase.png" target="_blank" rel="noopener">
+            <img src="assets/ui/ui-mobile-showcase.png" alt="Three mobile phone screens showing StrixLive Home carousel, 21-Connector mobile Settings sheet, and Live Call bottom drawer with floating PiP toolbar" loading="lazy">
+          </a>
+          <p class="demo-desc">Auto-refactors on coarse pointers and mobile widths into safe-area bottom sheets, snap carousels, compact headers, floating PiP controls, and keyboard-aware input.</p>
         </article>
 
         <article class="ui-card">
@@ -881,6 +913,10 @@
         <img src="assets/architecture.svg" alt="StrixLive single-box Strix Halo architecture diagram">
       </div>
 
+      <div class="svg-frame">
+        <img src="assets/benchmark-video-tts.svg" alt="Dec 19 Video Renderer and Voice TTS Shootout on AMD Strix Halo: AvatarForcing NFE=8 bf16 at 61.0 FPS vs MuseTalk v1.5 at 31.2 FPS, and Kokoro/Chatterbox/Qwen3-TTS HIPBLASLT=0 tuning">
+      </div>
+
       <div class="two-col">
         <div class="svg-frame">
           <img src="assets/benchmark-latency.svg" alt="Measured component latency improvements before vs after">
@@ -900,16 +936,16 @@
             <tr>
               <th>Subsystem</th>
               <th>Model / Implementation</th>
-              <th>Measured on <code>strix1</code></th>
+              <th>Measured on Strix Halo (<code>strix1</code> / <code>strix2</code>)</th>
               <th>Footprint / Notes</th>
             </tr>
           </thead>
           <tbody>
             <tr>
               <td><strong>Face Render</strong></td>
-              <td><code>AvatarForcing</code> (NFE=12, <code>cfg=3.5</code>, <code>sharpen=0.12</code>, <code>closure_boost=0.65</code>, 25 fps)</td>
-              <td><strong>195.9 ms</strong> / 10f chunk (<strong>51.04 FPS</strong> · range 48.4–51.4)</td>
-              <td><code>~6.4–6.7 GiB</code> · pink-noise tail &amp; active norm</td>
+              <td><code>AvatarForcing</code> (<strong>NFE=8 bf16</strong> default, <code>cfg=3.5</code>, <code>sharpen=0.12</code>, <code>closure_boost=0.65</code>)</td>
+              <td><strong>61.01 FPS</strong> (<strong>163.9 ms</strong> / 10f chunk) · NFE=12 fp32: 49.16 FPS · <code>NFE=6 fp32</code>: 63.78 FPS</td>
+              <td><strong>2.128 GB</strong> peak alloc · <strong>~2× faster</strong> than MuseTalk v1.5 (31.17 FPS / 3.256 GB) &amp; full 512×512 head motion</td>
             </tr>
             <tr>
               <td><strong>Transition Continuity</strong></td>
@@ -919,39 +955,39 @@
             </tr>
             <tr>
               <td><strong>Default Voice TTS</strong></td>
-              <td><code>Kokoro-82M</code> + <code>0.16 ms</code> A7–A18 speech normalizer</td>
-              <td><strong>98–246 ms</strong> short turns (<strong>0.03–0.04× RTF</strong>)</td>
-              <td><strong>21 / 24</strong> Parakeet roundtrips · zero <code>$ / ^ ~ ° √</code> leaks</td>
+              <td><code>Kokoro-82M</code> + <code>0.13 ms</code> A7–A18 speech normalizer</td>
+              <td><strong>92.2–161.3 ms</strong> median (<strong>0.032× RTF</strong>)</td>
+              <td><strong>24 / 24 (100%)</strong> A7–A18 Parakeet roundtrips · <code>bench62_v5</code> <strong>105 / 112</strong></td>
             </tr>
             <tr>
               <td><strong>Voice Cloning TTS</strong></td>
-              <td><code>Chatterbox Turbo 350M</code> &amp; <code>Qwen3-TTS-12Hz-{0.6B,1.7B}-Base</code></td>
-              <td>Chatterbox <strong>1.46–2.15 s (0.46–0.52× RTF)</strong> · Qwen3-1.7B ICL 5.69–7.79 s (1.46–1.81×)</td>
-              <td><code>/v1/live/voice_ref</code> <code>.wav</code> upload + auto-ASR · per-entity <code>tts.txt</code></td>
+              <td><code>Chatterbox Turbo 350M</code> &amp; <code>Qwen3-TTS-12Hz-0.6B-Base</code> (<code>HIPBLASLT=0</code>)</td>
+              <td>Chatterbox <strong>2,062 ms (0.561× RTF)</strong> · Qwen3-0.6B xvec 3,518 ms (0.939×) · ICL <strong>4,338 ms (0.936×, -14.4%)</strong></td>
+              <td>Worker isolates <code>ROCBLAS_USE_HIPBLASLT=0</code> vs 5,066 ms (1.334×) with HIPBLASLT=1</td>
             </tr>
             <tr>
               <td><strong>Ears &amp; Barge-In</strong></td>
               <td><code>Parakeet-TDT-0.6B-v3</code> + <code>Silero ONNX</code> + <code>VBD Bridge</code></td>
-              <td><strong>79–163 ms</strong> ASR · <strong>3.1 ms</strong> live barge-in stop</td>
-              <td>Echo-guarded + <code>/v1/vbd/dictate</code> Handy dictation webhook</td>
+              <td><strong>79–163 ms</strong> ASR · <strong>2.9 ms</strong> live barge-in stop</td>
+              <td>Echo-guarded + <code>/v1/vbd/dictate</code> Handy &amp; Mac Companion bridge</td>
             </tr>
             <tr>
-              <td><strong>Local Mind &amp; 56-Tool Hub</strong></td>
-              <td><code>halogen-qwen4-35b-a3b</code> + <strong>32 built-in + 24 MCP tools</strong> + <code>Memory v2</code></td>
+              <td><strong>Local Mind &amp; 81-Tool Hub</strong></td>
+              <td><code>halogen-qwen4-35b-a3b</code> + <strong>49 built-in + 32 MCP tools</strong> + <strong>21 Connectors</strong></td>
               <td><strong>102–136 tok/s</strong> · <strong>12 / 14 CUA</strong> (vs Muse 30B <strong>7 / 14</strong>) · <strong>0.4–5 ms</strong> FTS5</td>
-              <td>Brave MCP + Exa + Tavily + Cua Driver + Tutor + Worktree Agents</td>
+              <td>Modular <code>halolive/mind/tools/</code> · BYOK keys · Notion/Obsidian · auto-skips exhausted keys</td>
             </tr>
             <tr>
-              <td><strong>Portrait Gen (Studio)</strong></td>
-              <td><code>ZImagePipeline</code> (<code>z-image-turbo</code>) / <code>FluxPipeline</code> isolated subprocess</td>
-              <td><strong>74.3 s</strong> (<code>768×768</code>, 8 steps) via <code>/v1/images/generations</code></td>
-              <td><code>0 GB</code> VRAM retained after exit · AvatarForcing stays 50.9 FPS</td>
+              <td><strong>A/V Lab &amp; Mobile UI</strong></td>
+              <td>Zoom-style Settings + 17 V4L2 sliders + <code>halolive/ui/</code> touch refactor</td>
+              <td><strong>20.3 fps</strong> C922 preview · 17 hardware sliders · <strong>170 / 170 pytest</strong></td>
+              <td>Auto iOS/Android bottom sheets, floating PiP tools, Tailscale HTTPS launcher</td>
             </tr>
             <tr>
-              <td><strong>Motion &amp; Camera</strong></td>
-              <td><code>LivePortrait</code> (<code>ROCm fp16</code>) + <code>LTX-Video</code> + V4L2 MJPEG</td>
-              <td><strong>12–23 s</strong> offline clip · <strong>20.3 fps</strong> C922 preview</td>
-              <td><code>3.5%</code> CPU passthrough · movable/mirrored PiP</td>
+              <td><strong>Portrait Gen &amp; Motion</strong></td>
+              <td><code>ZImagePipeline</code> (`z-image-turbo`) + <code>LivePortrait ROCm fp16</code></td>
+              <td><strong>74.3 s</strong> portrait (`768×768`) · <strong>12–23 s</strong> offline clip</td>
+              <td><code>0 GB</code> VRAM kept after exit · pre-rendered pose-matched gestures</td>
             </tr>
           </tbody>
         </table>
@@ -979,9 +1015,9 @@
               <td>StrixLive (This Repo)</td>
               <td>1× AMD Strix Halo (128 GB unified)</td>
               <td>100% Local (no cloud)</td>
-              <td>~51 FPS gen → 25 fps WebRTC</td>
-              <td>Kokoro (98 ms) + 0.16 ms Norm + Chatterbox/Qwen3 + VBD</td>
-              <td>56 tools (Brave/Exa/Tavily + Cua MCP) + Tutor + Worktrees + Z-Image-Turbo</td>
+              <td>61.0 FPS gen → 25 fps WebRTC</td>
+              <td>Kokoro (92–161 ms) + 24/24 Norm + Chatterbox/Qwen3 + VBD</td>
+              <td>81 tools · 21 BYOK/Notion/Obsidian connectors · Zoom A/V Lab · Mobile UI</td>
             </tr>
             <tr>
               <td><strong>SparkLive / Glitter</strong></td>
@@ -990,6 +1026,14 @@
               <td>25 fps target</td>
               <td>NVIDIA TensorRT audio + EnergyVAD</td>
               <td>Base HTTP/LLM bridge (no FTS5/MJPEG)</td>
+            </tr>
+            <tr>
+              <td><strong>MuseTalk v1.5</strong></td>
+              <td>NVIDIA CUDA / ROCm (<code>fp16_bs8</code>)</td>
+              <td>Local</td>
+              <td>31.2 FPS (`bs=8`, 256px mouth crop) on Strix Halo</td>
+              <td>External TTS / VAD needed</td>
+              <td>None (video lip-inpainting only)</td>
             </tr>
             <tr>
               <td><strong>SoulX-FlashHead</strong></td>
@@ -1008,7 +1052,7 @@
               <td>Minimal LLM prompt pipe</td>
             </tr>
             <tr>
-              <td><strong>HeyGen / Tavus / Simli</strong></td>
+              <td><strong>HeyGen Interactive / Tavus / Simli</strong></td>
               <td>Cloud SaaS GPUs</td>
               <td>Cloud (off-box A/V)</td>
               <td>24–30 fps streamed</td>
@@ -1022,23 +1066,23 @@
 
     <section id="quickstart">
       <h2 class="section-title">Quick Start on AMD Strix Halo</h2>
-      <p class="section-lead">Follow the complete hardware, ROCm 10.2, open-weights, and persona setup in <a href="https://github.com/itrimble/strixlive/blob/main/docs/STRIX_HALO_SETUP.md">docs/STRIX_HALO_SETUP.md</a>.</p>
+      <p class="section-lead">Follow the complete hardware, ROCm 10.2, open-weights, Tailscale HTTPS mobile setup, and persona guide in <a href="https://github.com/itrimble/strixlive/blob/main/docs/STRIX_HALO_SETUP.md">docs/STRIX_HALO_SETUP.md</a>.</p>
 
       <div class="code-card">
         <pre># 1. Clone and create ROCm venv on AMD Strix Halo (gfx1151, ROCm 10.2)
 git clone https://github.com/itrimble/strixlive.git && cd strixlive
 PYTHON=python3.12 HALOLIVE_INSTALL_ROCM_TORCH=1 bash bin/install-strix.sh
-.venv/bin/pytest -q   # 158 passed (rc=0)
+.venv/bin/pytest -q   # 170 passed (rc=0)
 
-# 2. Launch single-box Engine (:8791) + StrixLive Gateway (:8790)
+# 2. Launch single-box Engine (:8791) + StrixLive Gateway (:8790, NFE=8 bf16)
 MIND_URL=http://127.0.0.1:18102/v1 \
 MIND_MODEL=halogen-qwen4-35b-a3b \
 HALOLIVE_AVATAR_IMAGE=/path/to/portrait.png \
 bash bin/run-strix.sh
 
-# 3. Open securely from your laptop (localhost enables browser WebRTC mic)
-ssh -N -L 8795:127.0.0.1:8790 -L 8791:127.0.0.1:8791 strix1
-# Browse http://localhost:8795</pre>
+# 3. Access securely from your laptop (SSH) or iPhone/Android (Tailscale HTTPS)
+ssh -N -L 8795:127.0.0.1:8790 -L 8791:127.0.0.1:8791 strix1   # -> http://localhost:8795
+bash bin/enable-tailscale-https.sh                            # -> mobile WebRTC mic/camera</pre>
       </div>
     </section>
 

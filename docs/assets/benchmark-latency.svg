@@ -6,41 +6,41 @@
     Measured Component Performance on AMD Strix Halo (strix1 · gfx1151)
   </text>
   <text x="44" y="68" fill="#94a3b8" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13.5">
-    Side-by-side baseline vs. active runtime metrics across video, cloned TTS, local search/RAG, and power
+    Active runtime metrics across AvatarForcing NFE=8 bf16, TTS + normalizer, FTS5/RAG search, barge-in, and power draw
   </text>
 
   <g font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
     <rect x="44" y="92" width="540" height="168" rx="12" fill="#111827" stroke="#1e293b"/>
     <text x="64" y="120" fill="#e2e8f0" font-size="15" font-weight="700">Avatar Video Generation Speed (Higher = Faster, 25 FPS target)</text>
 
-    <text x="64" y="152" fill="#22d3ee" font-size="13" font-weight="600">AvatarForcing (NFE=12)</text>
-    <rect x="235" y="138" width="246" height="20" rx="6" fill="#22d3ee"/>
-    <text x="488" y="153" fill="#f8fafc" font-family="ui-monospace, monospace" font-size="12.5" font-weight="700">51.0 FPS (195.9 ms)</text>
+    <text x="64" y="152" fill="#22d3ee" font-size="13" font-weight="600">AvatarForcing NFE=8 bf16</text>
+    <rect x="242" y="138" width="176" height="20" rx="6" fill="#22d3ee"/>
+    <text x="426" y="153" fill="#f8fafc" font-family="ui-monospace, monospace" font-size="12.5" font-weight="700">61.0 FPS (163.9 ms)</text>
 
-    <text x="64" y="188" fill="#cbd5e1" font-size="13">Real-Time Target</text>
-    <rect x="235" y="174" width="122" height="20" rx="6" fill="#475569"/>
-    <text x="366" y="189" fill="#cbd5e1" font-family="ui-monospace, monospace" font-size="12.5">25.0 FPS (400 ms)</text>
+    <text x="64" y="188" fill="#fbbf24" font-size="13">MuseTalk v1.5 fp16_bs8</text>
+    <rect x="242" y="174" width="90" height="20" rx="6" fill="#f59e0b"/>
+    <text x="340" y="189" fill="#fde68a" font-family="ui-monospace, monospace" font-size="12.5">31.2 FPS (256.7 ms)</text>
 
     <text x="64" y="224" fill="#94a3b8" font-size="13">SoulX-FlashHead Pro</text>
-    <rect x="235" y="210" width="14" height="20" rx="4" fill="#f43f5e"/>
-    <text x="258" y="225" fill="#fda4af" font-family="ui-monospace, monospace" font-size="12.5">2.26 FPS (BW bound)</text>
+    <rect x="242" y="210" width="12" height="20" rx="4" fill="#f43f5e"/>
+    <text x="262" y="225" fill="#fda4af" font-family="ui-monospace, monospace" font-size="12.5">2.26 FPS (BW bound)</text>
   </g>
 
   <g font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
     <rect x="616" y="92" width="540" height="168" rx="12" fill="#111827" stroke="#1e293b"/>
-    <text x="636" y="120" fill="#e2e8f0" font-size="15" font-weight="700">Voice Synthesis A/B &amp; Normalization (Lower = Faster)</text>
+    <text x="636" y="120" fill="#e2e8f0" font-size="15" font-weight="700">Voice Synthesis &amp; A7–A18 Normalization (Lower = Faster)</text>
 
     <text x="636" y="152" fill="#34d399" font-size="13" font-weight="600">Kokoro-82M + Norm</text>
-    <rect x="815" y="138" width="18" height="20" rx="5" fill="#34d399"/>
-    <text x="842" y="153" fill="#f8fafc" font-family="ui-monospace, monospace" font-size="12.5" font-weight="700">98–246 ms (0.16 ms norm)</text>
+    <rect x="820" y="138" width="16" height="20" rx="5" fill="#34d399"/>
+    <text x="844" y="153" fill="#f8fafc" font-family="ui-monospace, monospace" font-size="12.5" font-weight="700">92–161 ms (0.13 ms norm)</text>
 
-    <text x="636" y="188" fill="#fbbf24" font-size="13" font-weight="600">Chatterbox Turbo</text>
-    <rect x="815" y="174" width="88" height="20" rx="6" fill="#f59e0b"/>
-    <text x="912" y="189" fill="#fde68a" font-family="ui-monospace, monospace" font-size="12.5">1.46–2.15 s (0.46–0.52x RTF)</text>
+    <text x="636" y="188" fill="#fbbf24" font-size="13" font-weight="600">Chatterbox Turbo 350M</text>
+    <rect x="820" y="174" width="84" height="20" rx="6" fill="#f59e0b"/>
+    <text x="912" y="189" fill="#fde68a" font-family="ui-monospace, monospace" font-size="12.5">2,062 ms (0.561x RTF)</text>
 
-    <text x="636" y="224" fill="#c084fc" font-size="13">Qwen3-1.7B ICL (x0)</text>
-    <rect x="815" y="210" width="215" height="20" rx="6" fill="#8b5cf6"/>
-    <text x="1038" y="225" fill="#ddd6fe" font-family="ui-monospace, monospace" font-size="12.5">5.69–7.79 s (1.46–1.81x)</text>
+    <text x="636" y="224" fill="#c084fc" font-size="13">Qwen3-0.6B (hipBLT=0)</text>
+    <rect x="820" y="210" width="168" height="20" rx="6" fill="#8b5cf6"/>
+    <text x="996" y="225" fill="#ddd6fe" font-family="ui-monospace, monospace" font-size="12.5">3.52–4.34 s (-14.4%)</text>
   </g>
 
   <g font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
@@ -48,16 +48,16 @@
     <text x="64" y="308" fill="#e2e8f0" font-size="15" font-weight="700">Local RAG Search, Barge-In &amp; Web Search Latency</text>
 
     <text x="64" y="340" fill="#60a5fa" font-size="13" font-weight="600">Projects + Shared FTS5</text>
-    <rect x="235" y="326" width="8" height="20" rx="3" fill="#60a5fa"/>
-    <text x="252" y="341" fill="#f8fafc" font-family="ui-monospace, monospace" font-size="12.5" font-weight="700">0.4–5.0 ms (vs 8,528 ms SMB)</text>
+    <rect x="242" y="326" width="8" height="20" rx="3" fill="#60a5fa"/>
+    <text x="258" y="341" fill="#f8fafc" font-family="ui-monospace, monospace" font-size="12.5" font-weight="700">0.4–5.0 ms (vs 8,528 ms SMB)</text>
 
     <text x="64" y="376" fill="#34d399" font-size="13" font-weight="600">Silero Barge-In Stop</text>
-    <rect x="235" y="362" width="6" height="20" rx="3" fill="#34d399"/>
-    <text x="252" y="377" fill="#f8fafc" font-family="ui-monospace, monospace" font-size="12.5" font-weight="700">0.8–3.1 ms (50 ms budget)</text>
+    <rect x="242" y="362" width="6" height="20" rx="3" fill="#34d399"/>
+    <text x="258" y="377" fill="#f8fafc" font-family="ui-monospace, monospace" font-size="12.5" font-weight="700">2.9 ms (&lt;= 50 ms budget)</text>
 
     <text x="64" y="412" fill="#22d3ee" font-size="13" font-weight="600">Brave / Tavily / Exa</text>
-    <rect x="235" y="398" width="46" height="20" rx="5" fill="#06b6d4"/>
-    <text x="290" y="413" fill="#cbd5e1" font-family="ui-monospace, monospace" font-size="12.5">836 / 871 / 1,319 ms live API</text>
+    <rect x="242" y="398" width="46" height="20" rx="5" fill="#06b6d4"/>
+    <text x="296" y="413" fill="#cbd5e1" font-family="ui-monospace, monospace" font-size="12.5">Auto-skip exhausted providers</text>
   </g>
 
   <g font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
@@ -65,15 +65,15 @@
     <text x="636" y="308" fill="#e2e8f0" font-size="15" font-weight="700">Unified Memory Isolation &amp; Idle Power (strix1)</text>
 
     <text x="636" y="340" fill="#34d399" font-size="13" font-weight="600">Interrupt-Driven Idle</text>
-    <rect x="815" y="326" width="98" height="20" rx="6" fill="#34d399"/>
-    <text x="922" y="341" fill="#f8fafc" font-family="ui-monospace, monospace" font-size="12.5" font-weight="700">21 W · 49–53°C (vs 51 W spin)</text>
+    <rect x="820" y="326" width="96" height="20" rx="6" fill="#34d399"/>
+    <text x="924" y="341" fill="#f8fafc" font-family="ui-monospace, monospace" font-size="12.5" font-weight="700">21 W · 49–53°C (vs 51 W spin)</text>
 
     <text x="636" y="376" fill="#60a5fa" font-size="13" font-weight="600">EmbeddingGemma-2</text>
-    <rect x="815" y="362" width="16" height="20" rx="4" fill="#60a5fa"/>
-    <text x="840" y="377" fill="#cbd5e1" font-family="ui-monospace, monospace" font-size="12.5">87.0 ms SQLite+vec · 0% GPU</text>
+    <rect x="820" y="362" width="16" height="20" rx="4" fill="#60a5fa"/>
+    <text x="844" y="377" fill="#cbd5e1" font-family="ui-monospace, monospace" font-size="12.5">87.0 ms SQLite+vec · 0% GPU</text>
 
     <text x="636" y="412" fill="#a78bfa" font-size="13" font-weight="600">Z-Image-Turbo Gen</text>
-    <rect x="815" y="398" width="150" height="20" rx="6" fill="#8b5cf6"/>
+    <rect x="820" y="398" width="146" height="20" rx="6" fill="#8b5cf6"/>
     <text x="974" y="413" fill="#ddd6fe" font-family="ui-monospace, monospace" font-size="12.5">74.3 s (0 GB VRAM kept)</text>
   </g>
 </svg>
