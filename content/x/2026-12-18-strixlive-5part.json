@@ -1,0 +1,52 @@
+{
+  "id": "2026-12-18-strixlive-5part",
+  "lane": "local-ai-hardware",
+  "takeaway": "On unified-memory mini-PCs, a sparse MoE beats a dense 30B model on GUI tool calls by 10x in speed and keeps 85 GB free for video.",
+  "posts": [
+    {
+      "text": "I built a real-time talking AI avatar that runs 100% locally on one 128 GB AMD Strix Halo mini-PC—zero cloud GPUs. It renders 51 FPS lip-synced video with 98 ms voice TTS, pulls 21 W at idle, and still leaves 85 GB of unified RAM free. @AIatAMD @AMD @AnushElangovan",
+      "media": [
+        {
+          "path": "docs/assets/demos/expressions-moods-showcase.mp4",
+          "alt": "Synthetic male AI avatar demonstrating live speech lip sync, smiles, and facial expressions generated locally on AMD Strix Halo."
+        }
+      ]
+    },
+    {
+      "text": "How the live pipeline holds up: AvatarForcing renders at 51 FPS (195.9 ms chunks), barge-in stops audio in 3.1 ms, and LivePortrait joins cut face jumps from 52 to 0. A 0.16 ms normalizer clears math & acronyms (102/112 bench62_v5, 158/158 pytest).",
+      "media": [
+        {
+          "path": "docs/assets/avatar-benchmark-card.png",
+          "alt": "StrixLive Avatar Benchmark card showing 51 FPS AvatarForcing render speed, 195.9 ms latency, 102 of 112 bench62_v5 score, and 158 passing tests."
+        }
+      ]
+    },
+    {
+      "text": "Tested @trycua on ROCm: Qwen 35B-A3B MoE hit 12/14 at 67.8 tok/s vs 7/14 for @UnslothAI Muse-Glimmer-30B on @ggerganov llama.cpp. On unified-memory mini-PCs, a sparse MoE beats a dense 30B model on GUI tool calls by 10x in speed and keeps 85 GB free for video.",
+      "media": [
+        {
+          "path": "content/x/assets/benchmark-cua-models.png",
+          "alt": "Bar chart comparing Computer-Use Agent tool-calling scores on AMD Strix Halo: 35B-A3B MoE scored 12 of 14 versus 7 of 14 for Muse-Glimmer-30B."
+        }
+      ]
+    },
+    {
+      "text": "It's also a local workbench with 56 tools (32 built-in + 24 MCP): Codex-style access toggles, shared-folder FTS5 RAG, Brave/Exa/Tavily search, interactive Tutor slides, worktree agents, and Z-Image-Turbo portraits that free 100% VRAM. @digitalix @matthewberman",
+      "media": [
+        {
+          "path": "docs/assets/ui/ui-access-settings.png",
+          "alt": "StrixLive Access and Capabilities modal with six toggles for web search, shared folders, camera vision, persistent memory, CUA driver, and coding agents."
+        }
+      ]
+    },
+    {
+      "text": "Caveats: Qwen3-1.7B cloning runs slower than Chatterbox, so Chatterbox stays default, and weights download separately. Grab the MIT repo & Strix Halo guide @AIatAMD @danielhanchen: https://github.com/itrimble/strixlive https://strixlive.remnantsecurity.com/",
+      "media": [
+        {
+          "path": "docs/assets/demos/90s-rock-frontman.mp4",
+          "alt": "Synthetic nineties rock frontman avatar speaking cleanly with AvatarForcing NFE=12 video synthesis and Kokoro 82M voice audio."
+        }
+      ]
+    }
+  ]
+}

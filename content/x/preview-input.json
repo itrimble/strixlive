@@ -1,0 +1,67 @@
+{
+  "title": "StrixLive v0.3 — 61 FPS Local AI Avatar & Workbench on AMD Strix Halo",
+  "author": {
+    "name": "Ian Trimble",
+    "handle": "iantrimble",
+    "initials": "IT",
+    "verified": true
+  },
+  "takeaway": "Setting ROCBLAS_USE_HIPBLASLT=0 sped up Qwen3 TTS by 14.4% on ROCm, while AvatarForcing NFE=8 bf16 hit 61 FPS—2x MuseTalk v1.5.",
+  "posts": [
+    {
+      "text": "Just pushed StrixLive v0.3—a 100% local talking AI avatar & workbench on one 128 GB AMD Strix Halo mini-PC: 61.0 FPS live video (NFE=8 bf16), 81 tools, 21 connectors, 105/112 bench62_v5 & 21 W idle. @AIatAMD @AMD @AnushElangovan",
+      "timestamp": "10:35 PM · Dec 19, 2026",
+      "media": [
+        {
+          "type": "video",
+          "src": "/Volumes/nas/projects/halolive-0.2/docs/assets/demos/expressions-moods-showcase.mp4",
+          "alt": "Synthetic male AI avatar demonstrating live speech lip sync, smiles, and facial expressions rendered locally on AMD Strix Halo."
+        }
+      ]
+    },
+    {
+      "text": "New shootout on strix1 (gfx1151): AvatarForcing NFE=8 bf16 runs at 61.01 FPS (163.9 ms) vs MuseTalk v1.5 31.17 FPS. Kokoro TTS hits 92–161 ms, bench62_v5 clears 24/24 pronunciation checks in 0.13 ms, barge-in stops in 2.9 ms, 170/170 pytest pass.",
+      "timestamp": "10:36 PM · Dec 19, 2026",
+      "media": [
+        {
+          "type": "image",
+          "src": "/Volumes/nas/projects/halolive-0.2/content/x/assets/benchmark-video-tts.png",
+          "alt": "Chart comparing video renderers (AvatarForcing NFE=8 at 61.0 FPS vs MuseTalk v1.5 at 31.2 FPS) and TTS engines (Kokoro, Chatterbox Turbo, Qwen3-0.6B with HIPBLASLT=0)."
+        }
+      ]
+    },
+    {
+      "text": "Biggest ROCm surprise: Setting ROCBLAS_USE_HIPBLASLT=0 sped up Qwen3 TTS by 14.4% on ROCm, while AvatarForcing NFE=8 bf16 hit 61 FPS—2x MuseTalk v1.5. Leaves plenty of headroom on one 128 GB unified-memory box @UnslothAI @ggerganov",
+      "timestamp": "10:37 PM · Dec 19, 2026",
+      "media": [
+        {
+          "type": "image",
+          "src": "/Volumes/nas/projects/halolive-0.2/docs/assets/avatar-benchmark-card.png",
+          "alt": "StrixLive v0.3 Avatar Benchmark scorecard showing 61.0 FPS AvatarForcing render speed, 105 of 112 bench62_v5, 12 of 14 CUA score, and 170 passing tests."
+        }
+      ]
+    },
+    {
+      "text": "Rolled out a 21-connector hub (BYOK keys, Notion & Obsidian hooks, Outlook OAuth, Mac Companion), a Zoom-style A/V Lab exposing 17 Logitech C922 V4L2 sliders, Full Bash safety gates & a touch-adaptive mobile UI over Tailscale HTTPS. @trycua @digitalix",
+      "timestamp": "10:38 PM · Dec 19, 2026",
+      "media": [
+        {
+          "type": "image",
+          "src": "/Volumes/nas/projects/halolive-0.2/docs/assets/ui/ui-mobile-showcase.png",
+          "alt": "Three mobile viewports of StrixLive showing Home Carousel, 21-Connector Settings Hub, and Live Call with floating camera PiP and Engine sheet."
+        }
+      ]
+    },
+    {
+      "text": "Caveats: amd_verified stays false pending live cam capture & weights fetch separately. Repo, site & deep-dive: https://github.com/itrimble/strixlive https://strixlive.remnantsecurity.com/ https://blog.remnantsecurity.com/strixlive/2026-12-19/ Which connector first?",
+      "timestamp": "10:39 PM · Dec 19, 2026",
+      "media": [
+        {
+          "type": "image",
+          "src": "/Volumes/nas/projects/halolive-0.2/docs/assets/ui/ui-av-lab.png",
+          "alt": "StrixLive Audio & Video hardware lab showing live preview beside 17 Logitech C922 V4L2 image sliders and microphone level meter."
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+{
+  "title": "StrixLive v0.3 hits 61 FPS, 81 tools, and a touch-first mobile studio on one Strix Halo",
+  "date": "2026-12-19",
+  "project": "strixlive",
+  "slug": "2026-12-19-strixlive-jarvis-os",
+  "format": "longform",
+  "assets": [
+    "assets/strixlive-benchmark-card.png",
+    "assets/strixlive-video-tts-shootout.png",
+    "assets/strixlive-connectors-hub.png",
+    "assets/strixlive-av-lab.png",
+    "assets/strixlive-mobile-ui.png"
+  ],
+  "sources": [
+    "https://github.com/itrimble/strixlive",
+    "https://strixlive.remnantsecurity.com/"
+  ]
+}
