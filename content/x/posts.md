@@ -74,55 +74,55 @@ Caveats: Qwen3-1.7B cloning runs slower than Chatterbox, so Chatterbox stays def
 # StrixLive v0.3 — 5-Part X Thread (Dec 19, 2026)
 
 - **Draft JSON:** `content/x/2026-12-19-strixlive-v03-5part.json`
-- **Takeaway (verbatim in Part 3):** `Setting ROCBLAS_USE_HIPBLASLT=0 sped up Qwen3 TTS by 14.4% on ROCm, while AvatarForcing NFE=8 bf16 hit 61 FPS—2x MuseTalk v1.5.`
+- **Takeaway (verbatim in Part 3):** `One ROCm flag—ROCBLAS_USE_HIPBLASLT=0—cut Qwen3 voice latency 14.4%, and 8-step bf16 AvatarForcing doubled MuseTalk's speed to 61 FPS.`
 - **Tagged accounts:** `@AIatAMD`, `@AMD`, `@AnushElangovan`, `@UnslothAI`, `@ggerganov`, `@trycua`, `@digitalix`
 
 ---
 
-## Part 1 — Hook + Live Local Avatar Video (228 / 280 chars)
+## Part 1 — Memorable Contrarian Hook + Live Avatar Video (235 / 280 chars)
 
 ```text
-Just pushed StrixLive v0.3—a 100% local talking AI avatar & workbench on one 128 GB AMD Strix Halo mini-PC: 61.0 FPS live video (NFE=8 bf16), 81 tools, 21 connectors, 105/112 bench62_v5 & 21 W idle. @AIatAMD @AMD @AnushElangovan
+Everyone assumes a real-time talking AI video avatar with 81 tools needs a cloud GPU rack. Mine runs at 61 FPS on one 128 GB AMD Strix Halo mini-PC—pulling 21 watts at idle and answering on my iPhone over Tailscale. Zero cloud. @AIatAMD @AMD @AnushElangovan
 ```
 
 - **Video:** `docs/assets/demos/expressions-moods-showcase.mp4`
 
 ---
 
-## Part 2 — Video & TTS Shootout + Pronunciation Score (246 / 280 chars)
+## Part 2 — Shootout Proof + Barge-In & Bench62 Numbers (263 / 280 chars)
 
 ```text
-New shootout on strix1 (gfx1151): AvatarForcing NFE=8 bf16 runs at 61.01 FPS (163.9 ms) vs MuseTalk v1.5 31.17 FPS. Kokoro TTS hits 92–161 ms, bench62_v5 clears 24/24 pronunciation checks in 0.13 ms, barge-in stops in 2.9 ms, 170/170 pytest pass.
+The numbers from tonight's shootout on strix1 (gfx1151): AvatarForcing NFE=8 bf16 hit 61.01 FPS (163.9 ms) rendering a full 512x512 head—2x MuseTalk v1.5's 31.17 FPS mouth crop. Interrupt mid-sentence? Audio stops in 2.9 ms. 105/112 bench62_v5, 170/170 pytest.
 ```
 
 - **Image:** `content/x/assets/benchmark-video-tts.png`
 
 ---
 
-## Part 3 — Stealable Takeaway + Benchmark Card (231 / 280 chars)
+## Part 3 — Stealable ROCm Discovery + Benchmark Scorecard (247 / 280 chars)
 
 ```text
-Biggest ROCm surprise: Setting ROCBLAS_USE_HIPBLASLT=0 sped up Qwen3 TTS by 14.4% on ROCm, while AvatarForcing NFE=8 bf16 hit 61 FPS—2x MuseTalk v1.5. Leaves plenty of headroom on one 128 GB unified-memory box @UnslothAI @ggerganov
+We chased sluggish local TTS all afternoon—then flipped a single env var. One ROCm flag—ROCBLAS_USE_HIPBLASLT=0—cut Qwen3 voice latency 14.4%, and 8-step bf16 AvatarForcing doubled MuseTalk's speed to 61 FPS. @UnslothAI @ggerganov
 ```
 
 - **Image:** `docs/assets/avatar-benchmark-card.png`
 
 ---
 
-## Part 4 — 21 Connectors, C922 A/V Lab & Touch Mobile UI (251 / 280 chars)
+## Part 4 — 21 Connectors, C922 Lab & Touch Mobile UI (264 / 280 chars)
 
 ```text
-Rolled out a 21-connector hub (BYOK keys, Notion & Obsidian hooks, Outlook OAuth, Mac Companion), a Zoom-style A/V Lab exposing 17 Logitech C922 V4L2 sliders, Full Bash safety gates & a touch-adaptive mobile UI over Tailscale HTTPS. @trycua @digitalix
+Not a toy demo—a real desk workbench: 21 connectors (BYOK keys, Notion & Obsidian hooks, Outlook OAuth, Mac Companion), a Zoom-style webcam lab with 17 Logitech C922 sliders, Full Bash safety gates & a touch-adaptive phone UI with zero native app. @trycua @digitalix
 ```
 
 - **Image:** `docs/assets/ui/ui-mobile-showcase.png`
 
 ---
 
-## Part 5 — Honest Caveats, Links & Question (265 / 280 chars)
+## Part 5 — Honest Warts, Links, Question & Second Live Video (278 / 280 chars)
 
 ```text
-Caveats: amd_verified stays false pending live cam capture & weights fetch separately. Repo, site & deep-dive: https://github.com/itrimble/strixlive https://strixlive.remnantsecurity.com/ https://blog.remnantsecurity.com/strixlive/2026-12-19/ Which connector first?
+Honest warts: weights fetch separately & amd_verified stays false until a full live cam capture. MIT repo, site & write-up: https://github.com/itrimble/strixlive https://strixlive.remnantsecurity.com/ https://blog.remnantsecurity.com/strixlive/2026-12-19/ What would you wire up?
 ```
 
-- **Image:** `docs/assets/ui/ui-av-lab.png`
+- **Video:** `docs/assets/demos/90s-rock-frontman.mp4`
