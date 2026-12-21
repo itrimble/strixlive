@@ -244,3 +244,13 @@ def test_exhausted_search_provider_tracked_and_skipped(tmp_path, monkeypatch):
         assert exa_calls["n"] == 2
     finally:
         tools.clear_exhausted_providers()
+
+
+def test_default_voice_prompt_strict_constraint_directives():
+    from halolive.mind.agent import DEFAULT_VOICE_SYSTEM_PROMPT
+
+    p = DEFAULT_VOICE_SYSTEM_PROMPT
+    assert "valid JSON only" in p
+    assert "exactly N words" in p
+    assert "forbidden from using a specific letter" in p
+    assert "simplified numeric fraction" in p

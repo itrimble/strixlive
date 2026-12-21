@@ -646,3 +646,31 @@ def test_notion_and_obsidian_knowledge_connectors(tmp_path, monkeypatch):
 
     schema_names = {s["function"]["name"] for s in TOOL_SCHEMAS}
     assert {"notion_search", "notion_read_page", "notion_append_note", "obsidian_search", "obsidian_read_note", "obsidian_write_note"} <= schema_names
+
+
+def test_tailscale_https_helper_and_mic_fallback(monkeypatch) -> None:
+    """Verify Tailscale Serve HTTPS detection, HTML talkHere rewrite, and mic fallback."""
+    from halolive import gateway_launcher
+
+    sample = "https://strix1.tail3ca47a.ts.net (tailnet only)\n|-- / proxy http://127.0.0.1:8790\n"
+    assert gateway_launcher._parse_tailscale_serve_url(sample) == "https://strix1.tail3ca47a.ts.net/"
+    assert gateway_launcher._parse_tailscale_serve_url("No serve configured") == ""
+
+    monkeypatch.setenv("HALOLIVE_HTTPS_URL", "https://strix1.tail3ca47a.ts.net")
+    assert gateway_launcher._detect_tailscale_https_url() == "https://strix1.tail3ca47a.ts.net/"
+
+    raw_html = (
+        '<head></head><body><style></style>'
+        'const talkHere = () => (S.health?.https_port ? `https://${window.location.hostname}:${S.health.https_port}/` : "");'
+        '</body>'
+    )
+    rewritten = gateway_launcher.rebrand_index_html(raw_html)
+    assert "S.health?.https_url ||" in rewritten
+    assert "OverconstrainedError" in rewritten
+    assert "strixHttpsBanner" in rewritten
+    assert "Phone microphone needs HTTPS" in rewritten
+
+    mod_dir = Path(__file__).resolve().parent.parent / "halolive" / "ui" / "modules"
+    mods = sorted(p.name for p in mod_dir.glob("*.js"))
+    assert len(mods) == 7 and mods[0].startswith("01_") and mods[-1].startswith("07_")
+    assert gateway_launcher._PIP_ENHANCE_JS.startswith("<script>\n(() => {")

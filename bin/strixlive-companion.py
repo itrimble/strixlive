@@ -223,13 +223,22 @@ def main() -> None:
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8796)
     p.add_argument("--token", default=os.environ.get("HALOLIVE_MAC_BRIDGE_TOKEN", ""))
+    p.add_argument("--token-file", default=os.environ.get("HALOLIVE_MAC_BRIDGE_TOKEN_FILE", ""))
     p.add_argument("--strix-url", default=os.environ.get("STRIXLIVE_URL", "http://strix1:8790"))
     p.add_argument("--access-token", default=os.environ.get("HALOLIVE_ACCESS_TOKEN", ""))
     p.add_argument("--share-screen", action="store_true", help="Stream scaled macOS screen frames to StrixLive")
     p.add_argument("--screen-interval", type=float, default=3.0)
     args = p.parse_args()
 
-    _CompanionHandler.token = str(args.token or "").strip()
+    tok = str(args.token or "").strip()
+    if not tok and str(args.token_file or "").strip():
+        tf = Path(str(args.token_file)).expanduser()
+        if tf.is_file():
+            tok = tf.read_text(encoding="utf-8", errors="ignore").strip()
+    if args.host not in ("127.0.0.1", "localhost", "::1") and not tok:
+        raise SystemExit("Refusing to bind companion beyond loopback without --token or --token-file.")
+
+    _CompanionHandler.token = tok
     stop_ev = threading.Event()
     if args.share_screen:
         threading.Thread(

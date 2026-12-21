@@ -14,6 +14,7 @@ import json
 import os
 import queue
 import re
+import subprocess
 import sys
 import threading
 import time
@@ -492,8 +493,54 @@ def _load_ui_asset(filename: str) -> str:
     return (_UI_DIR / filename).read_text(encoding="utf-8")
 
 
+def _load_studio_overlay_js() -> str:
+    """Assemble ordered frontend overlay modules inside one shared closure."""
+    mod_dir = _UI_DIR / "modules"
+    mod_files = sorted(mod_dir.glob("*.js")) if mod_dir.is_dir() else []
+    if mod_files:
+        parts = [p.read_text(encoding="utf-8") for p in mod_files]
+        return "<script>\n(() => {\n" + "".join(parts) + "})();\n</script>"
+    return _load_ui_asset("studio_overlay.js")
+
+
 _PIP_ENHANCE_CSS = _load_ui_asset("studio_overlay.css")
-_PIP_ENHANCE_JS = _load_ui_asset("studio_overlay.js")
+_PIP_ENHANCE_JS = _load_studio_overlay_js()
+
+_TS_HTTPS_CACHE: dict[str, Any] = {"ts": 0.0, "url": ""}
+_TS_URL_RE = re.compile(r"https://[A-Za-z0-9.-]+\.ts\.net(?::\d+)?")
+
+
+def _parse_tailscale_serve_url(output: str) -> str:
+    """Extract and normalize the first Tailscale Serve HTTPS URL from CLI output."""
+    m = _TS_URL_RE.search(str(output or ""))
+    if not m:
+        return ""
+    return m.group(0).rstrip("/") + "/"
+
+
+def _detect_tailscale_https_url(ttl_s: float = 60.0) -> str:
+    """Return the active Tailscale HTTPS URL (env override or cached `tailscale serve status`)."""
+    env_url = os.environ.get("HALOLIVE_HTTPS_URL", "").strip()
+    if env_url:
+        return env_url.rstrip("/") + "/"
+    now = time.monotonic()
+    if now - float(_TS_HTTPS_CACHE.get("ts") or 0.0) < ttl_s:
+        return str(_TS_HTTPS_CACHE.get("url") or "")
+    detected = ""
+    try:
+        proc = subprocess.run(
+            ["tailscale", "serve", "status"],
+            capture_output=True,
+            text=True,
+            timeout=1.5,
+        )
+        if proc.returncode == 0:
+            detected = _parse_tailscale_serve_url(proc.stdout)
+    except Exception:
+        detected = ""
+    _TS_HTTPS_CACHE["ts"] = now
+    _TS_HTTPS_CACHE["url"] = detected
+    return detected
 
 
 _UPSTREAM_WIRE_FN = """function wire(client) {
@@ -542,6 +589,10 @@ def rebrand_index_html(html: str) -> str:
     out = out.replace(
         'const studioMood = (m) => Object.keys(ENGINE_MOOD).find((k) => ENGINE_MOOD[k] === m && k !== "soft") || m;',
         'const studioMood = (m) => Object.keys(ENGINE_MOOD).find((k) => ENGINE_MOOD[k] === m) || m;',
+    )
+    out = out.replace(
+        'const talkHere = () => (S.health?.https_port ? `https://${window.location.hostname}:${S.health.https_port}/` : "");',
+        'const talkHere = () => (S.health?.https_url || (S.health?.https_port ? `https://${window.location.hostname}:${S.health.https_port}/` : ""));',
     )
     out = out.replace(_UPSTREAM_WIRE_FN, _STRIX_SYNCED_WIRE_FN)
     out = out.replace(_UPSTREAM_WIRE_FN.replace("\n", "\r\n"), _STRIX_SYNCED_WIRE_FN)
@@ -691,6 +742,9 @@ def _install_strixlive_branding(app: Any, sparklive_root: Path, *, engine_url: s
                         import socket
 
                         data.setdefault("hostname", socket.gethostname())
+                        https_url = _detect_tailscale_https_url()
+                        if https_url:
+                            data["https_url"] = https_url
                         lat = data.setdefault("latency", {})
                         for k in ("first_audio_ms", "turn_total_ms", "barge_in_ms"):
                             if lat_box.get(k) is not None:

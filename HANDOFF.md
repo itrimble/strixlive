@@ -105,7 +105,7 @@ rsync -az --exclude '__pycache__' --exclude '*.pyc' --exclude '._*' --exclude 'a
   /Volumes/nas/projects/halolive-0.2/HANDOFF.md \
   strix1:~/halolive-0.2/
 
-# 2. Run full test suite on strix1 (latest: 158 passed, 0 failed, rc=0)
+# 2. Run full test suite on strix1 (latest: 172 passed, 0 failed, rc=0)
 ssh strix1 'cd ~/halolive-0.2 && .venv/bin/pytest -q'
 
 # 3. Restart StrixLive cleanly on strix1 (leaves halogen-18102 untouched)
@@ -130,12 +130,16 @@ ssh strix2 'pgrep -af "halolive\.engine|halolive\.gateway_launcher|webrtc_gatewa
 ## 6. Recommended Next Workstreams & Latest Benchmark Baseline
 
 - **Latest Verified Scores on `strix1` (`amanda` · `81` live tools across `4` MCP servers · `21` Connectors):**
-  - `bench62_v5`: **`105 / 112`** auto (**`81 / 88`** core `#1–#44` + **`24 / 24` (100%)** TTS pronunciation `A7–A18` Parakeet roundtrips, `0` forbidden calls, `0.13 ms` median norm); live barge-in **`2.9 ms`**, Kokoro baseline **`92.2 ms`**, video **`198.1 ms`** (`50.48 FPS` NFE=12 baseline).
+  - `bench62_v5`: **`106 / 112`** auto (**`82 / 88`** core `#1–#44`, `#10` fixed + **`24 / 24` (100%)** TTS pronunciation `A7–A18` Parakeet roundtrips, `0` forbidden calls, `0.13 ms` median norm); live barge-in **`1.7 ms`**, Kokoro baseline **`123.8 ms`**, live warm `/health` video **`158.3 ms`** (`63.2 FPS` NFE=8 bf16; cold benchmark probe `#48` was `651.7 ms` after weight load).
   - `benchmark_video_shootout`: **`AvatarForcing NFE=8 bf16`** **`61.01 FPS`** (`163.9 ms`, `2.128 GB`) vs `MuseTalk v1.5 fp16_bs8` **`31.17 FPS`** (`3.256 GB`) and `FlashHead Pro` `2.26 FPS`.
   - `benchmark_cua_models`: **`12 / 14`** (`halogen-qwen4-35b-a3b` · `432.2 ms` TTFT · `67.8 tok/s`) vs **`7 / 14`** (`unsloth/Muse-Glimmer-30B-GGUF:UD-Q4_K_XL` · `10.3–18.7 s`/turn).
   - `bench50_v4`: **`84 / 88`** auto · `4 / 6` live (peak `6 / 6` live).
   - `bench50_v3`: **`78 / 88`** auto · `5 / 6` live (`80 / 88` / `6 / 6` peak).
   - `bench50_v2`: **`82 / 88`** (`39×2, 4×1, 1×0`).
-  - `pytest -q`: **`170 passed` (`0` failed, `rc=0`)** on `strix1`.
+  - `pytest -q`: **`172 passed` (`0` failed, `rc=0`)** on both `strix1` and restored warm-standby `strix2`.
+- **Remote Phone Mic, UI Modularization & Mac Companion (`v0.3.1`):**
+  - Tailscale HTTPS auto-detection (`_detect_tailscale_https_url()`, `/health` `https_url`, SparkLive `talkHere` rewrite), `#strixHttpsBanner` HTTP redirect pill, and resilient `getUserMedia` fallback (`OverconstrainedError`/`NotFoundError`/`NotReadableError` -> plain `{audio, video}`) for iPhone Safari / Android Chrome.
+  - `halolive/ui/studio_overlay.js` split cleanly into 7 ordered modules (`halolive/ui/modules/01_pip_av_prefs.js`–`07_bootstrap.js`), assembled by `gateway_launcher._load_studio_overlay_js()`.
+  - `bin/install-mac-companion.sh` + `--token-file` in `bin/strixlive-companion.py` wiring `com.ian.strixlive-companion` LaunchAgent to `strix1` (`100.98.101.19:8796`, verified connected).
 1. **Live Visual & Voice Walkthrough on `http://localhost:8795`:** Open Express, Motion (v2 Active vs LTX Rollback comparison), Memory tab (fact edit/delete, search, `"Don't remember call"`, `"Summarize now"`), Engine Stack (`Tools` & `MCP`), C922 `⇄` mirror toggle, and subjectively check Amanda's `5.12 s` Chatterbox voice clone + `closure_boost=0.65` bilabial lip closures.
 2. **Record Custom Consented Performer Clips on C922:** Record 3 natural takes per mood/gesture (`neutral`, `listening`, `thinking`, `happiness`, `gestures`, `personality`) into `~/.config/halolive/performances/` and batch-render Amanda's full variant bank in `.venv-liveportrait` so `wink`, `nod`, `smile`, and all mood idles rotate seamlessly with randomized repeat-avoidance, plus capture a cleaner 15–30 s solo voice sample when available.
