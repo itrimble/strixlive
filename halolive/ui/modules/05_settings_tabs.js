@@ -106,6 +106,64 @@
       }
       bodyHtml += `</div>`;
 
+      if (filterMatch("amd xdna2 npu offload memory summaries briefings vision whisper stt sidecar")) {
+        if (!npuCache) {
+          npuCache = await fetch("/v1/npu/status").then((r) => (r.ok ? r.json() : null)).catch(() => null);
+        }
+        const npuPol = caps.npu || {};
+        const npuOn = Boolean(npuPol.enabled !== false);
+        const npuReach = Boolean(npuCache && npuCache.reachable);
+        const npuConf = Boolean(npuCache && npuCache.configured);
+        const npuModels = (npuCache && Array.isArray(npuCache.active_models) && npuCache.active_models.length)
+          ? npuCache.active_models.join(" + ")
+          : ((npuCache && Array.isArray(npuCache.models) && npuCache.models.length)
+            ? npuCache.models.slice(0, 2).join(" + ")
+            : ((npuCache && npuCache.llm_model) ? `${npuCache.llm_model} + ${npuCache.asr_model}` : "qwen3.5:2b + whisper-v3:turbo"));
+        const npuBadgeCls = npuReach ? "ok" : (npuConf ? "warn" : "off");
+        const npuBadgeTxt = npuReach ? `Online · ${npuModels}` : (npuConf ? "Standby (Offline)" : "Unconfigured");
+        const visOff = String(npuPol.vision_offload || "camera");
+        const sttMode = String(npuPol.stt_mode || "auto");
+        bodyHtml += `<div class="strix-acc-list" style="margin-top:14px;">
+          <div class="strix-acc-row">
+            <div>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <strong>AMD XDNA2 NPU Offload</strong>
+                <span class="strix-pill ${npuBadgeCls}">${escHtml(npuBadgeTxt)}</span>
+              </div>
+              <small>Keep camera vision, episodic summaries, briefings, and Whisper fallback off the iGPU &amp; AvatarForcing loop</small>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;flex:none;">
+              <button type="button" class="strix-btn-dark" id="strixNpuRefreshBtn">Probe</button>
+              <button type="button" class="strix-pill ${npuOn ? "ok" : "off"}" data-npu-bool="enabled">${npuOn ? "Enabled" : "Off"}</button>
+            </div>
+          </div>
+          <div class="strix-acc-row">
+            <div><strong>Memory Summaries on NPU</strong><small>Summarize calls cleanly on ${escHtml((npuCache && npuCache.llm_model) || "qwen3.5:2b")} without pausing GPU speech</small></div>
+            <button type="button" class="strix-pill ${npuPol.memory_summaries !== false ? "ok" : "off"}" data-npu-bool="memory_summaries">${npuPol.memory_summaries !== false ? "Enabled" : "Off"}</button>
+          </div>
+          <div class="strix-acc-row">
+            <div><strong>Proactive Briefings on NPU</strong><small>Polish morning &amp; thermal briefings in plain prose on the NPU sidecar</small></div>
+            <button type="button" class="strix-pill ${npuPol.proactive_briefings !== false ? "ok" : "off"}" data-npu-bool="proactive_briefings">${npuPol.proactive_briefings !== false ? "Enabled" : "Off"}</button>
+          </div>
+          <div class="strix-acc-row">
+            <div><strong>Vision Offload</strong><small>Describe frames on NPU before calling the 35B iGPU brain</small></div>
+            <select class="strix-acc-sel" data-npu-sel="vision_offload">
+              <option value="camera" ${visOff === "camera" ? "selected" : ""}>Camera only (Recommended)</option>
+              <option value="all" ${visOff === "all" ? "selected" : ""}>Camera + Screen</option>
+              <option value="off" ${visOff === "off" ? "selected" : ""}>Off (Main GPU LLM)</option>
+            </select>
+          </div>
+          <div class="strix-acc-row">
+            <div><strong>Speech-to-Text Routing</strong><small>ROCm Parakeet gives ~106ms speed; NPU Whisper gives 0% iGPU contention</small></div>
+            <select class="strix-acc-sel" data-npu-sel="stt_mode">
+              <option value="auto" ${sttMode === "auto" ? "selected" : ""}>Auto: ROCm Parakeet + NPU Fallback</option>
+              <option value="npu" ${sttMode === "npu" ? "selected" : ""}>NPU Whisper-V3-Turbo (0% iGPU)</option>
+              <option value="parakeet" ${sttMode === "parakeet" ? "selected" : ""}>ROCm Parakeet Only</option>
+            </select>
+          </div>
+        </div>`;
+      }
+
       const bashMode = String(perms.bash_access || "ask");
       if (filterMatch("full bash access shell terminal command advanced warning")) {
         const bashBadgeCls = bashMode === "full" ? "danger" : (bashMode === "off" ? "off" : "warn");
@@ -466,6 +524,27 @@
         postCaps({ permissions: { [k]: sel.value }, reload_mcp: k === "computer_use" });
       });
     });
+    main.querySelectorAll("[data-npu-bool]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const k = btn.dataset.npuBool;
+        const curNpu = caps.npu || {};
+        const curVal = curNpu[k] !== undefined ? Boolean(curNpu[k]) : true;
+        postCaps({ npu: { [k]: !curVal } });
+      });
+    });
+    main.querySelectorAll("[data-npu-sel]").forEach((sel) => {
+      sel.addEventListener("change", () => {
+        const k = sel.dataset.npuSel;
+        postCaps({ npu: { [k]: sel.value } });
+      });
+    });
+    const npuRefBtn = document.getElementById("strixNpuRefreshBtn");
+    if (npuRefBtn) {
+      npuRefBtn.addEventListener("click", async () => {
+        npuCache = await fetch("/v1/npu/status?force=1").then((r) => (r.ok ? r.json() : null)).catch(() => null);
+        await renderAccessModal();
+      });
+    }
     const bashSel = document.getElementById("strixBashAccessSel");
     if (bashSel) {
       bashSel.addEventListener("change", () => {

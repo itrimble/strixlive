@@ -219,6 +219,22 @@ class EngineHandler(BaseHTTPRequestHandler):
 
                 self._json(200, {**connectors_catalog(), "amd_verified": False})
                 return
+            if path == "/v1/npu/status":
+                from halolive.engine.npu_sidecar import npu_status
+                from halolive.mind.capabilities import load_capabilities
+
+                qs = parse_qs(urlparse(self.path).query)
+                force = str((qs.get("force") or ["0"])[0]).lower() in ("1", "true", "yes")
+                self._json(
+                    200,
+                    {
+                        "ok": True,
+                        **npu_status(force=force),
+                        "policy": load_capabilities().get("npu") or {},
+                        "amd_verified": False,
+                    },
+                )
+                return
             if path == "/v1/motion/v2/status":
                 qs = parse_qs(urlparse(self.path).query)
                 ent = str((qs.get("entity") or [""])[0] or getattr(self.backend, "_entity", active_entity()))
@@ -476,7 +492,40 @@ class EngineHandler(BaseHTTPRequestHandler):
                 self._json(200, self.backend.barge_in())
                 return
             if path == "/v1/audio/transcriptions":
-                self._json(200, self.backend.transcribe(raw))
+                qs = parse_qs(urlparse(self.path).query)
+                req_backend = str((qs.get("backend") or [""])[0]).strip() or None
+                if req_backend is not None:
+                    try:
+                        res = self.backend.transcribe(raw, backend=req_backend)
+                    except TypeError:
+                        res = self.backend.transcribe(raw)
+                else:
+                    res = self.backend.transcribe(raw)
+                self._json(200, res)
+                return
+            if path == "/v1/npu/describe":
+                from halolive.engine.npu_sidecar import npu_describe_image, npu_status
+
+                body = _json_body(raw)
+                img_b64 = str(body.get("image_b64") or "").strip()
+                if not img_b64:
+                    self._json(400, {"ok": False, "error": "image_b64 is required", "amd_verified": False})
+                    return
+                prompt = str(body.get("prompt") or "").strip() or "Describe what you see concisely in 1-2 factual sentences."
+                desc = npu_describe_image(img_b64, prompt=prompt)
+                if not desc:
+                    st = npu_status()
+                    self._json(
+                        503,
+                        {
+                            "ok": False,
+                            "error": st.get("last_error") or "NPU vision model unavailable",
+                            "npu": st,
+                            "amd_verified": False,
+                        },
+                    )
+                    return
+                self._json(200, {"ok": True, "description": desc, "model": npu_status().get("llm_model"), "device": "xdna2_npu", "amd_verified": False})
                 return
             if path == "/v1/chat/completions":
                 _proxy_chat_completions(self, _json_body(raw))

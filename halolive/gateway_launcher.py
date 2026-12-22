@@ -242,6 +242,7 @@ def _install_cascade_hooks(
             cancel_event: asyncio.Event | None = None,
             **extra: Any,
         ) -> Any:
+            frame_source = "camera" if snapshot_b64 is not None else ""
             if snapshot_b64 is None:
                 from halolive.mind.capabilities import load_capabilities
 
@@ -251,6 +252,7 @@ def _install_cascade_hooks(
                 scr_at = float(scr_box.get("ts") or 0.0)
                 if caps_p.get("screen_context", True) and should_attach_screen(user_text, vision_mode) and scr_b64 and (time.time() - scr_at) <= 20.0:
                     snapshot_b64 = scr_b64
+                    frame_source = "screen"
                     app_name = str(scr_box.get("active_app") or "").strip()
                     win_title = str(scr_box.get("window_title") or "").strip()
                     if app_name or win_title:
@@ -265,10 +267,36 @@ def _install_cascade_hooks(
                     cam_at = float(getattr(bridge_obj, "_latest_cam_at", 0.0) or 0.0)
                     if cam_b64 and (time.time() - cam_at) <= 15.0:
                         snapshot_b64 = cam_b64
+                        frame_source = "camera"
                         print(
                             f"[halolive-call] vision_attached bytes={len(cam_b64)} text={user_text[:60]!r}",
                             flush=True,
                         )
+            if snapshot_b64:
+                try:
+                    from halolive.engine.npu_sidecar import npu_describe_image, npu_status
+                    from halolive.mind.capabilities import load_capabilities
+
+                    npu_cfg = load_capabilities().get("npu") or {}
+                    v_mode = str(npu_cfg.get("vision_offload") or "camera").strip().lower()
+                    should_offload = bool(npu_cfg.get("enabled", True)) and (
+                        v_mode == "all" or (v_mode == "camera" and frame_source == "camera")
+                    )
+                    if should_offload and npu_status().get("has_llm"):
+                        v_prompt = (
+                            f"Describe what you see concisely in 1-2 factual sentences to answer the caller's request: {user_text[:180]}"
+                        )
+                        desc = await asyncio.to_thread(npu_describe_image, snapshot_b64, prompt=v_prompt)
+                        if desc:
+                            obs = f"[Live NPU {frame_source} vision observation: {desc}]"
+                            system_hint = f"{obs}\n{system_hint}".strip()
+                            snapshot_b64 = None
+                            print(
+                                f"[halolive-call] npu_vision_offloaded source={frame_source} chars={len(desc)}",
+                                flush=True,
+                            )
+                except Exception:
+                    pass
             async for ev in orig_stream(
                 user_text,
                 system_hint=system_hint,
@@ -999,6 +1027,7 @@ def _install_strixlive_branding(app: Any, sparklive_root: Path, *, engine_url: s
             or request.path.startswith("/v1/wake/")
             or request.path.startswith("/v1/personal/")
             or request.path.startswith("/v1/connectors")
+            or request.path.startswith("/v1/npu/")
             or request.path in ("/v1/live/voice_ref", "/v1/images/generations")
         ):
             import aiohttp

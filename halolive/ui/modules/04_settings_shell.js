@@ -111,6 +111,7 @@
   let accFilter = "";
   let capCache = null;
   let connCache = null;
+  let npuCache = null;
   let curConnCat = "all";
   let connFilter = "";
   let connTestOut = {};
@@ -188,6 +189,7 @@
     curAccTab = tabName || "permissions";
     accModal.querySelectorAll("[data-acc-tab]").forEach((b) => b.classList.toggle("on", b.dataset.accTab === curAccTab));
     capCache = null;
+    npuCache = null;
     accModal.hidden = false;
     renderAccessModal();
   }

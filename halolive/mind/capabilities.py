@@ -83,6 +83,13 @@ def _default_config() -> dict[str, Any]:
             "notion": True,
             "obsidian": True,
         },
+        "npu": {
+            "enabled": True,
+            "memory_summaries": True,
+            "proactive_briefings": True,
+            "vision_offload": "camera",
+            "stt_mode": "auto",
+        },
         "project_progress": {},
     }
 
@@ -189,6 +196,15 @@ def _merge_defaults(raw: Any) -> dict[str, Any]:
             if k in cfg["knowledge_connectors"]:
                 cfg["knowledge_connectors"][k] = bool(v)
 
+    if isinstance(raw.get("npu"), dict):
+        for k, v in raw["npu"].items():
+            if k in ("enabled", "memory_summaries", "proactive_briefings"):
+                cfg["npu"][k] = bool(v)
+            elif k == "vision_offload" and str(v).strip().lower() in ("off", "camera", "all"):
+                cfg["npu"]["vision_offload"] = str(v).strip().lower()
+            elif k == "stt_mode" and str(v).strip().lower() in ("auto", "npu", "parakeet"):
+                cfg["npu"]["stt_mode"] = str(v).strip().lower()
+
     if isinstance(raw.get("project_progress"), dict):
         prog: dict[str, dict[str, Any]] = {}
         for k, v in list(raw["project_progress"].items())[:100]:
@@ -232,7 +248,7 @@ def update_capabilities(patch: dict[str, Any], path: Path | None = None) -> dict
         return load_capabilities(path)
     with _LOCK:
         cur = load_capabilities(path)
-        for sec in ("permissions", "search_providers", "narration", "knowledge_connectors"):
+        for sec in ("permissions", "search_providers", "narration", "knowledge_connectors", "npu"):
             if isinstance(patch.get(sec), dict):
                 cur[sec] = {**cur.get(sec, {}), **patch[sec]}
         if isinstance(patch.get("mcp_policies"), dict):

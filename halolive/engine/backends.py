@@ -851,9 +851,23 @@ class RocmBackend:
             mind_label = f"{mind_model} ({mind_loc})"
         else:
             mind_label = "Not configured"
+        from halolive.engine.npu_sidecar import npu_stack_label, npu_status
+        from halolive.mind.capabilities import load_capabilities
         from halolive.mind.embeddings import get_embedder
         from halolive.mind.tools import tools_stack_summary
         from halolive.video.liveportrait_forge import liveportrait_available
+
+        npu_st = npu_status()
+        npu_cfg = load_capabilities().get("npu") or {}
+        stt_mode = os.environ.get("HALOLIVE_STT_BACKEND", "").strip().lower()
+        if not stt_mode:
+            stt_mode = str(npu_cfg.get("stt_mode") or "auto").strip().lower() if npu_cfg.get("enabled", True) else "parakeet"
+        if stt_mode == "npu" and npu_st.get("has_asr"):
+            ears_label = "Whisper-V3-Turbo (XDNA2 NPU · 0% iGPU) + Silero VAD"
+        elif npu_st.get("has_asr") and stt_mode == "auto":
+            ears_label = "Parakeet-TDT-0.6B-v3 (ROCm) + Whisper-V3-Turbo (NPU fallback)"
+        else:
+            ears_label = "Parakeet-TDT-0.6B-v3 + Silero VAD"
 
         lp_ready = liveportrait_available()
         emb_st = get_embedder().status()
@@ -880,8 +894,9 @@ class RocmBackend:
             "host": f"{hostname} (Ryzen AI Max+ 395 · gfx1151)" if hip else f"{hostname} (cpu)",
             "face": face_label,
             "voice": voice_label,
-            "ears": "Parakeet-TDT-0.6B-v3 + Silero VAD",
+            "ears": ears_label,
             "mind": mind_label,
+            "npu": npu_stack_label(),
             "memory": mem_label,
             "motion": motion_label,
             "camera": "Browser WebRTC",
@@ -917,6 +932,7 @@ class RocmBackend:
             "last_spoken": self._last_spoken,
             "chunk_ms": chunk_ms,
             "voice_ms_per_frame": voice_ms_per_frame,
+            "npu": npu_st,
             "latency": {
                 "chunk_ms": chunk_ms,
                 "tts_ms": tts_info.get("last_tts_ms"),
@@ -1231,12 +1247,31 @@ class RocmBackend:
             "No speech chunk is queued. No video backend is active. lip_sync is false."
         )
 
-    def transcribe(self, wav: bytes) -> dict[str, Any]:
+    def transcribe(self, wav: bytes, *, backend: str | None = None) -> dict[str, Any]:
         from halolive.engine.hip_nemo import transcribe_wav
+        from halolive.engine.npu_sidecar import npu_status, npu_transcribe_wav
+        from halolive.mind.capabilities import load_capabilities
 
-        result = transcribe_wav(wav)
-        self._loaded["parakeet"] = True
-        return result
+        mode = str(backend or "").strip().lower()
+        if not mode:
+            mode = os.environ.get("HALOLIVE_STT_BACKEND", "").strip().lower()
+        if not mode:
+            npu_cfg = load_capabilities().get("npu") or {}
+            mode = str(npu_cfg.get("stt_mode") or "auto").strip().lower() if npu_cfg.get("enabled", True) else "parakeet"
+        if mode not in ("auto", "npu", "parakeet"):
+            mode = "auto"
+
+        if mode == "npu":
+            return npu_transcribe_wav(wav)
+
+        try:
+            result = transcribe_wav(wav)
+            self._loaded["parakeet"] = True
+            return result
+        except Exception:
+            if mode == "auto" and npu_status().get("has_asr"):
+                return npu_transcribe_wav(wav)
+            raise
 
     def ltx_prompts(self) -> dict[str, Any]:
         return self._get_motion_forge().list_prompts()

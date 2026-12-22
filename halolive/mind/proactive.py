@@ -162,7 +162,19 @@ def compose_briefing_text(kind: str = "morning", *, custom_message: str = "") ->
     except Exception:
         pass
 
-    return " ".join(parts)
+    raw_text = " ".join(parts)
+    if raw_text:
+        try:
+            from halolive.engine.npu_sidecar import npu_polish_briefing, npu_status
+
+            npu_cfg = load_capabilities().get("npu") or {}
+            if npu_cfg.get("enabled", True) and npu_cfg.get("proactive_briefings", True) and npu_status().get("has_llm"):
+                polished = npu_polish_briefing(raw_text, kind=kind)
+                if polished:
+                    return polished
+        except Exception:
+            pass
+    return raw_text
 
 
 class ProactiveDaemon:

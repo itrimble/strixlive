@@ -1453,8 +1453,9 @@ def summarize_session_now(
     summary_text = ""
     open_loops = ""
     topics = ""
+    summarizer = "fallback"
 
-    if url and len(turns) >= 1:
+    if len(turns) >= 1:
         transcript = "\n".join(
             f"User: {u[:350]}\nAssistant: {a[:350]}" for u, a in turns[-12:]
         )
@@ -1464,39 +1465,69 @@ def summarize_session_now(
             "Return strict JSON: {\"summary\": \"...\", \"open_loops\": \"...\", \"topics\": \"tag1, tag2\"}.\n\n"
             f"{transcript}"
         )
-        endpoint = url.rstrip("/")
-        if not endpoint.endswith("/chat/completions"):
-            endpoint = f"{endpoint}/chat/completions"
+
+        # Prefer XDNA2 NPU sidecar (qwen3.5:2b) so background summarization leaves iGPU at 0% contention.
         try:
-            req = urllib.request.Request(
-                endpoint,
-                data=json.dumps(
-                    {
-                        "model": mdl,
-                        "messages": [{"role": "user", "content": prompt}],
-                        "temperature": 0.1,
-                        "max_tokens": 220,
-                        "stream": False,
-                        "chat_template_kwargs": {"enable_thinking": False},
-                    }
-                ).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
-            with urllib.request.urlopen(req, timeout=20.0) as resp:
-                body = json.loads(resp.read().decode("utf-8", errors="replace"))
-            raw = str(((body.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
-            m = re.search(r"\{.*\}", raw, re.DOTALL)
-            if m:
-                parsed = json.loads(m.group(0))
-                summary_text = str(parsed.get("summary") or "").strip()
-                open_loops = str(parsed.get("open_loops") or "").strip()
-                topics = str(parsed.get("topics") or "").strip()
+            from halolive.engine.npu_sidecar import npu_chat, npu_status
+            from halolive.mind.capabilities import load_capabilities
+
+            npu_cfg = load_capabilities().get("npu") or {}
+            if npu_cfg.get("enabled", True) and npu_cfg.get("memory_summaries", True) and npu_status().get("has_llm"):
+                raw_npu = npu_chat(
+                    [{"role": "user", "content": prompt}],
+                    max_tokens=220,
+                    temperature=0.1,
+                    timeout_s=15.0,
+                )
+                if raw_npu:
+                    m_npu = re.search(r"\{.*\}", raw_npu, re.DOTALL)
+                    if m_npu:
+                        parsed_npu = json.loads(m_npu.group(0))
+                        summary_text = str(parsed_npu.get("summary") or "").strip()
+                        open_loops = str(parsed_npu.get("open_loops") or "").strip()
+                        topics = str(parsed_npu.get("topics") or "").strip()
+                        if summary_text:
+                            summarizer = "npu"
         except Exception:
             pass
 
+        if not summary_text and url:
+            endpoint = url.rstrip("/")
+            if not endpoint.endswith("/chat/completions"):
+                endpoint = f"{endpoint}/chat/completions"
+            try:
+                req = urllib.request.Request(
+                    endpoint,
+                    data=json.dumps(
+                        {
+                            "model": mdl,
+                            "messages": [{"role": "user", "content": prompt}],
+                            "temperature": 0.1,
+                            "max_tokens": 220,
+                            "stream": False,
+                            "chat_template_kwargs": {"enable_thinking": False},
+                        }
+                    ).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=20.0) as resp:
+                    body = json.loads(resp.read().decode("utf-8", errors="replace"))
+                raw = str(((body.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
+                m = re.search(r"\{.*\}", raw, re.DOTALL)
+                if m:
+                    parsed = json.loads(m.group(0))
+                    summary_text = str(parsed.get("summary") or "").strip()
+                    open_loops = str(parsed.get("open_loops") or "").strip()
+                    topics = str(parsed.get("topics") or "").strip()
+                    if summary_text:
+                        summarizer = "mind"
+            except Exception:
+                pass
+
     if not summary_text:
         summary_text, open_loops, topics = _fallback_episode_summary(turns)
+        summarizer = "fallback"
 
     with _MEM_LOCK:
         conn = _open_db(db_path)
@@ -1523,13 +1554,15 @@ def summarize_session_now(
         turn_count=len(turns),
         path=path,
     )
-    if saved.get("ok") and not explicit_sid:
-        with _MEM_LOCK:
-            buf_cur = _SESSION_BUFFERS.pop(sid, None)
-            if buf_cur and buf_cur.get("timer") is not None:
-                buf_cur["timer"].cancel()
-            if _ACTIVE_SESSION_ID == sid:
-                _ACTIVE_SESSION_ID = _mint_session_id_unlocked(ent)
+    if saved.get("ok"):
+        saved["summarizer"] = summarizer
+        if not explicit_sid:
+            with _MEM_LOCK:
+                buf_cur = _SESSION_BUFFERS.pop(sid, None)
+                if buf_cur and buf_cur.get("timer") is not None:
+                    buf_cur["timer"].cancel()
+                if _ACTIVE_SESSION_ID == sid:
+                    _ACTIVE_SESSION_ID = _mint_session_id_unlocked(ent)
     return saved
 
 
