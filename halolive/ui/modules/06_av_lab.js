@@ -433,7 +433,7 @@
     copts.push('<option value="browser:default">Browser · Default camera</option>');
     brCams.forEach((d, idx) => { if (d.deviceId) copts.push(`<option value="browser:${escHtml(d.deviceId)}">Browser · ${escHtml(d.label || ("Camera " + (idx + 1)))}</option>`); });
     camSel.innerHTML = copts.join("");
-    if (Boolean(selfVideo && selfVideo.srcObject)) camSel.value = avPrefs.camDeviceId ? `browser:${avPrefs.camDeviceId}` : "browser:default";
+    if (isMobileDevice() || Boolean(selfVideo && selfVideo.srcObject)) camSel.value = avPrefs.camDeviceId ? `browser:${avPrefs.camDeviceId}` : "browser:default";
     else if (avRes && avRes.active_camera) camSel.value = `host:${avRes.active_camera}`;
     else if ((avRes && avRes.cameras || []).length) camSel.value = `host:${avRes.cameras[0].id}`;
     else camSel.value = "browser:default";
@@ -442,7 +442,7 @@
     brMics.forEach((d, idx) => { if (d.deviceId) mopts.push(`<option value="browser:${escHtml(d.deviceId)}">Browser · ${escHtml(d.label || ("Mic " + (idx + 1)))}</option>`); });
     ((avRes && avRes.mics) || []).forEach((m) => mopts.push(`<option value="host:${escHtml(m.id)}">Host · ${escHtml(m.label)}</option>`));
     micSel.innerHTML = mopts.join("");
-    if (avRes && avRes.active_mic) micSel.value = `host:${avRes.active_mic}`;
+    if (!isMobileDevice() && avRes && avRes.active_mic) micSel.value = `host:${avRes.active_mic}`;
     else if (avPrefs.micDeviceId && Array.from(micSel.options).some((o) => o.value === `browser:${avPrefs.micDeviceId}`)) micSel.value = `browser:${avPrefs.micDeviceId}`;
     else micSel.value = "browser:default";
 

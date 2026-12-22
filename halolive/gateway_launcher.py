@@ -680,15 +680,18 @@ def _install_strixlive_branding(app: Any, sparklive_root: Path, *, engine_url: s
     index_path = sparklive_root / "web" / "index.html"
     proxy_base = engine_url.rstrip("/")
     screen_box = app.setdefault("_halolive_screen_box", {})
+    app.setdefault("_halolive_runtime", {"local_cam": None, "av_mgr": None, "feeders": []})
 
     def _get_av_mgr(app_obj: Any) -> Any:
-        return app_obj.get("_halolive_av_mgr")
+        rt = app_obj.get("_halolive_runtime") or {}
+        return rt.get("av_mgr") or app_obj.get("_halolive_av_mgr")
 
     def _get_cam(app_obj: Any) -> Any:
         mgr = _get_av_mgr(app_obj)
         if mgr is not None:
             return mgr.camera
-        return app_obj.get("_halolive_local_cam")
+        rt = app_obj.get("_halolive_runtime") or {}
+        return rt.get("local_cam") if rt.get("local_cam") is not None else app_obj.get("_halolive_local_cam")
 
     @web.middleware
     async def _branding_middleware(request: web.Request, handler: Any) -> web.StreamResponse:
@@ -801,7 +804,9 @@ def _install_strixlive_branding(app: Any, sparklive_root: Path, *, engine_url: s
                 vision_source=body.get("vision_source"),
                 browser_cam_active=body.get("browser_cam_active"),
             )
-            request.app["_halolive_local_cam"] = mgr.camera
+            rt = request.app.get("_halolive_runtime")
+            if isinstance(rt, dict):
+                rt["local_cam"] = mgr.camera
             return web.json_response(st)
         if request.method == "GET" and request.path == "/v1/local/camera/status":
             cam = _get_cam(request.app)
@@ -1045,8 +1050,10 @@ def main() -> None:
                 feeders, av_mgr = start_local_av_if_enabled(bridge_obj, loop)
                 worker_box["worker"] = w
                 worker_box["feeders"] = feeders
-                _app["_halolive_av_mgr"] = av_mgr
-                _app["_halolive_local_cam"] = av_mgr.camera
+                rt = _app.get("_halolive_runtime")
+                if isinstance(rt, dict):
+                    rt["av_mgr"] = av_mgr
+                    rt["local_cam"] = av_mgr.camera
 
             async def _moshi_ingest(pcm_bytes: bytes) -> None:
                 w = worker_box.get("worker")
@@ -1095,12 +1102,15 @@ def main() -> None:
             async def _start_feeders(_app: Any) -> None:
                 loop = asyncio.get_running_loop()
                 feeders, av_mgr = start_local_av_if_enabled(bridge_obj, loop)
-                _app["_halolive_av_mgr"] = av_mgr
-                _app["_halolive_local_cam"] = av_mgr.camera
-                _app["_halolive_local_feeders"] = feeders
+                rt = _app.get("_halolive_runtime")
+                if isinstance(rt, dict):
+                    rt["av_mgr"] = av_mgr
+                    rt["local_cam"] = av_mgr.camera
+                    rt["feeders"] = feeders
 
             async def _stop_feeders(_app: Any) -> None:
-                for feeder in _app.get("_halolive_local_feeders") or ():
+                rt = _app.get("_halolive_runtime") or {}
+                for feeder in rt.get("feeders") or _app.get("_halolive_local_feeders") or ():
                     feeder.stop()
 
             app.on_startup.append(_start_feeders)

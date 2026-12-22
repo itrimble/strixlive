@@ -668,7 +668,11 @@ def test_tailscale_https_helper_and_mic_fallback(monkeypatch) -> None:
     assert "S.health?.https_url ||" in rewritten
     assert "OverconstrainedError" in rewritten
     assert "strixHttpsBanner" in rewritten
-    assert "Phone microphone needs HTTPS" in rewritten
+    assert "enable Tailscale DNS" in rewritten
+    assert "isMobileDevice" in rewritten
+    assert "facingMode" in rewritten
+    assert "pip-flip" in rewritten
+    assert "autoCamTriedForCall" in rewritten
 
     mod_dir = Path(__file__).resolve().parent.parent / "halolive" / "ui" / "modules"
     mods = sorted(p.name for p in mod_dir.glob("*.js"))

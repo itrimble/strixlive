@@ -163,7 +163,7 @@
       const targetUrl = cleanBase + (window.location.pathname || "/") + (window.location.search || "");
       const banner = document.createElement("div");
       banner.id = "strixHttpsBanner";
-      banner.innerHTML = `<span class="strix-https-txt">Phone microphone needs HTTPS</span>
+      banner.innerHTML = `<span class="strix-https-txt">Phone mic &amp; cam need HTTPS (enable Tailscale DNS)</span>
         <a class="strix-https-btn" href="${escHtml(targetUrl)}">Open Secure Link</a>
         <button type="button" class="strix-https-dismiss" aria-label="Dismiss">&times;</button>`;
       banner.querySelector(".strix-https-dismiss")?.addEventListener("click", () => banner.remove());

@@ -3,6 +3,10 @@
   if (!pip || pip.dataset.pipEnhanced) return;
   pip.dataset.pipEnhanced = "1";
   const selfVideo = document.getElementById("selfCam");
+  const isMobileDevice = () => {
+    const uaMob = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || "");
+    return Boolean(uaMob || (navigator.maxTouchPoints > 0 && window.innerWidth <= 1024));
+  };
 
   const RATIOS = [
     { label: "1:1", value: 1 },
@@ -34,6 +38,13 @@
   mirrorBtn.className = "pip-btn on";
   mirrorBtn.title = "Mirror camera horizontally";
   mirrorBtn.textContent = "⇄";
+  const flipBtn = document.createElement("button");
+  flipBtn.type = "button";
+  flipBtn.className = "pip-btn";
+  flipBtn.id = "pip-flip";
+  flipBtn.title = "Switch front / rear camera";
+  flipBtn.textContent = "⟳";
+  flipBtn.hidden = true;
   const resetBtn = document.createElement("button");
   resetBtn.type = "button";
   resetBtn.className = "pip-btn";
@@ -45,7 +56,7 @@
   avGearBtn.id = "pip-av-gear";
   avGearBtn.title = "Camera & Mic Controls";
   avGearBtn.textContent = "⚙";
-  tools.append(localToggleBtn, ratioBtn, mirrorBtn, avGearBtn, resetBtn);
+  tools.append(localToggleBtn, ratioBtn, mirrorBtn, flipBtn, avGearBtn, resetBtn);
 
   const grip = document.createElement("div");
   grip.id = "pip-resize";
@@ -242,9 +253,12 @@
   });
 
   let localCamActive = false;
-  let localCamHidden = false;
+  let localCamHidden = isMobileDevice();
   let localStreamOn = false;
   let localRetryTimer = null;
+  let autoCamTriedForCall = false;
+  let userTurnedCamOff = false;
+  let flippingCam = false;
   const AV_KEY = "strixlive.av.v1";
   let avPrefs = {
     camDeviceId: "",
@@ -252,6 +266,8 @@
     speakerId: "",
     speakerVolume: 1.0,
     mirror: true,
+    facingMode: "user",
+    mobileAutoCam: true,
     echoCancellation: true,
     noiseSuppression: true,
     autoGainControl: true,
@@ -280,7 +296,8 @@
     if (brPrev) brPrev.style.filter = f;
   }
   function applyMirror() {
-    const on = avPrefs.mirror !== false;
+    const rearMob = isMobileDevice() && avPrefs.facingMode === "environment" && Boolean(selfVideo && selfVideo.srcObject);
+    const on = rearMob ? false : avPrefs.mirror !== false;
     pip.classList.toggle("pip-mirrored", on);
     pip.classList.toggle("pip-unmirrored", !on);
     mirrorBtn.classList.toggle("on", on);
@@ -295,6 +312,25 @@
     saveAvPrefs();
     applyMirror();
   });
+  flipBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    avPrefs.facingMode = avPrefs.facingMode === "environment" ? "user" : "environment";
+    saveAvPrefs();
+    applyMirror();
+    const bCam = document.getElementById("bCam");
+    if (!bCam || !selfVideo || !selfVideo.srcObject) return;
+    flippingCam = true;
+    bCam.click();
+    setTimeout(() => {
+      try {
+        if (!selfVideo.srcObject && document.body.dataset.scene === "call") {
+          bCam.click();
+        }
+      } finally {
+        setTimeout(() => { flippingCam = false; }, 350);
+      }
+    }, 240);
+  });
   avGearBtn.addEventListener("click", (e) => {
     e.stopPropagation();
     if (typeof openAccessTab === "function") openAccessTab("av");
@@ -307,10 +343,18 @@
     const _gumFallbackNames = new Set(["OverconstrainedError", "NotFoundError", "NotReadableError", "TypeError", "ConstraintNotSatisfiedError"]);
     navigator.mediaDevices.getUserMedia = async (constraints) => {
       const next = constraints && typeof constraints === "object" ? { ...constraints } : {};
-      if (next.video && avPrefs.camDeviceId) {
-        next.video = typeof next.video === "object"
-          ? { ...next.video, deviceId: { ideal: avPrefs.camDeviceId } }
-          : { deviceId: { ideal: avPrefs.camDeviceId } };
+      if (next.video) {
+        if (avPrefs.camDeviceId) {
+          next.video = typeof next.video === "object"
+            ? { ...next.video, deviceId: { ideal: avPrefs.camDeviceId } }
+            : { deviceId: { ideal: avPrefs.camDeviceId } };
+        } else if (isMobileDevice()) {
+          const vidObj = typeof next.video === "object" ? { ...next.video } : {};
+          if (!vidObj.facingMode) {
+            vidObj.facingMode = { ideal: avPrefs.facingMode || "user" };
+          }
+          next.video = vidObj;
+        }
       }
       if (next.audio) {
         const audioObj = typeof next.audio === "object" ? { ...next.audio } : {};
@@ -368,10 +412,36 @@
     localRetryTimer = setTimeout(syncLocalCamVisibility, 1500);
   });
 
+  let lastBrowserCam = Boolean(selfVideo && selfVideo.srcObject);
+  function syncBrowserCamServer(nowOn) {
+    if (nowOn === lastBrowserCam) return;
+    lastBrowserCam = nowOn;
+    fetch("/v1/local/av/select", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ browser_cam_active: nowOn }),
+    }).catch(() => {});
+  }
+
   function syncLocalCamVisibility() {
+    const mob = isMobileDevice();
     const inCall = document.body.dataset.scene === "call";
     const browserCamOn = Boolean(selfVideo && selfVideo.srcObject);
-    if (localCamActive && inCall && !browserCamOn && !localCamHidden) {
+    syncBrowserCamServer(browserCamOn);
+    flipBtn.hidden = !(mob && browserCamOn);
+    if (browserCamOn) {
+      stopLocalStream();
+      localImg.style.display = "none";
+      if (selfVideo) {
+        selfVideo.style.display = "block";
+        selfVideo.play().catch(() => {});
+      }
+      if (inCall && pip.hidden) pip.hidden = false;
+      localToggleBtn.hidden = mob || !localCamActive;
+      applyMirror();
+      return;
+    }
+    if (!mob && localCamActive && inCall && !localCamHidden) {
       localImg.style.display = "block";
       if (selfVideo) selfVideo.style.display = "none";
       if (pip.hidden) pip.hidden = false;
@@ -382,8 +452,8 @@
       stopLocalStream();
       localImg.style.display = "none";
       if (selfVideo) selfVideo.style.display = "";
-      localToggleBtn.hidden = !localCamActive;
-      if (localCamActive && localCamHidden && inCall && !browserCamOn && !pip.hidden) {
+      localToggleBtn.hidden = mob || !localCamActive;
+      if (!pip.hidden && !browserCamOn && (!localCamActive || mob || localCamHidden)) {
         pip.hidden = true;
       }
     }
@@ -398,12 +468,32 @@
   fetch("/v1/local/camera/status")
     .then((r) => (r.ok ? r.json() : null))
     .then((st) => {
-      if (st && st.active) {
+      if (st && st.active && !isMobileDevice()) {
         localCamActive = true;
         syncLocalCamVisibility();
       }
     })
     .catch(() => {});
+
+  function maybeAutoStartMobileCam() {
+    if (!isMobileDevice() || !window.isSecureContext || avPrefs.mobileAutoCam === false) return;
+    if (document.body.dataset.scene !== "call") {
+      autoCamTriedForCall = false;
+      userTurnedCamOff = false;
+      return;
+    }
+    if (autoCamTriedForCall || userTurnedCamOff) return;
+    autoCamTriedForCall = true;
+    setTimeout(() => {
+      if (document.body.dataset.scene !== "call" || userTurnedCamOff) return;
+      if (selfVideo && selfVideo.srcObject) return;
+      const bCam = document.getElementById("bCam");
+      if (bCam && !bCam.classList.contains("on") && navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === "function") {
+        bCam.click();
+        setTimeout(syncLocalCamVisibility, 350);
+      }
+    }, 700);
+  }
 
   window.addEventListener("beforeunload", stopLocalStream);
   window.addEventListener("resize", () => { if (state) render(false); });
@@ -413,33 +503,23 @@
   }).observe(pip, { attributes: true, attributeFilter: ["hidden"] });
   new MutationObserver(() => {
     syncLocalCamVisibility();
+    maybeAutoStartMobileCam();
   }).observe(document.body, { attributes: true, attributeFilter: ["data-scene"] });
   if (selfVideo) {
-    let lastBrowserCam = Boolean(selfVideo.srcObject);
-    const onSelfCamChange = () => {
-      const nowOn = Boolean(selfVideo.srcObject);
-      if (nowOn !== lastBrowserCam) {
-        lastBrowserCam = nowOn;
-        fetch("/v1/local/av/select", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ browser_cam_active: nowOn }),
-        }).catch(() => {});
-      }
-      syncLocalCamVisibility();
-    };
-    new MutationObserver(onSelfCamChange).observe(selfVideo, {
-      attributes: true,
-      attributeFilter: ["srcObject"],
+    const onSelfCamChange = () => syncLocalCamVisibility();
+    ["loadedmetadata", "playing", "play", "pause", "emptied"].forEach((ev) => {
+      selfVideo.addEventListener(ev, onSelfCamChange);
     });
-    selfVideo.addEventListener("loadedmetadata", onSelfCamChange);
-    selfVideo.addEventListener("emptied", onSelfCamChange);
   }
   const bCamBtn = document.getElementById("bCam");
   if (bCamBtn) {
     bCamBtn.addEventListener("click", () => {
-      if (localCamActive) localCamHidden = false;
-      setTimeout(syncLocalCamVisibility, 180);
+      if (!flippingCam && document.body.dataset.scene === "call") {
+        userTurnedCamOff = Boolean(selfVideo && selfVideo.srcObject);
+      }
+      if (localCamActive && !isMobileDevice()) localCamHidden = false;
+      setTimeout(syncLocalCamVisibility, 200);
+      setTimeout(syncLocalCamVisibility, 600);
     });
   }
 
