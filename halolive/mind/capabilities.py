@@ -87,7 +87,7 @@ def _default_config() -> dict[str, Any]:
             "enabled": True,
             "memory_summaries": True,
             "proactive_briefings": True,
-            "vision_offload": "camera",
+            "vision_offload": "off",
             "stt_mode": "auto",
         },
         "project_progress": {},

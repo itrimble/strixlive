@@ -121,7 +121,7 @@
             : ((npuCache && npuCache.llm_model) ? `${npuCache.llm_model} + ${npuCache.asr_model}` : "qwen3.5:2b + whisper-v3:turbo"));
         const npuBadgeCls = npuReach ? "ok" : (npuConf ? "warn" : "off");
         const npuBadgeTxt = npuReach ? `Online · ${npuModels}` : (npuConf ? "Standby (Offline)" : "Unconfigured");
-        const visOff = String(npuPol.vision_offload || "camera");
+        const visOff = String(npuPol.vision_offload || "off");
         const sttMode = String(npuPol.stt_mode || "auto");
         bodyHtml += `<div class="strix-acc-list" style="margin-top:14px;">
           <div class="strix-acc-row">
@@ -130,7 +130,7 @@
                 <strong>AMD XDNA2 NPU Offload</strong>
                 <span class="strix-pill ${npuBadgeCls}">${escHtml(npuBadgeTxt)}</span>
               </div>
-              <small>Keep camera vision, episodic summaries, briefings, and Whisper fallback off the iGPU &amp; AvatarForcing loop</small>
+              <small>Offload episodic summaries, briefings, Whisper fallback, and optional vision to the XDNA2 NPU</small>
             </div>
             <div style="display:flex;align-items:center;gap:8px;flex:none;">
               <button type="button" class="strix-btn-dark" id="strixNpuRefreshBtn">Probe</button>
@@ -146,11 +146,11 @@
             <button type="button" class="strix-pill ${npuPol.proactive_briefings !== false ? "ok" : "off"}" data-npu-bool="proactive_briefings">${npuPol.proactive_briefings !== false ? "Enabled" : "Off"}</button>
           </div>
           <div class="strix-acc-row">
-            <div><strong>Vision Offload</strong><small>Describe frames on NPU before calling the 35B iGPU brain</small></div>
+            <div><strong>Vision Offload</strong><small>Keep fast 414ms vision on 35B iGPU (Hybrid default) or offload frames to NPU</small></div>
             <select class="strix-acc-sel" data-npu-sel="vision_offload">
-              <option value="camera" ${visOff === "camera" ? "selected" : ""}>Camera only (Recommended)</option>
-              <option value="all" ${visOff === "all" ? "selected" : ""}>Camera + Screen</option>
-              <option value="off" ${visOff === "off" ? "selected" : ""}>Off (Main GPU LLM)</option>
+              <option value="off" ${visOff === "off" ? "selected" : ""}>Off: 35B iGPU Vision (Recommended · Hybrid)</option>
+              <option value="camera" ${visOff === "camera" ? "selected" : ""}>Camera only (NPU)</option>
+              <option value="all" ${visOff === "all" ? "selected" : ""}>Camera + Screen (NPU)</option>
             </select>
           </div>
           <div class="strix-acc-row">

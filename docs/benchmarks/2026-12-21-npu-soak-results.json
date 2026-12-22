@@ -1,0 +1,384 @@
+{
+  "host": "strix1",
+  "timestamp": "2026-12-21 21:02:25",
+  "modes": [
+    {
+      "mode": "mode_a_igpu_only",
+      "duration_s": 45.0,
+      "routing": {
+        "summary": "igpu",
+        "briefing": "igpu",
+        "vision": "igpu",
+        "stt": "parakeet"
+      },
+      "live_35b_ttft_ms": {
+        "n": 11,
+        "mean": 134.65,
+        "median": 97.86,
+        "p95": 331.43,
+        "min": 33.63,
+        "max": 331.43
+      },
+      "live_35b_total_ms": {
+        "n": 11,
+        "mean": 1139.37,
+        "median": 1081.13,
+        "p95": 1609.74,
+        "min": 769.82,
+        "max": 1609.74
+      },
+      "live_35b_errors": 0,
+      "speak_tts_ms": {
+        "n": 6,
+        "mean": 2646.56,
+        "median": 2612.88,
+        "p95": 3359.24,
+        "min": 2200.85,
+        "max": 3359.24
+      },
+      "avatarforcing_fps": {
+        "n": 49,
+        "mean": 52.56,
+        "median": 49.02,
+        "p95": 65.6,
+        "min": 38.28,
+        "max": 65.73
+      },
+      "avatarforcing_chunk_ms": {
+        "n": 49,
+        "mean": 194.96,
+        "median": 204.0,
+        "p95": 244.7,
+        "min": 152.1,
+        "max": 261.2
+      },
+      "avatarforcing_flow_ms": {
+        "n": 49,
+        "mean": 55.98,
+        "median": 59.5,
+        "p95": 78.4,
+        "min": 31.3,
+        "max": 138.7
+      },
+      "avatarforcing_decode_ms": {
+        "n": 49,
+        "mean": 136.07,
+        "median": 141.5,
+        "p95": 157.0,
+        "min": 118.1,
+        "max": 177.2
+      },
+      "chunks_drained": 129,
+      "speech_chunks_drained": 49,
+      "gpu_busy_pct": {
+        "n": 216,
+        "mean": 79.38,
+        "median": 86.0,
+        "p95": 97,
+        "min": 0,
+        "max": 99,
+        "pct_ge_95": 15.3
+      },
+      "gpu_temp_c": {
+        "n": 216,
+        "mean": 69.11,
+        "median": 72.0,
+        "p95": 81.0,
+        "min": 40.0,
+        "max": 84.0
+      },
+      "sidecar_summary_ms": {
+        "n": 12,
+        "mean": 1218.53,
+        "median": 1119.16,
+        "p95": 1784.07,
+        "min": 770.85,
+        "max": 2059.59
+      },
+      "sidecar_briefing_ms": {
+        "n": 12,
+        "mean": 624.14,
+        "median": 612.89,
+        "p95": 926.1,
+        "min": 373.26,
+        "max": 1074.39
+      },
+      "sidecar_vision_ms": {
+        "n": 12,
+        "mean": 498.87,
+        "median": 459.5,
+        "p95": 676.79,
+        "min": 282.56,
+        "max": 1093.45
+      },
+      "sidecar_stt_ms": {
+        "n": 12,
+        "mean": 282.34,
+        "median": 198.12,
+        "p95": 563.98,
+        "min": 125.05,
+        "max": 586.89
+      },
+      "sidecar_errors": 0,
+      "rss_mb": {
+        "engine_before": 7849.3,
+        "engine_after": 8052.0,
+        "engine_growth_pct": 2.58,
+        "flm_before": 5076.5,
+        "flm_after": 5076.5
+      }
+    },
+    {
+      "mode": "mode_b_full_npu",
+      "duration_s": 45.0,
+      "routing": {
+        "summary": "npu",
+        "briefing": "npu",
+        "vision": "npu",
+        "stt": "npu"
+      },
+      "live_35b_ttft_ms": {
+        "n": 11,
+        "mean": 11.07,
+        "median": 9.03,
+        "p95": 33.39,
+        "min": 6.56,
+        "max": 33.39
+      },
+      "live_35b_total_ms": {
+        "n": 11,
+        "mean": 925.53,
+        "median": 836.08,
+        "p95": 1797.27,
+        "min": 468.15,
+        "max": 1797.27
+      },
+      "live_35b_errors": 0,
+      "speak_tts_ms": {
+        "n": 6,
+        "mean": 2288.26,
+        "median": 2216.62,
+        "p95": 3049.96,
+        "min": 1791.47,
+        "max": 3049.96
+      },
+      "avatarforcing_fps": {
+        "n": 49,
+        "mean": 58.51,
+        "median": 61.41,
+        "p95": 63.95,
+        "min": 38.91,
+        "max": 65.51
+      },
+      "avatarforcing_chunk_ms": {
+        "n": 49,
+        "mean": 173.92,
+        "median": 162.8,
+        "p95": 235.9,
+        "min": 152.7,
+        "max": 257.0
+      },
+      "avatarforcing_flow_ms": {
+        "n": 49,
+        "mean": 39.32,
+        "median": 33.7,
+        "p95": 71.3,
+        "min": 31.9,
+        "max": 73.0
+      },
+      "avatarforcing_decode_ms": {
+        "n": 49,
+        "mean": 131.8,
+        "median": 126.5,
+        "p95": 159.9,
+        "min": 118.3,
+        "max": 181.4
+      },
+      "chunks_drained": 129,
+      "speech_chunks_drained": 56,
+      "gpu_busy_pct": {
+        "n": 220,
+        "mean": 53.17,
+        "median": 63.5,
+        "p95": 88,
+        "min": 0,
+        "max": 96,
+        "pct_ge_95": 0.9
+      },
+      "gpu_temp_c": {
+        "n": 220,
+        "mean": 65.04,
+        "median": 66.0,
+        "p95": 81.0,
+        "min": 50.0,
+        "max": 85.0
+      },
+      "sidecar_summary_ms": {
+        "n": 4,
+        "mean": 3610.15,
+        "median": 3495.72,
+        "p95": 4121.97,
+        "min": 3327.19,
+        "max": 4121.97
+      },
+      "sidecar_briefing_ms": {
+        "n": 4,
+        "mean": 3188.79,
+        "median": 3171.66,
+        "p95": 3523.01,
+        "min": 2888.85,
+        "max": 3523.01
+      },
+      "sidecar_vision_ms": {
+        "n": 4,
+        "mean": 1887.43,
+        "median": 1904.57,
+        "p95": 1962.48,
+        "min": 1778.09,
+        "max": 1962.48
+      },
+      "sidecar_stt_ms": {
+        "n": 4,
+        "mean": 1181.86,
+        "median": 1171.49,
+        "p95": 1260.47,
+        "min": 1124.0,
+        "max": 1260.47
+      },
+      "sidecar_errors": 0,
+      "rss_mb": {
+        "engine_before": 8052.0,
+        "engine_after": 8159.3,
+        "engine_growth_pct": 1.33,
+        "flm_before": 5076.5,
+        "flm_after": 5280.8
+      }
+    },
+    {
+      "mode": "mode_c_hybrid",
+      "duration_s": 45.0,
+      "routing": {
+        "summary": "npu",
+        "briefing": "npu",
+        "vision": "igpu",
+        "stt": "parakeet"
+      },
+      "live_35b_ttft_ms": {
+        "n": 12,
+        "mean": 9.4,
+        "median": 9.08,
+        "p95": 10.55,
+        "min": 8.15,
+        "max": 11.02
+      },
+      "live_35b_total_ms": {
+        "n": 12,
+        "mean": 835.22,
+        "median": 830.45,
+        "p95": 1163.66,
+        "min": 510.56,
+        "max": 1203.77
+      },
+      "live_35b_errors": 0,
+      "speak_tts_ms": {
+        "n": 6,
+        "mean": 2088.54,
+        "median": 2078.65,
+        "p95": 2365.4,
+        "min": 1813.0,
+        "max": 2365.4
+      },
+      "avatarforcing_fps": {
+        "n": 45,
+        "mean": 61.02,
+        "median": 61.61,
+        "p95": 65.22,
+        "min": 47.69,
+        "max": 65.63
+      },
+      "avatarforcing_chunk_ms": {
+        "n": 45,
+        "mean": 164.57,
+        "median": 162.3,
+        "p95": 202.6,
+        "min": 152.4,
+        "max": 209.7
+      },
+      "avatarforcing_flow_ms": {
+        "n": 45,
+        "mean": 35.72,
+        "median": 33.1,
+        "p95": 57.4,
+        "min": 31.1,
+        "max": 87.3
+      },
+      "avatarforcing_decode_ms": {
+        "n": 45,
+        "mean": 126.11,
+        "median": 126.3,
+        "p95": 129.5,
+        "min": 118.2,
+        "max": 142.5
+      },
+      "chunks_drained": 129,
+      "speech_chunks_drained": 52,
+      "gpu_busy_pct": {
+        "n": 220,
+        "mean": 54.07,
+        "median": 61.5,
+        "p95": 90,
+        "min": 0,
+        "max": 94,
+        "pct_ge_95": 0.0
+      },
+      "gpu_temp_c": {
+        "n": 220,
+        "mean": 66.12,
+        "median": 68.0,
+        "p95": 81.0,
+        "min": 50.0,
+        "max": 84.0
+      },
+      "sidecar_summary_ms": {
+        "n": 5,
+        "mean": 4297.77,
+        "median": 4007.48,
+        "p95": 5189.02,
+        "min": 3677.73,
+        "max": 5189.02
+      },
+      "sidecar_briefing_ms": {
+        "n": 5,
+        "mean": 3168.36,
+        "median": 3021.21,
+        "p95": 3573.11,
+        "min": 3010.6,
+        "max": 3573.11
+      },
+      "sidecar_vision_ms": {
+        "n": 5,
+        "mean": 447.67,
+        "median": 413.96,
+        "p95": 661.36,
+        "min": 307.66,
+        "max": 661.36
+      },
+      "sidecar_stt_ms": {
+        "n": 5,
+        "mean": 203.02,
+        "median": 133.29,
+        "p95": 314.07,
+        "min": 126.29,
+        "max": 314.07
+      },
+      "sidecar_errors": 0,
+      "rss_mb": {
+        "engine_before": 8159.3,
+        "engine_after": 8185.1,
+        "engine_growth_pct": 0.32,
+        "flm_before": 5280.8,
+        "flm_after": 5282.5
+      }
+    }
+  ]
+}

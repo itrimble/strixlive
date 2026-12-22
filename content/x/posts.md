@@ -1,3 +1,67 @@
+# StrixLive Dec 22 3-Chip XDNA2 NPU Soak — 5-Part X Thread (Ready Draft — Not Yet Published)
+
+- **Draft JSON:** `content/x/2026-12-22-strixlive-npu-soak-5part.json`
+- **Status:** Drafted & validated locally (`render-x-preview.mjs --strict --expect-parts 5`: PASS; `x-publish.mjs --dry-run`: 0 content/media errors, held only by daily pacing cap `2/2` on `2026-12-22` / `180m` spacing; not queued or posted to X)
+- **Takeaway (verbatim in Part 3):** `Don't dump every model on an NPU: keep fast embeddings, Parakeet STT, and vision on CPU/iGPU, and spend XDNA2's 2 slots on async summaries.`
+- **Tagged accounts:** `@AIatAMD`, `@AMD`, `@AnushElangovan`
+
+---
+
+## Part 1 — Hook + Live Local Avatar Video (235 / 280 chars, 0 URLs)
+
+```text
+Most local AI apps on AMD Strix Halo leave the XDNA2 NPU idle while the GPU stalls on concurrent calls. Splitting my 61 FPS avatar across CPU + iGPU + NPU cut 35B TTFT from 97.9ms to 9.1ms and hit 0% >=95% GPU saturation. @AIatAMD @AMD
+```
+
+- **Video:** `docs/assets/demos/expressions-moods-showcase.mp4` (`h264 / yuv420p`)
+- **Alt text:** `Synthetic male AI avatar demonstrating live speech lip sync, smiles, and facial expressions rendered locally on AMD Strix Halo.`
+
+---
+
+## Part 2 — Proof & 45s Concurrent Soak Numbers (273 / 280 chars)
+
+```text
+45s concurrent soak on 128 GB Strix Halo (AvatarForcing + Chatterbox + 35B MoE + overlapping summaries, briefings, vision & STT, 0 errors): Hybrid beat iGPU-only on every live metric—10.8x faster median TTFT, 31.4x tighter p95 (10.6ms), +25.7% FPS (61.6), 20.4% faster TTS.
+```
+
+- **Image:** `content/x/assets/benchmark-npu-soak.png` (`1600×900`)
+- **Alt text:** `Four-panel benchmark card comparing iGPU-Only, Full NPU, and Hybrid concurrent soak modes across 35B TTFT, AvatarForcing FPS, Chatterbox TTS latency, and GPU saturation on AMD Strix Halo.`
+
+---
+
+## Part 3 — Surprise + Stealable Takeaway (262 / 280 chars)
+
+```text
+Surprise: Hybrid beat Full NPU. CPU embeddings ran 5.7x/31.3x faster, iGPU vision 4.6x (414ms), Parakeet STT 8.8x (133ms). Don't dump every model on an NPU: keep fast embeddings, Parakeet STT, and vision on CPU/iGPU, and spend XDNA2's 2 slots on async summaries.
+```
+
+- **Image:** `content/x/assets/benchmark-npu-split.png` (`1600×900`)
+- **Alt text:** `Comparison chart showing short-burst workloads faster on CPU and iGPU (embeddings, Parakeet STT, camera vision) versus zero-GPU background sidecars on the XDNA2 NPU.`
+
+---
+
+## Part 4 — 3-Chip Architecture & Hybrid Default (270 / 280 chars)
+
+```text
+How StrixLive splits one Strix Halo box now: iGPU renders 61.6 FPS video, 35B turns, 133ms Parakeet & 414ms vision. CPU runs 30.5ms RAG + 81 tools. XDNA2 loads qwen3.5:2b + whisper-v3:turbo in 1.32s (15x faster boot) as zero-GPU sidecars. Hybrid default, 176/176 pytest.
+```
+
+- **Image:** `content/x/assets/architecture-3chip.png` (`1600×900`)
+- **Alt text:** `Architecture diagram mapping StrixLive across AMD Strix Halo's 128 GB unified memory: Radeon 8060S iGPU, Zen 5 CPU, and XDNA2 NPU with FastFlowLM live settings controls.`
+
+---
+
+## Part 5 — Honest Caveat + Repo & Site Links + Question (264 / 280 chars)
+
+```text
+Honest caveat: quiet single text turns aren't faster since primary STT, 35B & TTS stay on iGPU—the win is concurrent headroom. https://github.com/itrimble/strixlive https://strixlive.remnantsecurity.com/ What 2 models are you pairing on @AMD XDNA2? @AnushElangovan
+```
+
+- **Video:** `docs/assets/demos/90s-rock-frontman.mp4` (`h264 / yuv420p`)
+- **Alt text:** `Synthetic 1990s rock frontman avatar speaking live with synchronized lip motion and studio lighting rendered locally on AMD Strix Halo.`
+
+---
+
 # StrixLive 5-Part X Launch Thread (Ready Draft — Not Yet Published)
 
 - **Draft JSON:** `content/x/2026-12-18-strixlive-5part.json`

@@ -1,0 +1,142 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" width="1600" height="900" role="img" aria-label="AMD Strix Halo 3-Chip Concurrent Soak: iGPU-Only vs Full NPU vs Hybrid">
+  <rect width="1600" height="900" fill="#0b101b"/>
+  <rect x="2" y="2" width="1596" height="896" rx="22" fill="none" stroke="#1e293b" stroke-width="2"/>
+
+  <!-- Header -->
+  <text x="64" y="68" fill="#f8fafc" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="33" font-weight="700">
+    AMD Strix Halo 3-Chip Concurrent Soak: iGPU-Only vs Full NPU vs Hybrid
+  </text>
+  <text x="64" y="102" fill="#94a3b8" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="18.5">
+    45s live calls (AvatarForcing NFE=8 + Chatterbox Turbo + 35B-A3B MoE + concurrent summaries, briefings, vision &amp; STT · 0 errors)
+  </text>
+
+  <!-- Legend pills -->
+  <g font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="16" font-weight="600">
+    <rect x="64" y="128" width="290" height="36" rx="18" fill="#1e293b" stroke="#f43f5e" stroke-opacity="0.7"/>
+    <circle cx="88" cy="146" r="7" fill="#f43f5e"/>
+    <text x="106" y="152" fill="#fecdd3">Mode A: iGPU-Only (NPU Off)</text>
+
+    <rect x="372" y="128" width="268" height="36" rx="18" fill="#1e293b" stroke="#38bdf8" stroke-opacity="0.7"/>
+    <circle cx="396" cy="146" r="7" fill="#38bdf8"/>
+    <text x="414" y="152" fill="#bae6fd">Mode B: Full NPU Offload</text>
+
+    <rect x="658" y="128" width="262" height="36" rx="18" fill="#083344" stroke="#22d3ee" stroke-width="1.5"/>
+    <circle cx="682" cy="146" r="7" fill="#22d3ee"/>
+    <text x="700" y="152" fill="#e0f2fe">Mode C: Hybrid (Default)</text>
+
+    <rect x="1284" y="128" width="252" height="36" rx="18" fill="#064e3b" stroke="#34d399" stroke-opacity="0.8"/>
+    <text x="1410" y="152" text-anchor="middle" fill="#a7f3d0">Radeon 8060S + XDNA2 NPU</text>
+  </g>
+
+  <!-- Card 1: Live 35B TTFT (Top-Left) -->
+  <g font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
+    <rect x="64" y="190" width="716" height="288" rx="18" fill="#111827" stroke="#1e293b" stroke-width="1.5"/>
+    <text x="96" y="232" fill="#e2e8f0" font-size="21" font-weight="700">Live 35B Time to First Token (Lower = Faster)</text>
+    <rect x="578" y="210" width="174" height="30" rx="15" fill="#083344" stroke="#22d3ee" stroke-opacity="0.7"/>
+    <text x="665" y="230" text-anchor="middle" fill="#22d3ee" font-size="14" font-weight="700">10.8× med · 31.4× p95</text>
+
+    <!-- Mode A -->
+    <text x="96" y="286" fill="#fda4af" font-size="16" font-weight="600">iGPU-Only</text>
+    <rect x="220" y="268" width="380" height="24" rx="7" fill="#f43f5e"/>
+    <text x="614" y="286" fill="#fecdd3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="16" font-weight="700">97.9 ms</text>
+    <text x="220" y="310" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5">p95 331.4 ms · total 1,081 ms</text>
+
+    <!-- Mode B -->
+    <text x="96" y="356" fill="#bae6fd" font-size="16" font-weight="600">Full NPU</text>
+    <rect x="220" y="338" width="35" height="24" rx="7" fill="#38bdf8"/>
+    <text x="269" y="356" fill="#e0f2fe" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="16" font-weight="700">9.0 ms</text>
+    <text x="220" y="380" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5">p95 33.4 ms · total 836 ms</text>
+
+    <!-- Mode C -->
+    <text x="96" y="426" fill="#22d3ee" font-size="16" font-weight="700">Hybrid ★</text>
+    <rect x="220" y="408" width="35" height="24" rx="7" fill="#22d3ee"/>
+    <text x="269" y="426" fill="#f8fafc" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="16" font-weight="700">9.1 ms</text>
+    <text x="220" y="450" fill="#34d399" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="600">p95 10.6 ms · total 830 ms (tightest tail)</text>
+  </g>
+
+  <!-- Card 2: AvatarForcing FPS (Top-Right) -->
+  <g font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
+    <rect x="820" y="190" width="716" height="288" rx="18" fill="#111827" stroke="#1e293b" stroke-width="1.5"/>
+    <text x="852" y="232" fill="#e2e8f0" font-size="21" font-weight="700">AvatarForcing NFE=8 bf16 FPS (Higher = Faster)</text>
+    <rect x="1352" y="210" width="156" height="30" rx="15" fill="#064e3b" stroke="#34d399" stroke-opacity="0.7"/>
+    <text x="1430" y="230" text-anchor="middle" fill="#34d399" font-size="14" font-weight="700">+25.7% median FPS</text>
+
+    <!-- Mode A -->
+    <text x="852" y="286" fill="#fda4af" font-size="16" font-weight="600">iGPU-Only</text>
+    <rect x="976" y="268" width="290" height="24" rx="7" fill="#f43f5e"/>
+    <text x="1280" y="286" fill="#fecdd3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="16" font-weight="700">49.0 fps</text>
+    <text x="976" y="310" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5">min 38.3 fps · chunk 204.0 ms</text>
+
+    <!-- Mode B -->
+    <text x="852" y="356" fill="#bae6fd" font-size="16" font-weight="600">Full NPU</text>
+    <rect x="976" y="338" width="363" height="24" rx="7" fill="#38bdf8"/>
+    <text x="1353" y="356" fill="#e0f2fe" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="16" font-weight="700">61.4 fps</text>
+    <text x="976" y="380" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5">min 38.9 fps · chunk 162.8 ms</text>
+
+    <!-- Mode C -->
+    <text x="852" y="426" fill="#22d3ee" font-size="16" font-weight="700">Hybrid ★</text>
+    <rect x="976" y="408" width="365" height="24" rx="7" fill="#22d3ee"/>
+    <text x="1355" y="426" fill="#f8fafc" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="16" font-weight="700">61.6 fps</text>
+    <text x="976" y="450" fill="#34d399" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="600">min 47.7 fps · chunk 162.3 ms (best floor)</text>
+  </g>
+
+  <!-- Card 3: Chatterbox TTS (Bottom-Left) -->
+  <g font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
+    <rect x="64" y="508" width="716" height="288" rx="18" fill="#111827" stroke="#1e293b" stroke-width="1.5"/>
+    <text x="96" y="550" fill="#e2e8f0" font-size="21" font-weight="700">Chatterbox Turbo 350M speak() (Lower = Faster)</text>
+    <rect x="606" y="528" width="146" height="30" rx="15" fill="#083344" stroke="#22d3ee" stroke-opacity="0.7"/>
+    <text x="679" y="548" text-anchor="middle" fill="#22d3ee" font-size="14" font-weight="700">20.4% faster</text>
+
+    <!-- Mode A -->
+    <text x="96" y="604" fill="#fda4af" font-size="16" font-weight="600">iGPU-Only</text>
+    <rect x="220" y="586" width="380" height="24" rx="7" fill="#f43f5e"/>
+    <text x="614" y="604" fill="#fecdd3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="16" font-weight="700">2,613 ms</text>
+    <text x="220" y="628" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5">p95 3,359 ms (contended with 35B)</text>
+
+    <!-- Mode B -->
+    <text x="96" y="674" fill="#bae6fd" font-size="16" font-weight="600">Full NPU</text>
+    <rect x="220" y="656" width="322" height="24" rx="7" fill="#38bdf8"/>
+    <text x="556" y="674" fill="#e0f2fe" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="16" font-weight="700">2,217 ms</text>
+    <text x="220" y="698" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5">p95 3,050 ms</text>
+
+    <!-- Mode C -->
+    <text x="96" y="744" fill="#22d3ee" font-size="16" font-weight="700">Hybrid ★</text>
+    <rect x="220" y="726" width="302" height="24" rx="7" fill="#22d3ee"/>
+    <text x="536" y="744" fill="#f8fafc" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="16" font-weight="700">2,079 ms</text>
+    <text x="220" y="768" fill="#34d399" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="600">p95 2,365 ms (-994 ms p95 tail)</text>
+  </g>
+
+  <!-- Card 4: iGPU Saturation (Bottom-Right) -->
+  <g font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
+    <rect x="820" y="508" width="716" height="288" rx="18" fill="#111827" stroke="#1e293b" stroke-width="1.5"/>
+    <text x="852" y="550" fill="#e2e8f0" font-size="21" font-weight="700">Time ≥95% iGPU Busy (Lower = Better)</text>
+    <rect x="1348" y="528" width="160" height="30" rx="15" fill="#064e3b" stroke="#34d399" stroke-opacity="0.7"/>
+    <text x="1428" y="548" text-anchor="middle" fill="#34d399" font-size="14" font-weight="700">0.0% saturation</text>
+
+    <!-- Mode A -->
+    <text x="852" y="604" fill="#fda4af" font-size="16" font-weight="600">iGPU-Only</text>
+    <rect x="976" y="586" width="370" height="24" rx="7" fill="#f43f5e"/>
+    <text x="1360" y="604" fill="#fecdd3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="16" font-weight="700">15.3%</text>
+    <text x="976" y="628" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5">mean 79.4% · med 86.0% · max 99% · 84°C</text>
+
+    <!-- Mode B -->
+    <text x="852" y="674" fill="#bae6fd" font-size="16" font-weight="600">Full NPU</text>
+    <rect x="976" y="656" width="22" height="24" rx="6" fill="#38bdf8"/>
+    <text x="1012" y="674" fill="#e0f2fe" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="16" font-weight="700">0.9%</text>
+    <text x="976" y="698" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5">mean 53.2% · med 63.5% · max 96% · 85°C</text>
+
+    <!-- Mode C -->
+    <text x="852" y="744" fill="#22d3ee" font-size="16" font-weight="700">Hybrid ★</text>
+    <rect x="976" y="726" width="8" height="24" rx="4" fill="#34d399"/>
+    <text x="998" y="744" fill="#34d399" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="16" font-weight="700">0.0%</text>
+    <text x="976" y="768" fill="#34d399" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="600">mean 54.1% · med 61.5% · max 94% · 84°C</text>
+  </g>
+
+  <!-- Footer -->
+  <text x="64" y="846" fill="#64748b" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="15.5">
+    Hybrid keeps fast camera vision (414 ms) &amp; Parakeet STT (133 ms) on iGPU while offloading async summaries &amp; briefings to XDNA2 NPU (qwen3.5:2b).
+  </text>
+  <text x="1536" y="846" text-anchor="end" fill="#64748b" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="14.5">
+    strixlive · Dec 2026
+  </text>
+</svg>

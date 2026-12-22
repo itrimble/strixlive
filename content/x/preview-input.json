@@ -1,16 +1,16 @@
 {
-  "title": "StrixLive v0.3 — 61 FPS Local AI Avatar & Workbench on AMD Strix Halo",
+  "title": "StrixLive 3-Chip AMD Strix Halo Soak — iGPU-Only vs Full NPU vs Hybrid",
   "author": {
     "name": "Ian Trimble",
     "handle": "iantrimble",
     "initials": "IT",
     "verified": true
   },
-  "takeaway": "One ROCm flag—ROCBLAS_USE_HIPBLASLT=0—cut Qwen3 voice latency 14.4%, and 8-step bf16 AvatarForcing doubled MuseTalk's speed to 61 FPS.",
+  "takeaway": "Don't dump every model on an NPU: keep fast embeddings, Parakeet STT, and vision on CPU/iGPU, and spend XDNA2's 2 slots on async summaries.",
   "posts": [
     {
-      "text": "Everyone assumes a real-time talking AI video avatar with 81 tools needs a cloud GPU rack. Mine runs at 61 FPS on one 128 GB AMD Strix Halo mini-PC—pulling 21 watts at idle and answering on my iPhone over Tailscale. Zero cloud. @AIatAMD @AMD @AnushElangovan",
-      "timestamp": "11:28 PM · Dec 19, 2026",
+      "text": "Most local AI apps on AMD Strix Halo leave the XDNA2 NPU idle while the GPU stalls on concurrent calls. Splitting my 61 FPS avatar across CPU + iGPU + NPU cut 35B TTFT from 97.9ms to 9.1ms and hit 0% >=95% GPU saturation. @AIatAMD @AMD",
+      "timestamp": "4:42 PM · Dec 22, 2026",
       "media": [
         {
           "type": "video",
@@ -20,41 +20,41 @@
       ]
     },
     {
-      "text": "The numbers from tonight's shootout on strix1 (gfx1151): AvatarForcing NFE=8 bf16 hit 61.01 FPS (163.9 ms) rendering a full 512x512 head—2x MuseTalk v1.5's 31.17 FPS mouth crop. Interrupt mid-sentence? Audio stops in 2.9 ms. 105/112 bench62_v5, 170/170 pytest.",
-      "timestamp": "11:29 PM · Dec 19, 2026",
+      "text": "45s concurrent soak on 128 GB Strix Halo (AvatarForcing + Chatterbox + 35B MoE + overlapping summaries, briefings, vision & STT, 0 errors): Hybrid beat iGPU-only on every live metric—10.8x faster median TTFT, 31.4x tighter p95 (10.6ms), +25.7% FPS (61.6), 20.4% faster TTS.",
+      "timestamp": "4:43 PM · Dec 22, 2026",
       "media": [
         {
           "type": "image",
-          "src": "/Volumes/nas/projects/halolive-0.2/content/x/assets/benchmark-video-tts.png",
-          "alt": "Chart comparing video renderers (AvatarForcing NFE=8 at 61.0 FPS vs MuseTalk v1.5 at 31.2 FPS) and TTS engines (Kokoro, Chatterbox Turbo, Qwen3-0.6B with HIPBLASLT=0)."
+          "src": "/Volumes/nas/projects/halolive-0.2/content/x/assets/benchmark-npu-soak.png",
+          "alt": "Four-panel benchmark card comparing iGPU-Only, Full NPU, and Hybrid concurrent soak modes across 35B TTFT, AvatarForcing FPS, Chatterbox TTS latency, and GPU saturation on AMD Strix Halo."
         }
       ]
     },
     {
-      "text": "We chased sluggish local TTS all afternoon—then flipped a single env var. One ROCm flag—ROCBLAS_USE_HIPBLASLT=0—cut Qwen3 voice latency 14.4%, and 8-step bf16 AvatarForcing doubled MuseTalk's speed to 61 FPS. @UnslothAI @ggerganov",
-      "timestamp": "11:30 PM · Dec 19, 2026",
+      "text": "Surprise: Hybrid beat Full NPU. CPU embeddings ran 5.7x/31.3x faster, iGPU vision 4.6x (414ms), Parakeet STT 8.8x (133ms). Don't dump every model on an NPU: keep fast embeddings, Parakeet STT, and vision on CPU/iGPU, and spend XDNA2's 2 slots on async summaries.",
+      "timestamp": "4:44 PM · Dec 22, 2026",
       "media": [
         {
           "type": "image",
-          "src": "/Volumes/nas/projects/halolive-0.2/docs/assets/avatar-benchmark-card.png",
-          "alt": "StrixLive v0.3 Avatar Benchmark scorecard showing 61.0 FPS AvatarForcing render speed, 105 of 112 bench62_v5, 12 of 14 CUA score, and 170 passing tests."
+          "src": "/Volumes/nas/projects/halolive-0.2/content/x/assets/benchmark-npu-split.png",
+          "alt": "Comparison chart showing short-burst workloads faster on CPU and iGPU (embeddings, Parakeet STT, camera vision) versus zero-GPU background sidecars on the XDNA2 NPU."
         }
       ]
     },
     {
-      "text": "Not a toy demo—a real desk workbench: 21 connectors (BYOK keys, Notion & Obsidian hooks, Outlook OAuth, Mac Companion), a Zoom-style webcam lab with 17 Logitech C922 sliders, Full Bash safety gates & a touch-adaptive phone UI with zero native app. @trycua @digitalix",
-      "timestamp": "11:31 PM · Dec 19, 2026",
+      "text": "How StrixLive splits one Strix Halo box now: iGPU renders 61.6 FPS video, 35B turns, 133ms Parakeet & 414ms vision. CPU runs 30.5ms RAG + 81 tools. XDNA2 loads qwen3.5:2b + whisper-v3:turbo in 1.32s (15x faster boot) as zero-GPU sidecars. Hybrid default, 176/176 pytest.",
+      "timestamp": "4:45 PM · Dec 22, 2026",
       "media": [
         {
           "type": "image",
-          "src": "/Volumes/nas/projects/halolive-0.2/docs/assets/ui/ui-mobile-showcase.png",
-          "alt": "Three mobile viewports of StrixLive showing Home Carousel, 21-Connector Settings Hub, and Live Call with floating camera PiP and Engine sheet."
+          "src": "/Volumes/nas/projects/halolive-0.2/content/x/assets/architecture-3chip.png",
+          "alt": "Architecture diagram mapping StrixLive across AMD Strix Halo's 128 GB unified memory: Radeon 8060S iGPU, Zen 5 CPU, and XDNA2 NPU with FastFlowLM live settings controls."
         }
       ]
     },
     {
-      "text": "Honest warts: weights fetch separately & amd_verified stays false until a full live cam capture. MIT repo, site & write-up: https://github.com/itrimble/strixlive https://strixlive.remnantsecurity.com/ https://blog.remnantsecurity.com/strixlive/2026-12-19/ What would you wire up?",
-      "timestamp": "11:32 PM · Dec 19, 2026",
+      "text": "Honest caveat: quiet single text turns aren't faster since primary STT, 35B & TTS stay on iGPU—the win is concurrent headroom. https://github.com/itrimble/strixlive https://strixlive.remnantsecurity.com/ What 2 models are you pairing on @AMD XDNA2? @AnushElangovan",
+      "timestamp": "4:46 PM · Dec 22, 2026",
       "media": [
         {
           "type": "video",

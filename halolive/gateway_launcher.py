@@ -278,7 +278,7 @@ def _install_cascade_hooks(
                     from halolive.mind.capabilities import load_capabilities
 
                     npu_cfg = load_capabilities().get("npu") or {}
-                    v_mode = str(npu_cfg.get("vision_offload") or "camera").strip().lower()
+                    v_mode = str(npu_cfg.get("vision_offload") or "off").strip().lower()
                     should_offload = bool(npu_cfg.get("enabled", True)) and (
                         v_mode == "all" or (v_mode == "camera" and frame_source == "camera")
                     )

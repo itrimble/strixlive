@@ -174,7 +174,7 @@ def test_capabilities_npu_policy_and_memory_proactive_offload(tmp_path, monkeypa
 
     defaults = load_capabilities()
     assert defaults["npu"]["enabled"] is True
-    assert defaults["npu"]["vision_offload"] == "camera"
+    assert defaults["npu"]["vision_offload"] == "off"
     assert defaults["npu"]["stt_mode"] == "auto"
 
     updated = update_capabilities({"npu": {"vision_offload": "all", "stt_mode": "npu"}})
@@ -304,7 +304,7 @@ def test_gateway_vision_offload_respects_camera_vs_screen_policy(tmp_path, monke
     try:
         monkeypatch.setenv("HALOLIVE_NPU_URL", url)
         ns.reset_npu_cache()
-        update_capabilities({"npu": {"enabled": True, "vision_offload": "camera"}})
+        update_capabilities({"npu": {"enabled": True, "vision_offload": "off"}})
 
         captured_calls: list[dict[str, Any]] = []
 
@@ -338,6 +338,10 @@ def test_gateway_vision_offload_respects_camera_vs_screen_policy(tmp_path, monke
         _install_cascade_hooks(bridge, None)
 
         async def _run() -> None:
+            # 0. Default Hybrid ("off") mode -> keeps camera frame on fast 35B iGPU LLM!
+            async for _ in bridge.adapter.stream_turn("What am I holding in my hand?"):
+                pass
+            update_capabilities({"npu": {"enabled": True, "vision_offload": "camera"}})
             # 1. Camera question in "camera" mode -> offloaded to NPU, snapshot_b64 stripped from main GPU LLM!
             async for _ in bridge.adapter.stream_turn("What am I holding in my hand?"):
                 pass
@@ -346,13 +350,16 @@ def test_gateway_vision_offload_respects_camera_vs_screen_policy(tmp_path, monke
                 pass
 
         asyncio.run(_run())
-        assert len(captured_calls) == 2
-        assert captured_calls[0]["snapshot_b64"] is None
-        assert state.vision_reply in captured_calls[0]["system_hint"]
-        assert "Live NPU camera vision observation" in captured_calls[0]["system_hint"]
+        assert len(captured_calls) == 3
+        assert captured_calls[0]["snapshot_b64"] is not None
+        assert "Live NPU" not in captured_calls[0]["system_hint"]
 
-        assert captured_calls[1]["snapshot_b64"] is not None
-        assert "Live NPU" not in captured_calls[1]["system_hint"]
+        assert captured_calls[1]["snapshot_b64"] is None
+        assert state.vision_reply in captured_calls[1]["system_hint"]
+        assert "Live NPU camera vision observation" in captured_calls[1]["system_hint"]
+
+        assert captured_calls[2]["snapshot_b64"] is not None
+        assert "Live NPU" not in captured_calls[2]["system_hint"]
     finally:
         srv.shutdown()
         ns.reset_npu_cache()
