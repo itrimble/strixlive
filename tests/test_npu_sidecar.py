@@ -363,3 +363,52 @@ def test_gateway_vision_offload_respects_camera_vs_screen_policy(tmp_path, monke
     finally:
         srv.shutdown()
         ns.reset_npu_cache()
+
+
+def test_npu_telemetry_and_gpu_busy_pct(tmp_path, monkeypatch):
+    from halolive.engine import npu_sidecar as ns
+
+    busy_file = tmp_path / "gpu_busy_percent"
+    busy_file.write_text("42\n", encoding="utf-8")
+    monkeypatch.setattr(ns, "_GPU_BUSY_GLOB", str(busy_file))
+    assert ns.read_gpu_busy_pct() == 42
+
+    srv, url, _state = _start_fake_npu_server()
+    try:
+        monkeypatch.setenv("HALOLIVE_NPU_URL", url)
+        ns.reset_npu_cache()
+        assert ns.npu_telemetry()["total_calls"] == 0
+
+        # Populate status cache before making calls
+        st0 = ns.npu_status(force=True)
+        assert st0["telemetry"]["total_calls"] == 0
+        assert st0["gpu_busy_pct"] == 42
+
+        assert ns.npu_chat([{"role": "user", "content": "hi"}]) is not None
+        assert ns.npu_describe_image(base64.b64encode(b"\xff\xd8\xff\xe0img").decode("ascii")) is not None
+        assert ns.npu_polish_briefing("GPU is 55C, 80 GiB free, 3 builds running cleanly.") is not None
+        assert ns.npu_transcribe_wav(_make_wav())["backend"] == "npu"
+
+        telem = ns.npu_telemetry()
+        assert telem["total_calls"] == 4
+        assert telem["chat_calls"] == 1
+        assert telem["vision_calls"] == 1
+        assert telem["briefing_calls"] == 1
+        assert telem["asr_calls"] == 1
+        assert telem["errors"] == 0
+        assert telem["last_op"] == "asr"
+        assert telem["last_ms"] is not None and telem["last_ms"] >= 0
+
+        # Cached status hit must still return fresh telemetry and gpu_busy_pct
+        busy_file.write_text("17\n", encoding="utf-8")
+        st_cached = ns.npu_status(force=False)
+        assert st_cached["telemetry"]["total_calls"] == 4
+        assert st_cached["gpu_busy_pct"] == 17
+        assert "4 calls" in ns.npu_stack_label()
+
+        # Missing sysfs file -> None
+        monkeypatch.setattr(ns, "_GPU_BUSY_GLOB", str(tmp_path / "does_not_exist_*"))
+        assert ns.read_gpu_busy_pct() is None
+    finally:
+        srv.shutdown()
+        ns.reset_npu_cache()

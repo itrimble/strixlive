@@ -1,0 +1,129 @@
+{
+  "host": "strix1",
+  "timestamp": "2026-12-22 17:08:41",
+  "mode": "hybrid_endurance_180s",
+  "duration_s": 180.0,
+  "routing": {
+    "summary": "npu",
+    "briefing": "npu",
+    "vision": "igpu",
+    "stt": "parakeet"
+  },
+  "live_35b_ttft_ms": {
+    "n": 47,
+    "mean": 11.75,
+    "median": 9.88,
+    "p95": 31.96,
+    "min": 5.19,
+    "max": 46.41
+  },
+  "live_35b_total_ms": {
+    "n": 47,
+    "mean": 855.01,
+    "median": 840.59,
+    "p95": 1221.25,
+    "min": 500.61,
+    "max": 1505.14
+  },
+  "live_35b_errors": 0,
+  "speak_tts_ms": {
+    "n": 24,
+    "mean": 2039.34,
+    "median": 2102.78,
+    "p95": 2462.42,
+    "min": 1183.93,
+    "max": 2972.31
+  },
+  "avatarforcing_fps": {
+    "n": 151,
+    "mean": 58.35,
+    "median": 60.3,
+    "p95": 62.18,
+    "min": 28.76,
+    "max": 64.68
+  },
+  "avatarforcing_chunk_ms": {
+    "n": 151,
+    "mean": 173.66,
+    "median": 165.8,
+    "p95": 226.2,
+    "min": 154.6,
+    "max": 347.7
+  },
+  "avatarforcing_flow_ms": {
+    "n": 151,
+    "mean": 42.04,
+    "median": 36.5,
+    "p95": 70.6,
+    "min": 33.7,
+    "max": 200.8
+  },
+  "avatarforcing_decode_ms": {
+    "n": 151,
+    "mean": 128.89,
+    "median": 126.4,
+    "p95": 152.8,
+    "min": 117.7,
+    "max": 156.9
+  },
+  "chunks_drained": 515,
+  "speech_chunks_drained": 213,
+  "gpu_busy_pct": {
+    "n": 703,
+    "mean": 54.84,
+    "median": 62,
+    "p95": 91,
+    "min": 1,
+    "max": 96,
+    "pct_ge_95": 0.7
+  },
+  "gpu_temp_c": {
+    "n": 703,
+    "mean": 68.07,
+    "median": 69.0,
+    "p95": 85.0,
+    "min": 49.0,
+    "max": 89.0
+  },
+  "sidecar_summary_ms": {
+    "n": 21,
+    "mean": 3824.08,
+    "median": 3585.93,
+    "p95": 5190.7,
+    "min": 2881.2,
+    "max": 5384.9
+  },
+  "sidecar_briefing_ms": {
+    "n": 21,
+    "mean": 3199.6,
+    "median": 3103.91,
+    "p95": 3577.66,
+    "min": 2895.68,
+    "max": 3610.42
+  },
+  "sidecar_vision_ms": {
+    "n": 21,
+    "mean": 439.15,
+    "median": 356.27,
+    "p95": 854.59,
+    "min": 279.88,
+    "max": 856.8
+  },
+  "sidecar_stt_ms": {
+    "n": 21,
+    "mean": 212.01,
+    "median": 146.59,
+    "p95": 514.51,
+    "min": 123.84,
+    "max": 555.43
+  },
+  "sidecar_errors": 0,
+  "rss_mb": {
+    "engine_before": 7903.6,
+    "engine_after": 8199.1,
+    "engine_growth_pct": 3.74,
+    "flm_before": 3760.5,
+    "flm_after": 3853.9,
+    "flm_growth_pct": 2.48
+  }
+}

@@ -4,12 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>StrixLive — Local Real-Time AI Talking Avatar for AMD Strix Halo</title>
-<meta name="description" content="Single-box local real-time AI talking avatar on AMD Strix Halo (Ryzen AI Max+ 395, gfx1151, ROCm 10.2) — 61 FPS AvatarForcing NFE=8 bf16, 81 live tools, 21 BYOK & Notion/Obsidian connectors, Zoom A/V Lab, Touch Mobile UI, 105/112 bench62_v5 (24/24 TTS), and 170/170 pytest.">
+<meta name="description" content="Single-box local real-time AI talking avatar on AMD Strix Halo (iGPU + CPU + XDNA2 NPU, ROCm 10.2) — 61.6 FPS AvatarForcing Hybrid soak, 9.1 ms 35B TTFT, 81 live tools, 21 connectors, 108/112 bench62_v5 (24/24 TTS), and 177/177 pytest.">
 <link rel="canonical" href="https://strixlive.remnantsecurity.com/">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://strixlive.remnantsecurity.com/">
 <meta property="og:title" content="StrixLive — Local Real-Time AI Talking Avatar for AMD Strix Halo">
-<meta property="og:description" content="Single-box local real-time AI talking avatar on AMD Strix Halo — 61 FPS AvatarForcing (2x faster than MuseTalk v1.5), 81 tools, 21 connectors, 105/112 bench62_v5 (24/24 TTS), Zoom A/V Lab, and Touch Mobile UI.">
+<meta property="og:description" content="3-chip AMD Strix Halo talking avatar (iGPU + CPU + XDNA2 NPU) — 61.6 FPS, 9.1 ms TTFT, 0% GPU saturation, 81 tools, 21 connectors, 108/112 bench62_v5, and 177/177 pytest.">
 <meta property="og:image" content="https://strixlive.remnantsecurity.com/assets/avatar-benchmark-card.png">
 <meta name="twitter:card" content="summary_large_image">
 <style>
@@ -595,10 +595,11 @@
       </div>
       <h1>Local Real-Time <span>AI Talking Avatars</span> on 128 GB Unified Memory</h1>
       <p class="hero-sub">
-        Single-machine WebRTC video calls on desktop and mobile: <code>AvatarForcing NFE=8 bf16</code> (<strong>61.0 FPS</strong>, 2× faster than MuseTalk v1.5),
-        <code>Kokoro</code> / <code>Chatterbox</code> / <code>Qwen3-TTS</code> (<code>HIPBLASLT=0</code>) + <strong>24/24</strong> <code>0.13 ms</code> speech normalizer,
-        <strong>81 active tools</strong> &amp; <strong>21 Connectors</strong> (BYOK keys, Notion &amp; Obsidian hooks, Outlook OAuth, Brave/Exa/Tavily, <code>Cua Driver MCP</code>),
-        <strong>Zoom-style A/V Lab</strong> (17 hardware V4L2 sliders), auto-adapting <strong>iOS/Android touch UI</strong>, Tutor slides, and <code>Z-Image-Turbo</code> portraits.
+        Single-machine WebRTC video calls across <strong>Radeon 8060S iGPU + Zen 5 CPU + XDNA2 NPU</strong>:
+        <code>AvatarForcing NFE=8 bf16</code> (<strong>61.6 FPS</strong> Hybrid soak, <strong>9.1 ms</strong> 35B TTFT, <strong>0%</strong> GPU saturation),
+        <code>FastFlowLM</code> sidecar (<code>qwen3.5:2b</code> + <code>whisper-v3:turbo</code>, <strong>1.32s boot</strong>),
+        <code>Kokoro</code> / <code>Chatterbox</code> / <code>Qwen3-TTS</code> (<code>HIPBLASLT=0</code>) + <strong>24/24</strong> speech normalizer,
+        <strong>81 active tools</strong> &amp; <strong>21 Connectors</strong>, <strong>Zoom-style A/V Lab</strong>, and touch-adaptive <strong>iOS/Android UI</strong>.
       </p>
       <div class="hero-actions">
         <a class="btn-primary" href="#demos">Watch Live Demos (MP4)</a>
@@ -624,8 +625,8 @@
         </div>
         <div class="kpi">
           <div class="kpi-label">bench62_v5 Auto</div>
-          <div class="kpi-val c-blue">105 / 112</div>
-          <div class="kpi-sub">170/170 pytest · 2.9 ms barge-in</div>
+          <div class="kpi-val c-blue">108 / 112</div>
+          <div class="kpi-sub">177/177 pytest · 89 ms Kokoro</div>
         </div>
         <div class="kpi">
           <div class="kpi-label">Unified Budget</div>
@@ -670,7 +671,7 @@
             <span class="b-note">10-frame flow + decode</span>
           </div>
           <div class="b-cell">
-            <span class="pill pill-blue">105 / 112</span>
+            <span class="pill pill-blue">108 / 112</span>
             <span class="b-note">bench62_v5 auto · 24/24 TTS</span>
           </div>
         </a>
@@ -736,7 +737,7 @@
             <span class="b-note">Z-Image-Turbo · 0 GB VRAM kept</span>
           </div>
           <div class="b-cell">
-            <span class="pill pill-blue">170 / 170</span>
+            <span class="pill pill-blue">177 / 177</span>
             <span class="b-note">strix1 pytest passing (rc=0)</span>
           </div>
         </a>
@@ -914,6 +915,19 @@
       </div>
 
       <div class="svg-frame">
+        <img src="assets/architecture-3chip.svg" alt="StrixLive 3-Chip AMD Strix Halo Split: Radeon 8060S iGPU, Zen 5 CPU, and XDNA2 NPU via FastFlowLM">
+      </div>
+
+      <div class="two-col">
+        <div class="svg-frame">
+          <img src="assets/benchmark-npu-soak.svg" alt="3-mode 45s concurrent soak comparing iGPU-Only vs Full NPU vs Hybrid on AMD Strix Halo">
+        </div>
+        <div class="svg-frame">
+          <img src="assets/benchmark-npu-split.svg" alt="Know What NOT to Move to an NPU: CPU embeddings and iGPU vision/Parakeet vs XDNA2 zero-GPU sidecars">
+        </div>
+      </div>
+
+      <div class="svg-frame">
         <img src="assets/benchmark-video-tts.svg" alt="Dec 19 Video Renderer and Voice TTS Shootout on AMD Strix Halo: AvatarForcing NFE=8 bf16 at 61.0 FPS vs MuseTalk v1.5 at 31.2 FPS, and Kokoro/Chatterbox/Qwen3-TTS HIPBLASLT=0 tuning">
       </div>
 
@@ -957,7 +971,7 @@
               <td><strong>Default Voice TTS</strong></td>
               <td><code>Kokoro-82M</code> + <code>0.13 ms</code> A7–A18 speech normalizer</td>
               <td><strong>92.2–161.3 ms</strong> median (<strong>0.032× RTF</strong>)</td>
-              <td><strong>24 / 24 (100%)</strong> A7–A18 Parakeet roundtrips · <code>bench62_v5</code> <strong>105 / 112</strong></td>
+              <td><strong>24 / 24 (100%)</strong> A7–A18 Parakeet roundtrips · <code>bench62_v5</code> <strong>108 / 112</strong></td>
             </tr>
             <tr>
               <td><strong>Voice Cloning TTS</strong></td>
@@ -980,8 +994,14 @@
             <tr>
               <td><strong>A/V Lab &amp; Mobile UI</strong></td>
               <td>Zoom-style Settings + 17 V4L2 sliders + <code>halolive/ui/</code> touch refactor</td>
-              <td><strong>20.3 fps</strong> C922 preview · 17 hardware sliders · <strong>170 / 170 pytest</strong></td>
+              <td><strong>20.3 fps</strong> C922 preview · 17 hardware sliders · <strong>177 / 177 pytest</strong></td>
               <td>Auto iOS/Android bottom sheets, floating PiP tools, Tailscale HTTPS launcher</td>
+            </tr>
+            <tr>
+              <td><strong>XDNA2 NPU Sidecar (Hybrid)</strong></td>
+              <td><code>FastFlowLM</code> (<code>qwen3.5:2b</code> + <code>whisper-v3:turbo</code>, default <code>vision_offload: "off"</code>)</td>
+              <td><strong>1.32 s</strong> boot · <strong>9.1 ms</strong> 35B TTFT · <strong>61.6 FPS</strong> (45s) · <strong>60.3 FPS</strong> (180s endurance, 0 errs)</td>
+              <td><strong>0.0–0.7%</strong> ≥95% GPU · <strong>+3.74%</strong> engine RSS · 89°C max · live <code>/v1/npu/status</code> telemetry</td>
             </tr>
             <tr>
               <td><strong>Portrait Gen &amp; Motion</strong></td>
@@ -1072,7 +1092,10 @@
         <pre># 1. Clone and create ROCm venv on AMD Strix Halo (gfx1151, ROCm 10.2)
 git clone https://github.com/itrimble/strixlive.git && cd strixlive
 PYTHON=python3.12 HALOLIVE_INSTALL_ROCM_TORCH=1 bash bin/install-strix.sh
-.venv/bin/pytest -q   # 170 passed (rc=0)
+.venv/bin/pytest -q   # 177 passed (rc=0)
+
+# 1b. Optional: start XDNA2 NPU sidecar (FastFlowLM :13307, 1.32s boot)
+bash bin/run-npu-sidecar.sh
 
 # 2. Launch single-box Engine (:8791) + StrixLive Gateway (:8790, NFE=8 bf16)
 MIND_URL=http://127.0.0.1:18102/v1 \

@@ -3,7 +3,7 @@
 Native single-box ROCm engine, WebRTC/WebSocket gateway, streaming voice/VAD cascade, tool-calling local LLM bridge, and forward-only gesture pipeline for **AMD Strix Halo** (`Ryzen AI Max+ 395 · Radeon 8060S · gfx1151`), built over the vendored Apache-2.0 [`SparkLive`](third_party/sparklive/) frontend and gateway.
 
 <p align="center">
-  <img src="docs/assets/hero-banner.svg" alt="StrixLive hero banner showing AMD Strix Halo specs, 61.0 FPS AvatarForcing NFE=8 bf16, 92-161 ms Kokoro TTS, 81 active tools, 105/112 bench62_v5, 170/170 pytest, and 21 W idle power" width="100%">
+  <img src="docs/assets/hero-banner.svg" alt="StrixLive hero banner showing AMD Strix Halo specs, 61.0 FPS AvatarForcing NFE=8 bf16, 89-161 ms Kokoro TTS, 81 active tools, 108/112 bench62_v5, 177/177 pytest, and 21 W idle power" width="100%">
   <br>
   <sub><em>Single-machine execution on <strong>Bosgame M5 Strix1</strong> (AMD Ryzen AI Max+ 395 · Radeon 8060S <code>gfx1151</code> · ROCm 10.2.0 · 116.4 GiB unified GTT). Running a 35B MoE LLM + AvatarForcing + TTS + Parakeet + LTX-Video concurrently uses <code>31.3 GiB</code> total, leaving <code>~85.1 GiB</code> free.</em></sub>
 </p>
@@ -199,7 +199,7 @@ Captured locally against an isolated synthetic demo workspace (`strix1` · `gfx1
         <li><strong>35B MoE Mind &amp; Modular 81-Tool Hub:</strong> Streams <code>halogen-qwen4-35b-a3b</code> (<strong><code>102–136 tok/s</code></strong>, <strong><code>12/14</code></strong> CUA score vs <code>Muse-Glimmer-30B</code> <code>7/14</code>) across <strong>49 built-in + 32 MCP tools</strong> organized in <code>halolive/mind/tools/</code> (10 focused modules): Brave Search MCP, Exa, Tavily, Serper (auto-skipping quota-exhausted keys), <code>Cua Driver MCP</code>, <code>shared-brain</code> (6), and <code>fleet-machines</code> (4).</li>
         <li><strong>21 Connectors, Native Notion &amp; Obsidian, BYOK Vault:</strong> Redesigned Settings control center supporting encrypted inline BYOK API keys, native <strong>Notion</strong> &amp; <strong>Obsidian</strong> knowledgebase hooks (<code>6</code> tools), Microsoft <strong>Outlook Graph</strong> OAuth, Mac Companion (<code>bin/strixlive-companion.py</code>), and explicit <strong>Full Bash Access</strong> safety warnings + <em>Approve Once / Deny</em> gates.</li>
         <li><strong>Tutor Mode, Worktree Dispatcher &amp; Memory v2:</strong> Any-subject <strong>Tutor Mode</strong> (<code>tutor.sqlite</code> decks + quizzes) with split-stage cards, isolated <code>git worktree</code> Claude Code / Codex dispatcher, user-shared FTS5 RAG folders, and <strong>Memory v2</strong> (<code>EmbeddingGemma-2 768d</code> CPU at <code>87.0 ms</code>).</li>
-        <li><strong>Live Hostname, Latency &amp; Dynamic Stack UI:</strong> Collapsible top-bar telemetry pill (<code>strix1 · 163 ms chunk</code>) and Engine drawer <strong>Stack</strong> readout synced live with <code>/health</code> and persona switches.</li>
+        <li><strong>Live Hostname, Latency, NPU Telemetry &amp; Dynamic Stack UI:</strong> Collapsible top-bar telemetry pill (<code>strix1 · 156 ms chunk</code>), live <code>gpu_busy_pct</code>, and Engine drawer <strong>Stack</strong> readout showing live XDNA2 NPU call counts and latency via <code>/v1/npu/status</code>.</li>
       </ul>
     </td>
   </tr>
@@ -242,6 +242,29 @@ Captured locally against an isolated synthetic demo workspace (`strix1` · `gfx1
   <sub><strong>CUA Model Head-to-Head on <code>strix1</code></strong> — Evaluating Cua Driver MCP accuracy and turn speed between resident <code>halogen-qwen4-35b-a3b</code> (MoE) and <code>unsloth/Muse-Glimmer-30B-GGUF:UD-Q4_K_XL</code> (dense 30B GGUF).</sub>
 </p>
 
+### 3-Chip AMD XDNA2 NPU Hybrid Offload (Dec 21–22, 2026)
+
+StrixLive splits one 128 GB AMD Strix Halo workstation across **Radeon 8060S iGPU**, **Zen 5 CPU**, and **XDNA2 NPU** (`FastFlowLM` running `qwen3.5:2b` + `whisper-v3:turbo`, **`1.32 s`** dual-model boot). **Hybrid mode (`vision_offload: "off"`) is the default**: async episodic summaries, proactive briefings, and standby Whisper fallback move to the NPU while fast camera vision (`356–414 ms`), `Parakeet-TDT-0.6B` STT (`133–147 ms`), and `EmbeddingGemma 2` RAG (`30.5 ms` CPU) stay on CPU/iGPU. Full report &amp; raw telemetry: [`docs/benchmarks/2026-12-21-xdna2-npu-soak.md`](docs/benchmarks/2026-12-21-xdna2-npu-soak.md).
+
+<p align="center">
+  <img src="docs/assets/architecture-3chip.svg" alt="StrixLive 3-Chip Architecture on AMD Strix Halo: Radeon 8060S iGPU, Zen 5 CPU, and XDNA2 NPU via FastFlowLM" width="100%">
+</p>
+
+<table>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <img src="docs/assets/benchmark-npu-soak.svg" alt="3-mode 45s concurrent soak comparing iGPU-Only vs Full NPU vs Hybrid: 9.1 ms TTFT, 61.6 FPS AvatarForcing, 2,079 ms Chatterbox TTS, 0.0% >=95% GPU saturation" width="100%">
+      <br>
+      <sub><strong>45s Concurrent Soak (<code>iGPU-Only</code> vs <code>Full NPU</code> vs <code>Hybrid</code>)</strong> — <strong>10.8× faster</strong> median 35B TTFT, <strong>31.4× tighter p95</strong>, <strong>+25.7% FPS</strong>, and <strong>0.0%</strong> GPU saturation.</sub>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <img src="docs/assets/benchmark-npu-split.svg" alt="Workload placement across CPU, iGPU, and XDNA2 NPU: CPU embeddings 5.7x-31.3x faster, Parakeet 8.8x faster, iGPU vision 4.6x faster, NPU 1.32s boot & 0% active GPU" width="100%">
+      <br>
+      <sub><strong>Know What NOT to Move to an NPU</strong> — Keep short bursts on CPU/iGPU and spend XDNA2's 2 slots on zero-GPU sidecars.</sub>
+    </td>
+  </tr>
+</table>
+
 ### Measured Benchmarks on `strix1` &amp; `strix2`
 
 All figures below were measured directly on **Bosgame M5 (`strix1` / `strix2`)** running `halogen-qwen4-35b-a3b` + `StrixLive` (`HALOLIVE_AF_NFE=8`, `bf16` flow default; `amd_verified: false`):
@@ -254,9 +277,10 @@ All figures below were measured directly on **Bosgame M5 (`strix1` / `strix2`)**
 | **Ears (ASR + VAD)** | `Parakeet-TDT-0.6B-v3` + `Silero ONNX` | **`78.9–162.9 ms`** ASR · **`2.9 ms`** live barge-in stop (`0.055 ms/frame` VAD) | Inside engine proc |
 | **Local LLM &amp; 81 Tools** | `halogen-qwen4-35b-a3b` + `halolive/mind/tools/` + 21 Connectors | **`102–136 tok/s`** · **`12 / 14` CUA** · **49 built-in + 32 MCP tools** (4 servers) | `24.8 GiB` (separate container) |
 | **Projects Search** | SQLite FTS5 (`5,453` docs, `325` repos) | **`0.4–5.0 ms`** (vs. `8,528 ms` SMB tree walk) | `85 MB` disk cache |
-| **Memory Embeddings** | `EmbeddingGemma-2` (CPU `bfloat16`, `768d`) + `SQLite FTS5` | **`35.2 ms`** encode · **`87.0 ms`** warm paraphrase recall (`0%` GPU) | CPU RAM only |
+| **Memory Embeddings** | `EmbeddingGemma-2` (CPU `bfloat16`, `768d`) + `SQLite FTS5` | **`30.5–35.2 ms`** encode · **`87.0 ms`** warm recall (**`5.7×–31.3×`** vs NPU) | CPU RAM only |
+| **XDNA2 NPU Sidecar (Hybrid)** | `FastFlowLM` (`qwen3.5:2b` + `whisper-v3:turbo`, default `vision_offload: "off"`) | **`1.32 s`** boot · **`9.1 ms`** 35B TTFT · **`61.6 FPS`** (45s soak) · **`60.3 FPS`** / **`0`** errs / **`+3.74%`** RSS (180s endurance) | `3.8–5.3 GB` RSS · **`0.0–0.7%`** `>=95%` GPU |
 | **Transition Continuity** | DIS Optical Flow (`inset_joins`, `inset_entry_join`, `flow_bridge`) | **`131 ms`** median CPU join · **`0`** &gt;20 px jumps offline | Inside engine proc · RoPE reanchor |
-| **Test Suite** | `pytest` unit, contract, tool, A/V, memory &amp; motion audits (`strix1`) | **`170 / 170` passing** (`0` failures, `0` skipped, `rc=0`) | CI / local verification |
+| **Test Suite** | `pytest` unit, contract, tool, A/V, memory, motion &amp; NPU audits (`strix1`) | **`177 / 177` passing** (`0` failures, `0` skipped, `rc=0`) | CI / local verification |
 | **Motion Forge v2 &amp; Portrait Gen** | `LivePortrait` (`ROCm fp16`) + `ZImagePipeline` subprocess | **`12.3–22.5 s`** offline clip · **`74.3 s`** portrait (`768×768`) | Isolated venvs · **`0 GB` VRAM** kept |
 | **USB Camera &amp; A/V Lab** | Logitech C922 `/dev/video0` MJPEG + 17 V4L2 controls | **`20.3 fps`** live stream (`3.5%` gateway CPU) | Zero-copy passthrough |
 | **Idle Chip Draw** | `HSA_ENABLE_INTERRUPT=1` + 0%-GPU idle cache | **`21 W`** whole-chip (`49–53°C` GPU edge, **`85.1 GiB` free**) | `31.3 GiB` total / `116.4 GiB` |
@@ -270,7 +294,7 @@ We track five reproducible harnesses under [`halolive/eval/`](halolive/eval/) pl
 | [`benchmark_50.py`](halolive/eval/benchmark_50.py) (`bench50_v2`) | Baseline accuracy, Parakeet ASR, Kokoro RTF, barge-in, session recall | **`82 / 88`** *(peak `83/88`)* | Barge-in stop **`1.0–2.0 ms`**; Parakeet 5/5 technical names &amp; Spanish switch pass. |
 | [`benchmark_50_v3.py`](halolive/eval/benchmark_50_v3.py) (`bench50_v3`) | Strict component isolation, formatting, multi-step state swaps, forbidden-tool enforcement (`= 0`) | **`78 / 88`** auto · **`5 / 6`** live | `#16`–`#23`, `#25`–`#44` score `2/2`; live `#45`, `#47`–`#50` (`2.1ms` stop) pass. |
 | [`benchmark_50_v4.py`](halolive/eval/benchmark_50_v4.py) (`bench50_v4`) | Full StrixLive stack: Live Weather, YouTube/Web, FTS5, SSRF/secret blocks, personas, memory | **`84 / 88`** auto · **`4 / 6`** live *(peak `6/6`)* | Prose cleaner strips markdown cleanly; quoted prompt injection blocked; memory recall passes. |
-| [`benchmark_62_v5.py`](halolive/eval/benchmark_62_v5.py) (`bench62_v5`) | Strict v5 reasoning (`#7` `5:20 PM`), `0x7f000001` hex SSRF, worktree intent, + **A7–A18 TTS Pronunciation** | **`105 / 112`** auto (`81/88` core + **`24/24` TTS**) · `0` forbidden calls | `speech_norm.py` **`0.13 ms`** median (`100%` A7–A18); live barge-in **`2.9 ms`**, Kokoro **`92.2 ms`**, video **`198.1 ms`**. |
+| [`benchmark_62_v5.py`](halolive/eval/benchmark_62_v5.py) (`bench62_v5`) | Strict v5 reasoning (`#7` `5:20 PM`), `0x7f000001` hex SSRF, worktree intent, + **A7–A18 TTS Pronunciation** | **`108 / 112`** auto (`84/88` core + **`24/24` TTS**) · `0` forbidden calls | `speech_norm.py` **`0.15 ms`** median (`100%` A7–A18); live barge-in **`4.1 ms`**, Kokoro **`89.0 ms`**, video **`156.5 ms`**. |
 | [`benchmark_video_shootout.py`](halolive/eval/benchmark_video_shootout.py) &amp; [`benchmark_cua_models.py`](halolive/eval/benchmark_cua_models.py) | AvatarForcing vs MuseTalk v1.5 vs FlashHead; Qwen3-TTS `HIPBLASLT=0/1`; `35B MoE` vs `Muse-Glimmer-30B` CUA | **`61.0 FPS`** vs **`31.2 FPS`** · **`12 / 14` CUA** vs `7/14` | `NFE=8 bf16` gains **+24.1% FPS** over `NFE=12 fp32`; `HIPBLASLT=0` speeds Qwen3 **14.4%**; `halogen` `432 ms` TTFT vs `10–19 s` dense 30B. |
 
 ---

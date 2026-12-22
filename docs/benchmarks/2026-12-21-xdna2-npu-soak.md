@@ -58,3 +58,22 @@ Each 45-second mode ran `AvatarForcing NFE=8 bf16` rendering + `Chatterbox Turbo
 2. **`Hybrid` (`Mode C`) beat `Full NPU` (`Mode B`) on every interactive metric.** Camera vision (`414 ms`) and `Parakeet` STT (`133 ms`) are short bursts that finish **4.6×** and **8.8×** faster on the iGPU without ever pushing `gpu_busy_percent` above `94%` (`0.0%` at `>= 95%`) once background summaries and briefings run on XDNA2.
 3. **Default changed to Hybrid (`vision_offload: "off"`).** `halolive/mind/capabilities.py`, `halolive/gateway_launcher.py`, and `halolive/ui/modules/05_settings_tabs.js` now default to `vision_offload: "off"` with `memory_summaries: true`, `proactive_briefings: true`, and `stt_mode: "auto"`. Users can still toggle camera-only or full camera+screen NPU vision offload live in **Settings → Permissions → AMD XDNA2 NPU Offload**.
 4. **Honest boundary:** On a quiet, single text-only turn with no overlapping background work, end-to-end latency is unchanged because primary STT, the 35B brain, TTS, and `AvatarForcing` remain on the iGPU.
+
+## 5. 3-Minute Sustained Hybrid Endurance Soak (Dec 22, 2026)
+
+Raw telemetry: [`2026-12-22-npu-hybrid-endurance.json`](2026-12-22-npu-hybrid-endurance.json). Ran `180s` continuously in default **Hybrid mode** (`summary` + `briefing` on XDNA2 NPU `qwen3.5:2b`, `vision` on 35B iGPU, `stt` on ROCm Parakeet) with `AvatarForcing NFE=8 bf16` + `Chatterbox Turbo 350M` + streaming 35B turns.
+
+| Metric | 180s Sustained Hybrid Value |
+|---|---|
+| **Live 35B Turns (`n=47`)** | **`9.88 ms`** median TTFT (`p95 31.96 ms`, max `46.41 ms`) · **`840.59 ms`** total (`p95 1,221.25 ms`) |
+| **AvatarForcing FPS (`n=151`)** | **`60.30 fps`** median (`p95 62.18`, **min `28.76 fps`** — above 25 fps target on every chunk) |
+| **AvatarForcing Chunk (`n=151`)** | **`165.8 ms`** median (`flow 36.5 ms` / `decode 126.4 ms`, `p95 226.2 ms`) |
+| **Chatterbox TTS `speak()` (`n=24`)** | **`2,102.78 ms`** median (`mean 2,039.34 ms`, `p95 2,462.42 ms`) |
+| **Chunks Drained** | `515` total (`213` speech chunks) |
+| **iGPU Busy (`n=703`)** | `54.84%` mean / `62%` median / `p95 91%` / max `96%` (**`0.7%`** at `>= 95%`) |
+| **GPU Temp (`n=703`)** | `68.07 °C` mean / `69.0 °C` median / `p95 85.0 °C` / max **`89.0 °C`** |
+| **Sidecar Medians (`n=21` cycles)** | NPU summary `3,585.9 ms` · NPU briefing `3,103.9 ms` · iGPU vision **`356.3 ms`** · Parakeet STT **`146.6 ms`** |
+| **RSS Stability** | Engine `7,903.6 → 8,199.1 MB` (**`+3.74%`**) · `flm` `3,760.5 → 3,853.9 MB` (**`+2.48%`**) |
+| **Errors (Live 35B / Sidecar)** | **`0 / 0`** |
+
+Post-NPU **`bench62_v5`** (Dec 22, 2026) also reached a new high of **`108 / 112`** (`84/88` core + `24/24` A7–A18 TTS pronunciation, `0` forbidden calls, `0.15 ms` norm median, `89.0 ms` Kokoro baseline, `156.5 ms` video chunk cadence, `4.1 ms` barge-in stop; only `#2` filler, `#3` 15 words, and `#43` 89 words missed points), with **`177 / 177`** pytest passing.

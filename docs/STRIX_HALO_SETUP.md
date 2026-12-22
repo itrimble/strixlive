@@ -98,6 +98,56 @@ You can equally point `HALOLIVE_MIND_URL` at `llama-server`, `vLLM`, `LM Studio`
 
 ---
 
+## 4B. Optional AMD XDNA2 NPU Sidecar (3-Chip Hybrid Offload)
+
+On AMD Strix Halo, FastFlowLM (`flm`) keeps two resident models on the 8-column XDNA2 NPU (`qwen3.5:2b` for async episodic memory summaries, proactive briefings, and optional vision + `whisper-v3:turbo` for 0%-iGPU standby ASR fallback) so background work never competes with `AvatarForcing`, `Chatterbox`, or the 35B LLM on the Radeon 8060S iGPU.
+
+1. **Install XDNA2 runtime & raise memlock limit (Arch / Omarchy):**
+   ```bash
+   sudo mkdir -p /etc/security/limits.d
+   sudo pacman -S --needed xrt xrt-plugin-amdxdna fastflowlm lemonade-server
+   printf "* soft memlock unlimited\n* hard memlock unlimited\n" | sudo tee /etc/security/limits.d/99-amdxdna-memlock.conf
+   ```
+   *(Open a fresh login shell after editing `99-amdxdna-memlock.conf` so `ulimit -l` reports `unlimited`.)*
+
+2. **Validate & pull the 2-context golden pair (`1.32 s` dual-model boot):**
+   ```bash
+   LD_LIBRARY_PATH=$HOME/opt/xdna-plugin/lib $HOME/opt/xdna-plugin/bin/flm validate
+   LD_LIBRARY_PATH=$HOME/opt/xdna-plugin/lib $HOME/opt/xdna-plugin/bin/flm pull qwen3.5:2b
+   LD_LIBRARY_PATH=$HOME/opt/xdna-plugin/lib $HOME/opt/xdna-plugin/bin/flm pull whisper-v3:turbo
+   ```
+
+3. **Start the NPU sidecar (`:13307`):**
+   ```bash
+   bash bin/run-npu-sidecar.sh
+   ```
+   StrixLive defaults to **Hybrid mode** (`vision_offload: "off"`, `memory_summaries: true`, `proactive_briefings: true`, `stt_mode: "auto"`): the NPU runs async summaries, briefings, and Whisper fallback while keeping fast `414 ms` camera vision and `133 ms` Parakeet STT on the iGPU. You can toggle any policy live in **Settings → Permissions → AMD XDNA2 NPU Offload**, and inspect call counts + `gpu_busy_pct` via `/v1/npu/status` and the **Engine → Stack** drawer.
+
+4. **Reboot-safe systemd services (important `RLIMIT_MEMLOCK` note):**
+   An unprivileged `systemd --user` manager often inherits an 8 MB hard `LimitMEMLOCK` cap and cannot raise it for `flm`. Run `strixlive.service` as a `--user` unit (with `loginctl enable-linger $USER`), and install `strixlive-npu.service` as a **system** unit with `LimitMEMLOCK=infinity`:
+   ```bash
+   sudo tee /etc/systemd/system/strixlive-npu.service >/dev/null <<'EOF'
+   [Unit]
+   Description=StrixLive AMD XDNA2 NPU Sidecar (FastFlowLM :13307)
+   After=network-online.target
+
+   [Service]
+   Type=simple
+   User=ian
+   WorkingDirectory=/home/ian/halolive-0.2
+   ExecStart=/usr/bin/bash /home/ian/halolive-0.2/bin/run-npu-sidecar.sh
+   LimitMEMLOCK=infinity
+   Restart=on-failure
+   RestartSec=5
+
+   [Install]
+   WantedBy=multi-user.target
+   EOF
+   sudo systemctl daemon-reload && sudo systemctl enable --now strixlive-npu.service
+   ```
+
+---
+
 ## 5. Set Up Personas & Custom Portraits
 
 StrixLive ships with no baked personal images. Put your base user profile at `~/.config/halolive/persona.md` and one or more avatar personas under `~/.config/halolive/entities/<slug>/`:
@@ -211,6 +261,9 @@ bash bin/enable-tailscale-https.sh                                        # Serv
 | `HALOLIVE_AF_FLOW_ONSET` / `SETTLE` | `1` / `1` | Optical-flow speech onset (`inset_entry_join`) and speech-to-idle settle (`flow_bridge`) |
 | `HALOLIVE_QWEN3_XVEC` | `0` | Use Qwen3-TTS ICL mode (`ROCBLAS_USE_HIPBLASLT=0` cut ICL latency `-14.4%` below `1.0×` RTF) |
 | `HALOLIVE_TTS_TRIM_SILENCE` / `HALOLIVE_QWEN3_TRIM_SILENCE` | `1` | Trim leading/trailing dead air from cloned TTS speech without clipping |
+| `HALOLIVE_NPU_URL` | `http://127.0.0.1:13307` | FastFlowLM XDNA2 NPU sidecar endpoint (graceful fallback if offline) |
+| `HALOLIVE_NPU_LLM_MODEL` / `HALOLIVE_NPU_ASR_MODEL` | `qwen3.5:2b` / `whisper-v3:turbo` | Golden 2-context pair resident on XDNA2's 8 AIE2P columns |
+| `HALOLIVE_NPU_PORT` / `HALOLIVE_NPU_PMODE` | `13307` / `performance` | Listen port & performance profile passed by `bin/run-npu-sidecar.sh` |
 
 ---
 

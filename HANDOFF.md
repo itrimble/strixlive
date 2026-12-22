@@ -1,7 +1,7 @@
 # StrixLive Engineering Handoff & Resume Guide
 
 **Repo:** `itrimble/strixlive` (`github.com/itrimble/strixlive` · live site `https://strixlive.remnantsecurity.com/` · local workspace `/Volumes/nas/projects/halolive-0.2`)  
-**Last Updated:** 2026-12-19  
+**Last Updated:** 2026-12-22  
 **Target Hardware:** Bosgame M5 Strix Halo (`strix1` · AMD Ryzen AI Max+ 395 · Radeon 8060S `gfx1151` · 128 GB unified memory · ROCm 10.2.0 / PyTorch `2.15.0+rocm10.2.0`)
 
 Use this document to resume work cleanly in **any** coding harness (Claude Code, Codex, OpenCode, Cursor, Antigravity CLI, etc.) without losing architectural decisions, machine layout, test gates, or verified benchmarks.
@@ -13,8 +13,8 @@ Use this document to resume work cleanly in **any** coding harness (Claude Code,
 | Host / Path | Role | Notes |
 |---|---|---|
 | macOS MBP (`/Volumes/nas/projects/halolive-0.2`) | Primary Git workspace & browser client | Access UI via SSH tunnel: `ssh -N -L 8795:127.0.0.1:8790 -L 8791:127.0.0.1:8791 strix1` → open `http://localhost:8795` |
-| `strix1` (`~/halolive-0.2`) | Primary live runtime & ROCm test host | Runs `halolive.engine.server` (`127.0.0.1:8791`), `halolive.gateway_launcher` (`0.0.0.0:8790`), and external LLM container `halogen` (`127.0.0.1:18102`) |
-| `strix2` (`~/halolive-0.2`) | Clean standby mirror | Sync code only via `rsync`. Keep **zero** StrixLive engine/gateway processes running on `strix2` unless explicitly switching hosts. |
+| `strix1` (`~/halolive-0.2`) | Primary live runtime & ROCm test host | Runs `strixlive.service` (`systemd --user`, `:8791` engine + `:8790` gateway), `flm serve` XDNA2 NPU sidecar (`:13307`), and external LLM container `halogen` (`:18102`) |
+| `strix2` (`~/halolive-0.2`) | Clean standby mirror | Synced through 3-chip Hybrid NPU + telemetry commits. Keep **zero** StrixLive engine/gateway processes running on `strix2` unless explicitly switching hosts. |
 
 ---
 
@@ -30,7 +30,8 @@ Use this document to resume work cleanly in **any** coding harness (Claude Code,
 
 ## 3. Current Architecture & What Is Built
 
-### Core Live Pipeline (`strix1`)
+### Core Live Pipeline & 3-Chip NPU Sidecar (`strix1`)
+- **3-Chip XDNA2 NPU Sidecar & Live Telemetry (`halolive/engine/npu_sidecar.py`, `bin/run-npu-sidecar.sh`):** FastFlowLM (`flm serve qwen3.5:2b -a whisper-v3:turbo --pmode performance --port 13307`, **`1.32 s`** boot) runs async episodic memory summaries, proactive briefings, optional vision, and 0%-iGPU standby Whisper fallback. Default policy is **Hybrid** (`vision_offload: "off"`, `memory_summaries: true`, `proactive_briefings: true`, `stt_mode: "auto"`). Live call/latency counters (`npu_telemetry()`) and sysfs `gpu_busy_pct` surface via `/v1/npu/status`, `/health`, and the **Engine → Stack** drawer. `strixlive.service` runs under `systemd --user`; `flm serve` requires `LimitMEMLOCK=infinity`, so install `/etc/systemd/system/strixlive-npu.service` as a system unit (see `docs/STRIX_HALO_SETUP.md` §4B) because unprivileged `systemd --user` inherits an 8 MB hard memlock cap.
 - **Face (`AvatarForcing`, `NFE=8`, `bf16` flow, `HALOLIVE_AF_A_CFG=3.5`, `HALOLIVE_AF_SHARPEN=0.12`, `HALOLIVE_AF_CLOSURE_BOOST=0.65`):** **`61.01 FPS`** (`163.9 ms` / 10-frame chunk, `2.128 GB` peak alloc) vs `49.16 FPS` (`NFE=12 fp32`) and **`31.17 FPS`** (`MuseTalk v1.5 fp16_bs8`, `3.256 GB`) in [`benchmark_video_shootout.py`](halolive/eval/benchmark_video_shootout.py), with pink-noise tails, pause-gated RoPE reanchoring, and DIS optical-flow transitions.
 - **Voice (`Kokoro-82M` / per-entity `tts.txt` -> `Chatterbox Turbo 350M` / `Qwen3-TTS-12Hz-0.6B-Base`):** Dec 19 shootout medians on `strix1`: **Kokoro** `161.3 ms` (`0.032× RTF`; `92.2 ms` baseline turn), **Chatterbox Turbo** `2,062.4 ms` (`0.561× RTF`), **Qwen3-0.6B `xvec`** `3,518.0 ms` (`0.939× RTF`), and **Qwen3-0.6B ICL** **`4,337.6 ms` (`0.936× RTF`)** after `halolive/engine/qwen3_voice.py` pinned `ROCBLAS_USE_HIPBLASLT=0` (**14.4% faster** than `HIPBLASLT=1` `5,066.0 ms` / `1.334× RTF`).
 - **Mind & Modular 81-Tool Hub (`halogen-qwen4-35b-a3b` on `:18102`):** `halolive/mind/tools.py` split into 10 focused modules under `halolive/mind/tools/`; **49 built-in tools + 32 MCP tools** (`shared-brain`, `fleet-machines`, `brave-search`, `cua-driver`); **21 Connectors Hub** (`halolive/mind/connectors.py`, `knowledge.py`, `outlook.py`, `personal.py`) with BYOK keys, native Notion & Obsidian hooks, Outlook OAuth, Mac Companion (`bin/strixlive-companion.py`), auto-skipping quota-exhausted search providers, and **Full Bash Access** safety warnings.
@@ -105,11 +106,11 @@ rsync -az --exclude '__pycache__' --exclude '*.pyc' --exclude '._*' --exclude 'a
   /Volumes/nas/projects/halolive-0.2/HANDOFF.md \
   strix1:~/halolive-0.2/
 
-# 2. Run full test suite on strix1 (latest: 172 passed, 0 failed, rc=0)
+# 2. Run full test suite on strix1 (latest: 177 passed, 0 failed, rc=0)
 ssh strix1 'cd ~/halolive-0.2 && .venv/bin/pytest -q'
 
-# 3. Restart StrixLive cleanly on strix1 (leaves halogen-18102 untouched)
-ssh strix1 'pkill -f "[h]alolive\.engine\.server|[h]alolive\.gateway_launcher|[w]ebrtc_gateway|[r]un-strix\.sh" || true; sleep 2; cd ~/halolive-0.2 && nohup bash bin/run-strix.sh </dev/null >/tmp/strixlive.log 2>&1 &'
+# 3. Restart StrixLive cleanly on strix1 (leaves halogen-18102 & flm serve untouched)
+ssh strix1 'systemctl --user restart strixlive.service'
 
 # 4. Verify health, entity switch, Memory v2, and Motion Forge v2
 ssh strix1 'curl -sf -X POST http://127.0.0.1:8790/v1/live/switch -H "Content-Type: application/json" -d "{\"entity\":\"amanda\"}" && echo "" && \
@@ -129,8 +130,12 @@ ssh strix2 'pgrep -af "halolive\.engine|halolive\.gateway_launcher|webrtc_gatewa
 
 ## 6. Recommended Next Workstreams & Latest Benchmark Baseline
 
-- **Latest Verified Scores on `strix1` (`amanda` · `81` live tools across `4` MCP servers · `21` Connectors):**
-  - `bench62_v5`: **`106 / 112`** auto (**`82 / 88`** core `#1–#44`, `#10` fixed + **`24 / 24` (100%)** TTS pronunciation `A7–A18` Parakeet roundtrips, `0` forbidden calls, `0.13 ms` median norm); live barge-in **`1.7 ms`**, Kokoro baseline **`123.8 ms`**, live warm `/health` video **`158.3 ms`** (`63.2 FPS` NFE=8 bf16; cold benchmark probe `#48` was `651.7 ms` after weight load).
+- **Latest Verified Scores on `strix1` (`amanda` · `81` live tools across `4` MCP servers · `21` Connectors · 3-chip Hybrid default):**
+  - `bench62_v5` (Dec 22 post-NPU): **`108 / 112`** auto (**`84 / 88`** core + **`24 / 24` (100%)** TTS pronunciation `A7–A18`, `0` forbidden calls, `0.15 ms` norm median; only `#2` filler, `#3` 15w, `#43` 89w missed); live barge-in **`4.1 ms`**, Kokoro baseline **`89.0 ms`**, video chunk **`156.5 ms`** (`63.9 FPS`).
+  - **XDNA2 45s 3-Mode Concurrent Soak** (`docs/benchmarks/2026-12-21-xdna2-npu-soak.md`): Hybrid beat iGPU-only across every interactive metric (`9.08 ms` vs `97.86 ms` TTFT, `p95 10.55 ms` vs `331.43 ms`, **`61.61 FPS`** vs `49.02 FPS`, `2,079 ms` vs `2,613 ms` Chatterbox TTS, **`0.0%`** vs `15.3%` `>=95%` GPU saturation, `0` errors).
+  - **XDNA2 180s Sustained Hybrid Endurance Soak** (`docs/benchmarks/2026-12-22-npu-hybrid-endurance.json`): `47` 35B turns (**`9.88 ms`** med TTFT, `p95 31.96 ms`), `151` AvatarForcing chunks (**`60.30 FPS`** med, min **`28.76 FPS`**), `24` Chatterbox calls (`2,103 ms` med), `21` sidecar cycles, **`0.7%`** `>=95%` GPU, **`89.0°C`** max, RSS **`+3.74%`** engine / **`+2.48%`** `flm`, **`0`** errors.
+  - `pytest -q`: **`177 passed` (`0` failed, `rc=0`)** on `strix1`; `strix2` synced & verified service-clean.
+  - **NAS Sync Guard:** `/halolive-0.2/` added to `/Volumes/nas/projects/_inventory/_sync/rsync-excludes-backup.txt` on Dec 22 so `M4-Mini`'s nightly `sync-projects.sh nas` cannot overwrite `.git` or revert the NAS checkout.
   - `benchmark_video_shootout`: **`AvatarForcing NFE=8 bf16`** **`61.01 FPS`** (`163.9 ms`, `2.128 GB`) vs `MuseTalk v1.5 fp16_bs8` **`31.17 FPS`** (`3.256 GB`) and `FlashHead Pro` `2.26 FPS`.
   - `benchmark_cua_models`: **`12 / 14`** (`halogen-qwen4-35b-a3b` · `432.2 ms` TTFT · `67.8 tok/s`) vs **`7 / 14`** (`unsloth/Muse-Glimmer-30B-GGUF:UD-Q4_K_XL` · `10.3–18.7 s`/turn).
   - `bench50_v4`: **`84 / 88`** auto · `4 / 6` live (peak `6 / 6` live).

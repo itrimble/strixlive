@@ -937,6 +937,7 @@ class RocmBackend:
                 "chunk_ms": chunk_ms,
                 "tts_ms": tts_info.get("last_tts_ms"),
                 "tts_rtf": tts_info.get("last_rtf"),
+                "gpu_busy_pct": npu_st.get("gpu_busy_pct"),
             },
             "sample_rate": SAMPLE_RATE,
             "fps": FPS,

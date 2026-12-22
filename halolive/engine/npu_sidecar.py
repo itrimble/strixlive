@@ -11,6 +11,7 @@ never contend with AvatarForcing or the main 35B iGPU LLM.
 from __future__ import annotations
 
 import base64
+import glob
 import io
 import json
 import os
@@ -30,6 +31,72 @@ _THINK_OPEN_RE = re.compile(r"<think>.*$", re.IGNORECASE | re.DOTALL)
 
 _CACHE_LOCK = threading.RLock()
 _STATUS_CACHE: dict[str, dict[str, Any]] = {}
+_GPU_BUSY_GLOB = "/sys/class/drm/card*/device/gpu_busy_percent"
+
+_TELEM_LOCK = threading.RLock()
+_TELEM: dict[str, Any] = {
+    "chat_calls": 0,
+    "vision_calls": 0,
+    "briefing_calls": 0,
+    "asr_calls": 0,
+    "errors": 0,
+    "last_op": None,
+    "last_ms": None,
+    "last_at": None,
+}
+
+
+def _record_telem(op: str, elapsed_ms: float, *, ok: bool = True) -> None:
+    key = {
+        "chat": "chat_calls",
+        "vision": "vision_calls",
+        "briefing": "briefing_calls",
+        "asr": "asr_calls",
+    }.get(op, "chat_calls")
+    with _TELEM_LOCK:
+        _TELEM[key] = int(_TELEM[key]) + 1
+        if not ok:
+            _TELEM["errors"] = int(_TELEM["errors"]) + 1
+        _TELEM["last_op"] = op
+        _TELEM["last_ms"] = round(float(elapsed_ms), 1)
+        _TELEM["last_at"] = round(time.time(), 3)
+
+
+def npu_telemetry() -> dict[str, Any]:
+    with _TELEM_LOCK:
+        total = (
+            int(_TELEM["chat_calls"])
+            + int(_TELEM["vision_calls"])
+            + int(_TELEM["briefing_calls"])
+            + int(_TELEM["asr_calls"])
+        )
+        return {
+            "total_calls": total,
+            "chat_calls": int(_TELEM["chat_calls"]),
+            "vision_calls": int(_TELEM["vision_calls"]),
+            "briefing_calls": int(_TELEM["briefing_calls"]),
+            "asr_calls": int(_TELEM["asr_calls"]),
+            "errors": int(_TELEM["errors"]),
+            "last_op": _TELEM["last_op"],
+            "last_ms": _TELEM["last_ms"],
+            "last_at": _TELEM["last_at"],
+        }
+
+
+def read_gpu_busy_pct() -> int | None:
+    """Read AMD Radeon sysfs GPU utilization percentage when available."""
+    try:
+        for path in sorted(glob.glob(_GPU_BUSY_GLOB)):
+            try:
+                raw = open(path, "r", encoding="utf-8").read().strip()
+                val = int(raw)
+                if 0 <= val <= 100:
+                    return val
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return None
 
 
 def _clean_base(raw: str) -> str:
@@ -57,6 +124,19 @@ def npu_asr_model() -> str:
 def reset_npu_cache() -> None:
     with _CACHE_LOCK:
         _STATUS_CACHE.clear()
+    with _TELEM_LOCK:
+        _TELEM.update(
+            {
+                "chat_calls": 0,
+                "vision_calls": 0,
+                "briefing_calls": 0,
+                "asr_calls": 0,
+                "errors": 0,
+                "last_op": None,
+                "last_ms": None,
+                "last_at": None,
+            }
+        )
 
 
 def _strip_thinking(text: str) -> str:
@@ -102,6 +182,8 @@ def npu_status(*, force: bool = False, url: str | None = None) -> dict[str, Any]
             "has_asr": False,
             "last_error": None,
             "checked_at": 0.0,
+            "telemetry": npu_telemetry(),
+            "gpu_busy_pct": read_gpu_busy_pct(),
         }
 
     with _CACHE_LOCK:
@@ -109,7 +191,10 @@ def npu_status(*, force: bool = False, url: str | None = None) -> dict[str, Any]
         if cached is not None and not force:
             ttl = 15.0 if cached.get("reachable") else 30.0
             if (now - float(cached.get("checked_at") or 0.0)) < ttl:
-                return dict(cached)
+                out = dict(cached)
+                out["telemetry"] = npu_telemetry()
+                out["gpu_busy_pct"] = read_gpu_busy_pct()
+                return out
 
     probe_timeout = max(0.2, float(os.environ.get("HALOLIVE_NPU_PROBE_TIMEOUT_S", "0.6")))
     models: list[str] = []
@@ -158,6 +243,8 @@ def npu_status(*, force: bool = False, url: str | None = None) -> dict[str, Any]
     }
     with _CACHE_LOCK:
         _STATUS_CACHE[base] = dict(snap)
+    snap["telemetry"] = npu_telemetry()
+    snap["gpu_busy_pct"] = read_gpu_busy_pct()
     return snap
 
 
@@ -174,6 +261,12 @@ def npu_stack_label() -> str:
     if st["has_asr"]:
         active.append(st["asr_model"])
     joined = " + ".join(active) if active else (", ".join(st["models"][:2]) or "connected")
+    telem = st.get("telemetry") or {}
+    total = int(telem.get("total_calls") or 0)
+    if total > 0:
+        last_ms = telem.get("last_ms")
+        last_txt = f" · last {float(last_ms) / 1000.0:.1f}s" if last_ms is not None else ""
+        return f"XDNA2 NPU · {joined} (FastFlowLM · {total} call{'s' if total != 1 else ''}{last_txt})"
     return f"XDNA2 NPU · {joined} (FastFlowLM)"
 
 
@@ -185,6 +278,7 @@ def npu_chat(
     model: str | None = None,
     timeout_s: float | None = None,
     url: str | None = None,
+    _op: str = "chat",
 ) -> str | None:
     """Run a non-streaming chat completion against the FastFlowLM NPU server."""
     base = _clean_base(url) if url is not None else npu_base_url()
@@ -200,6 +294,7 @@ def npu_chat(
         "stream": False,
         "chat_template_kwargs": {"enable_thinking": False},
     }
+    started = time.perf_counter()
     try:
         req = urllib.request.Request(
             f"{base}/v1/chat/completions",
@@ -211,8 +306,12 @@ def npu_chat(
             raw = json.loads(resp.read().decode("utf-8", errors="replace"))
         content = str((((raw.get("choices") or [{}])[0].get("message") or {}).get("content")) or "")
         cleaned = _strip_thinking(content)
+        elapsed_ms = (time.perf_counter() - started) * 1000.0
+        _record_telem(_op, elapsed_ms, ok=bool(cleaned))
         return cleaned or None
     except Exception:
+        elapsed_ms = (time.perf_counter() - started) * 1000.0
+        _record_telem(_op, elapsed_ms, ok=False)
         return None
 
 
@@ -265,6 +364,7 @@ def npu_describe_image(
         model=model,
         timeout_s=timeout_s or 20.0,
         url=url,
+        _op="vision",
     )
 
 
@@ -293,6 +393,7 @@ def npu_polish_briefing(
         temperature=0.2,
         timeout_s=timeout_s or 12.0,
         url=url,
+        _op="briefing",
     )
     if not out:
         return None
@@ -370,6 +471,8 @@ def npu_transcribe_wav(
         with urllib.request.urlopen(req, timeout=tmo) as resp:
             raw_body = resp.read().decode("utf-8", errors="replace")
     except urllib.error.HTTPError as exc:
+        elapsed_ms = (time.perf_counter() - started) * 1000.0
+        _record_telem("asr", elapsed_ms, ok=False)
         err_msg = ""
         try:
             err_msg = exc.read().decode("utf-8", errors="replace")[:200]
@@ -377,9 +480,12 @@ def npu_transcribe_wav(
             err_msg = str(exc)
         raise BackendNotReady(f"NPU Whisper HTTP {exc.code}: {err_msg}") from exc
     except Exception as exc:
+        elapsed_ms = (time.perf_counter() - started) * 1000.0
+        _record_telem("asr", elapsed_ms, ok=False)
         raise BackendNotReady(f"NPU Whisper sidecar unavailable at {base}: {exc}") from exc
 
     elapsed = time.perf_counter() - started
+    _record_telem("asr", elapsed * 1000.0, ok=True)
     try:
         parsed = json.loads(raw_body)
         text = str(parsed.get("text") or "").strip() if isinstance(parsed, dict) else raw_body.strip()
