@@ -4,12 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>StrixLive — Local Real-Time AI Talking Avatar for AMD Strix Halo</title>
-<meta name="description" content="Single-box local real-time AI talking avatar on AMD Strix Halo (iGPU + CPU + XDNA2 NPU, ROCm 10.2) — 61.6 FPS AvatarForcing Hybrid soak, 9.1 ms 35B TTFT, 81 live tools, 21 connectors, 108/112 bench62_v5 (24/24 TTS), and 177/177 pytest.">
+<meta name="description" content="Single-box local real-time AI talking avatar on AMD Strix Halo (iGPU + CPU + XDNA2 NPU, ROCm 10.2) — 64.6 FPS AvatarForcing reactive listening, 390 ms streaming Chatterbox voice cloning (8.15x faster), 19 ms Smart Turn v3 CPU ONNX, 12 ms MediaPipe gaze/affect, 81 tools, 108/112 bench62_v5, and 190/190 pytest.">
 <link rel="canonical" href="https://strixlive.remnantsecurity.com/">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://strixlive.remnantsecurity.com/">
 <meta property="og:title" content="StrixLive — Local Real-Time AI Talking Avatar for AMD Strix Halo">
-<meta property="og:description" content="3-chip AMD Strix Halo talking avatar (iGPU + CPU + XDNA2 NPU) — 61.6 FPS, 9.1 ms TTFT, 0% GPU saturation, 81 tools, 21 connectors, 108/112 bench62_v5, and 177/177 pytest.">
+<meta property="og:description" content="3-chip AMD Strix Halo talking avatar (iGPU + CPU + XDNA2 NPU) — 64.6 FPS reactive listening, 390 ms streaming voice cloning (8.15x faster), 19 ms Smart Turn v3, 81 tools, 108/112 bench62_v5, and 190/190 pytest.">
 <meta property="og:image" content="https://strixlive.remnantsecurity.com/assets/avatar-benchmark-card.png">
 <meta name="twitter:card" content="summary_large_image">
 <style>
@@ -596,10 +596,10 @@
       <h1>Local Real-Time <span>AI Talking Avatars</span> on 128 GB Unified Memory</h1>
       <p class="hero-sub">
         Single-machine WebRTC video calls across <strong>Radeon 8060S iGPU + Zen 5 CPU + XDNA2 NPU</strong>:
-        <code>AvatarForcing NFE=8 bf16</code> (<strong>61.6 FPS</strong> Hybrid soak, <strong>9.1 ms</strong> 35B TTFT, <strong>0%</strong> GPU saturation),
-        <code>FastFlowLM</code> sidecar (<code>qwen3.5:2b</code> + <code>whisper-v3:turbo</code>, <strong>1.32s boot</strong>),
-        <code>Kokoro</code> / <code>Chatterbox</code> / <code>Qwen3-TTS</code> (<code>HIPBLASLT=0</code>) + <strong>24/24</strong> speech normalizer,
-        <strong>81 active tools</strong> &amp; <strong>21 Connectors</strong>, <strong>Zoom-style A/V Lab</strong>, and touch-adaptive <strong>iOS/Android UI</strong>.
+        <code>AvatarForcing NFE=8 bf16</code> (<strong>64.6 FPS</strong> reactive listening &amp; <strong>61.6 FPS</strong> Hybrid soak, <strong>9.1 ms</strong> 35B TTFT),
+        <strong>390 ms</strong> streaming <code>Chatterbox Turbo</code> voice cloning (<strong>8.15× faster</strong>),
+        <strong>19 ms</strong> <code>Smart Turn v3.2</code> CPU ONNX + <strong>12 ms</strong> <code>MediaPipe</code> gaze/affect + <code>FastFlowLM</code> XDNA2 NPU sidecar (<strong>1.32s boot</strong>),
+        client WebGL CAS sharpening, <strong>81 active tools</strong> &amp; <strong>21 Connectors</strong>, and optional <strong>Hangout / Omni</strong> duplex mode.
       </p>
       <div class="hero-actions">
         <a class="btn-primary" href="#demos">Watch Live Demos (MP4)</a>
@@ -626,7 +626,7 @@
         <div class="kpi">
           <div class="kpi-label">bench62_v5 Auto</div>
           <div class="kpi-val c-blue">108 / 112</div>
-          <div class="kpi-sub">177/177 pytest · 89 ms Kokoro</div>
+          <div class="kpi-sub">190/190 pytest · 390 ms stream TTS</div>
         </div>
         <div class="kpi">
           <div class="kpi-label">Unified Budget</div>
@@ -737,7 +737,7 @@
             <span class="b-note">Z-Image-Turbo · 0 GB VRAM kept</span>
           </div>
           <div class="b-cell">
-            <span class="pill pill-blue">177 / 177</span>
+            <span class="pill pill-blue">190 / 190</span>
             <span class="b-note">strix1 pytest passing (rc=0)</span>
           </div>
         </a>

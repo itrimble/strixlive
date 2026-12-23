@@ -90,6 +90,19 @@ def _default_config() -> dict[str, Any]:
             "vision_offload": "off",
             "stt_mode": "auto",
         },
+        "presence": {
+            "reactive_listening": True,
+            "smart_turn": True,
+            "streaming_tts": True,
+            "visual_presence": True,
+            "ambient_npu_glance": True,
+            "prosody_affect": True,
+            "active_backchannel": True,
+            "audio_polish": True,
+            "webgl_enhance": True,
+            "ambient_backdrop": True,
+            "brain_mode": "cascade",
+        },
         "project_progress": {},
     }
 
@@ -205,6 +218,24 @@ def _merge_defaults(raw: Any) -> dict[str, Any]:
             elif k == "stt_mode" and str(v).strip().lower() in ("auto", "npu", "parakeet"):
                 cfg["npu"]["stt_mode"] = str(v).strip().lower()
 
+    if isinstance(raw.get("presence"), dict):
+        for k, v in raw["presence"].items():
+            if k in (
+                "reactive_listening",
+                "smart_turn",
+                "streaming_tts",
+                "visual_presence",
+                "ambient_npu_glance",
+                "prosody_affect",
+                "active_backchannel",
+                "audio_polish",
+                "webgl_enhance",
+                "ambient_backdrop",
+            ):
+                cfg["presence"][k] = bool(v)
+            elif k == "brain_mode" and str(v).strip().lower() in ("cascade", "hangout", "omni"):
+                cfg["presence"]["brain_mode"] = str(v).strip().lower()
+
     if isinstance(raw.get("project_progress"), dict):
         prog: dict[str, dict[str, Any]] = {}
         for k, v in list(raw["project_progress"].items())[:100]:
@@ -248,7 +279,7 @@ def update_capabilities(patch: dict[str, Any], path: Path | None = None) -> dict
         return load_capabilities(path)
     with _LOCK:
         cur = load_capabilities(path)
-        for sec in ("permissions", "search_providers", "narration", "knowledge_connectors", "npu"):
+        for sec in ("permissions", "search_providers", "narration", "knowledge_connectors", "npu", "presence"):
             if isinstance(patch.get(sec), dict):
                 cur[sec] = {**cur.get(sec, {}), **patch[sec]}
         if isinstance(patch.get("mcp_policies"), dict):

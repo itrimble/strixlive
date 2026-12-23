@@ -1,0 +1,155 @@
+{
+  "timestamp": "2026-12-23T13:41:09-0600",
+  "engine": "http://127.0.0.1:8791",
+  "gateway": "http://127.0.0.1:8790",
+  "pillars": {
+    "pillar1_reactive_listening": {
+      "ok": true,
+      "blocks_delta": 2,
+      "last_reactive_ms": 162.3,
+      "est_fps": 61.6,
+      "af_last_stats": {
+        "total_s": 0.1548,
+        "fps": 64.61,
+        "decode_s": 0.1187,
+        "flow_s": 0.0336,
+        "reactive": true
+      },
+      "queued_ok": 4,
+      "with_user_motion_frame": true
+    },
+    "pillar2_smart_turn_cpu": {
+      "ok": true,
+      "model": "smart-turn-v3.2-cpu.onnx",
+      "threads": 4,
+      "median_ms": 19.17,
+      "min_ms": 18.15,
+      "max_ms": 26.08,
+      "complete_mean_prob": 0.9901,
+      "incomplete_mean_prob": 0.3434,
+      "cases": [
+        {
+          "expected": "complete",
+          "text": "What is the weather in Austin today?",
+          "complete": true,
+          "probability": 0.9893,
+          "latency_ms": 26.08
+        },
+        {
+          "expected": "complete",
+          "text": "Sure, go ahead and send that message now.",
+          "complete": true,
+          "probability": 0.9905,
+          "latency_ms": 18.46
+        },
+        {
+          "expected": "complete",
+          "text": "Thanks, that answers my question completely.",
+          "complete": true,
+          "probability": 0.9905,
+          "latency_ms": 19.31
+        },
+        {
+          "expected": "incomplete",
+          "text": "I was thinking maybe we should go to the c... (cut 45%)",
+          "complete": false,
+          "probability": 0.0199,
+          "latency_ms": 18.15
+        },
+        {
+          "expected": "incomplete",
+          "text": "Wait, before you send that email, can you ... (cut 45%)",
+          "complete": true,
+          "probability": 0.9897,
+          "latency_ms": 19.34
+        },
+        {
+          "expected": "incomplete",
+          "text": "So the main reason I wanted to ask about t... (cut 42%)",
+          "complete": false,
+          "probability": 0.0206,
+          "latency_ms": 19.03
+        }
+      ]
+    },
+    "pillar3_streaming_tts": {
+      "ok": true,
+      "tts_backend": "chatterbox",
+      "non_streaming_ttfa_ms": [
+        2719.8,
+        3633.4
+      ],
+      "non_streaming_median_ms": 3176.6,
+      "streaming_ttfa_ms": [
+        2657.8,
+        389.6,
+        297.8
+      ],
+      "streaming_median_ms": 389.6,
+      "ttfa_speedup_x": 8.15,
+      "ttfa_saved_ms": 2787.0,
+      "stream_stats": {
+        "last_ttfa_ms": 294.9,
+        "last_total_ms": 3873.8,
+        "last_chunks": 8,
+        "streaming_calls": 4,
+        "tts": {
+          "backend": "chatterbox",
+          "repo": "ResembleAI/chatterbox-turbo",
+          "voice": "voice_ref.wav",
+          "voice_ref": "/home/ian/.config/halolive/entities/amanda/voice_ref.wav",
+          "kokoro_voice": "af_heart:0.65+af_bella:0.35",
+          "kokoro_speed": 0.93,
+          "license": "MIT",
+          "last_tts_ms": 295.9,
+          "last_tts_total_ms": 3874.9,
+          "last_audio_s": 7.475,
+          "last_rtf": 0.518,
+          "streaming": true
+        }
+      }
+    },
+    "pillar4_visual_presence": {
+      "ok": true,
+      "detector": "mediapipe_face_landmarker",
+      "user_present": true,
+      "looking_at_avatar": true,
+      "smile_score": 0.534,
+      "head_yaw_deg": -2.0,
+      "head_pitch_deg": 11.0,
+      "median_cpu_ms": 11.83,
+      "min_cpu_ms": 11.35,
+      "max_cpu_ms": 187.07
+    },
+    "pillar5_prosody_polish": {
+      "ok": true,
+      "detected_tone": "excited",
+      "suggested_mood": "excited",
+      "median_cpu_ms": 2.43,
+      "rms_before": 0.0283,
+      "rms_after": 0.0566
+    },
+    "pillar6_webgl_backdrop_ui": {
+      "ok": true,
+      "checks": {
+        "webgl_cas_module": true,
+        "webgl_canvas_id": true,
+        "ambient_backdrop_css": true,
+        "settings_presence_panel": true,
+        "brain_mode_selector": true
+      }
+    },
+    "pillar7_duplex_3dgs": {
+      "ok": true,
+      "video_backends": [
+        "avatarforcing",
+        "flashhead_lite",
+        "gs3d_bridge"
+      ],
+      "hangout_effective": "hangout",
+      "cascade_effective": "cascade",
+      "moshi_installed": false
+    }
+  },
+  "all_ok": true
+}

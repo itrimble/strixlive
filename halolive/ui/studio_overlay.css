@@ -697,3 +697,35 @@ html, body { height: 100dvh; overscroll-behavior: none; -webkit-tap-highlight-co
   flex: none; border: 0; background: transparent; color: #94a3b8;
   font-size: 16px; line-height: 1; padding: 2px 4px; cursor: pointer;
 }
+/* Pillar 6: Client-side WebGL CAS canvas & living ambient studio backdrop */
+.strix-enhance-canvas {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  object-fit: cover; border-radius: inherit;
+  pointer-events: none; opacity: 0; transition: opacity .18s ease;
+  z-index: 3;
+}
+.strix-enhance-canvas.on { opacity: 1; }
+video#live.strix-webgl-fallback {
+  filter: contrast(1.04) saturate(1.03);
+}
+body.strix-ambient-backdrop #stage::before {
+  content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 0;
+  transition: background 1.2s ease, opacity 1.2s ease;
+  opacity: .82;
+}
+body.strix-ambient-backdrop[data-strix-tod="morning"] #stage::before {
+  background: radial-gradient(62% 58% at 50% 38%, rgba(186,230,253,.20), rgba(254,243,199,.10) 45%, rgba(15,23,42,.92) 100%);
+}
+body.strix-ambient-backdrop[data-strix-tod="afternoon"] #stage::before {
+  background: radial-gradient(62% 58% at 50% 38%, rgba(253,224,71,.14), rgba(56,189,248,.10) 48%, rgba(12,17,29,.93) 100%);
+}
+body.strix-ambient-backdrop[data-strix-tod="evening"] #stage::before {
+  background: radial-gradient(60% 56% at 50% 40%, rgba(251,146,60,.18), rgba(99,102,241,.12) 48%, rgba(10,12,22,.95) 100%);
+}
+body.strix-ambient-backdrop[data-strix-tod="night"] #stage::before {
+  background: radial-gradient(58% 54% at 50% 40%, rgba(56,189,248,.14), rgba(79,70,229,.12) 46%, rgba(6,9,18,.97) 100%);
+}
+body.strix-ambient-backdrop #figure {
+  position: relative; z-index: 1;
+  box-shadow: 0 24px 80px rgba(0,0,0,.55), 0 0 64px rgba(148,163,184,.08);
+}

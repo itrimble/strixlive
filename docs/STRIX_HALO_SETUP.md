@@ -43,7 +43,7 @@ Verify the test suite (safe on CPU too):
 .venv/bin/pytest -v
 ```
 
-*(Should report `170 passed`.)*
+*(Should report `190 passed`.)*
 
 ---
 
@@ -55,7 +55,8 @@ All weights live under `weights/` (gitignored):
 |---|---|---|---|
 | **Face** | AvatarForcing (`taekyungi/avatar` / LivePortrait + DiT flow, NFE=12) + `wav2vec2-base-960h` | Check upstream repo | `weights/avatarforcing/` & `weights/avatarforcing/wav2vec2-base-960h/` |
 | **Ears (ASR)** | `nvidia/parakeet-tdt-0.6b-v3` | CC-BY-4.0 | Auto-cached by NeMo/HF on first load or `weights/parakeet-tdt-0.6b-v3/` |
-| **VAD** | Silero VAD (ONNX) | MIT | Bundled with `silero-vad` pip package |
+| **VAD** | Silero VAD (ONNX) + Pipecat Smart Turn v3.2 (`smart-turn-v3.2-cpu.onnx`, ~8 MB) | MIT / BSD-2 | `silero-vad` pip + `weights/smart-turn-v3/smart-turn-v3.2-cpu.onnx` |
+| **Presence (Optional)** | MediaPipe `FaceLandmarker` (3.6 MB XNNPACK CPU, 478 landmarks + 52 ARKit blendshapes) | Apache-2.0 | `weights/mediapipe/face_landmarker.task` |
 | **Voice (Default)** | `hexgrad/Kokoro-82M` (`0.9.4`) | Apache-2.0 | Auto-downloaded by `kokoro` on first warmup |
 | **Voice (Optional)** | `ResembleAI/chatterbox-turbo` | MIT | `weights/chatterbox-turbo/` |
 | **Voice (Optional)** | `Qwen/Qwen3-TTS-12Hz-0.6B-Base` (auto-falls back to `Qwen-Qwen3-TTS-12Hz-1.7B-Base`) | Apache-2.0 | `weights/qwen3-tts/Qwen3-TTS-12Hz-0.6B-Base/` or `~/models/media/Qwen-Qwen3-TTS-12Hz-1.7B-Base/` |
@@ -77,9 +78,11 @@ hf download Lightricks/LTX-Video --local-dir weights/ltx-video
 # 3) Optional Zero-Shot Cloning TTS Backends
 hf download ResembleAI/chatterbox-turbo --local-dir weights/chatterbox-turbo
 hf download Qwen/Qwen3-TTS-12Hz-0.6B-Base --local-dir weights/qwen3-tts/Qwen3-TTS-12Hz-0.6B-Base
+# 4) Optional v0.4 Realtime Presence CPU Weights (~12 MB total, 0% GPU)
+mkdir -p weights/smart-turn-v3 weights/mediapipe
+curl -fsSL -o weights/smart-turn-v3/smart-turn-v3.2-cpu.onnx "https://huggingface.co/pipecat-ai/smart-turn-v3/resolve/main/smart-turn-v3.2-cpu.onnx"
+curl -fsSL -o weights/mediapipe/face_landmarker.task "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task"
 ```
-
-*(Kokoro-82M and Parakeet-TDT-0.6B-v3 fetch automatically on first startup unless pre-cached offline.)*
 
 ---
 

@@ -98,6 +98,17 @@ class AvatarForcingWorker:
         self._fetching_idle_clip: bool = False
         self._rendering_speech = False
         self._tts_active = 0
+        self._reactive_enabled = os.environ.get("HALOLIVE_AF_REACTIVE_LISTEN", "1").strip().lower() not in (
+            "0",
+            "false",
+            "off",
+            "no",
+        )
+        self._listen_in: deque[tuple[float, np.ndarray, np.ndarray | None]] = deque(maxlen=4)
+        self._listen_out: deque[MediaChunk] = deque(maxlen=3)
+        self._reactive_blocks = 0
+        self._last_reactive_ms: float | None = None
+        self._last_reactive_at: float = 0.0
 
         self._wake = threading.Event()
         self._ready = threading.Event()
@@ -163,10 +174,67 @@ class AvatarForcingWorker:
             self._motion_out.clear()
             self._active_clip = None
             self._speech_in.append((gen, pcm_44k, arr16))
+            if hasattr(self, "_listen_in"):
+                self._listen_in.clear()
+            if hasattr(self, "_listen_out"):
+                self._listen_out.clear()
             self._last_note = note
             self._cv.notify_all()
         self._wake.set()
         return n_blocks * BLOCK_FRAMES
+
+    def set_reactive_listening(self, enabled: bool) -> None:
+        with self._lock:
+            self._reactive_enabled = bool(enabled)
+            if not self._reactive_enabled:
+                self._listen_in.clear()
+                self._listen_out.clear()
+            self._cv.notify_all()
+        self._wake.set()
+
+    def push_user_listen_audio(
+        self,
+        pcm_16k: np.ndarray,
+        *,
+        user_frame_rgb: np.ndarray | None = None,
+    ) -> bool:
+        """Feed ~400 ms of live 16 kHz user mic PCM (+ optional face crop) for reactive listening."""
+        arr16 = np.asarray(pcm_16k, dtype=np.float32).reshape(-1)
+        if arr16.size < 1600:
+            return False
+        if arr16.size < BLOCK_PCM16_SAMPLES:
+            pad = shaped_pink_noise(BLOCK_PCM16_SAMPLES - arr16.size, sample_rate=16000, level_dbfs=-55.0)
+            arr16 = np.concatenate([arr16, pad]).astype(np.float32, copy=False)
+        else:
+            arr16 = arr16[-BLOCK_PCM16_SAMPLES:].astype(np.float32, copy=False)
+        frame_copy = (
+            np.asarray(user_frame_rgb, dtype=np.uint8).copy()
+            if user_frame_rgb is not None and np.asarray(user_frame_rgb).ndim == 3
+            else None
+        )
+        with self._lock:
+            if (
+                not self._reactive_enabled
+                or self._stop.is_set()
+                or self._speech_in
+                or self._speech_out
+                or self._rendering_speech
+                or self._tts_active > 0
+            ):
+                return False
+            self._listen_in.append((time.monotonic(), arr16, frame_copy))
+            self._cv.notify_all()
+        self._wake.set()
+        return True
+
+    def reactive_stats(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "enabled": bool(self._reactive_enabled),
+                "blocks": int(self._reactive_blocks),
+                "last_ms": self._last_reactive_ms,
+                "queued": len(self._listen_out),
+            }
 
     @property
     def active_clip(self) -> str | None:
@@ -478,6 +546,10 @@ class AvatarForcingWorker:
             dropped = len(self._speech_in) + len(self._speech_out)
             self._speech_in.clear()
             self._speech_out.clear()
+            if hasattr(self, "_listen_in"):
+                self._listen_in.clear()
+            if hasattr(self, "_listen_out"):
+                self._listen_out.clear()
             self._motion_out.clear()
             self._active_clip = None
             self._settle_chunk = None
@@ -521,6 +593,13 @@ class AvatarForcingWorker:
                 clip_id, chunk = self._motion_out.popleft()
                 self._active_clip = clip_id
                 self._last_emitted_frame = self._record_chunk_tail(chunk)
+                return chunk
+            if getattr(self, "_listen_out", None):
+                chunk = self._listen_out.popleft()
+                self._active_clip = "reactive:listen"
+                self._last_idle_clip_at = time.monotonic()
+                self._last_emitted_frame = self._record_chunk_tail(chunk)
+                self._wake.set()
                 return chunk
             self._active_clip = None
             if self._settle_chunk is not None:
@@ -604,6 +683,7 @@ class AvatarForcingWorker:
 
         while not self._stop.is_set():
             speech_item = None
+            listen_item = None
             need_idle = False
             reload_ref: str | None = None
             with self._lock:
@@ -616,6 +696,17 @@ class AvatarForcingWorker:
                 if self._speech_in and len(self._speech_out) < self._max_speech_chunks:
                     speech_item = self._speech_in.popleft()
                     self._rendering_speech = True
+                elif (
+                    self._reactive_enabled
+                    and self._listen_in
+                    and self._tts_active == 0
+                    and len(self._listen_out) < 2
+                ):
+                    now_m = time.monotonic()
+                    while self._listen_in and (now_m - self._listen_in[0][0]) > 1.8:
+                        self._listen_in.popleft()
+                    if self._listen_in:
+                        listen_item = self._listen_in.popleft()
                 elif (
                     self._idle_mode == "live"
                     and self._tts_active == 0
@@ -643,6 +734,19 @@ class AvatarForcingWorker:
                         self._cv.notify_all()
                 continue
 
+            if listen_item is not None:
+                try:
+                    _ts, user_pcm16, user_rgb = listen_item
+                    chunk = self._render_reactive_listen_block(runner, user_pcm16, user_rgb)
+                    if chunk is not None:
+                        with self._lock:
+                            if not self._speech_in and not self._speech_out:
+                                self._listen_out.append(chunk)
+                                self._cv.notify_all()
+                except Exception:
+                    log.debug("Reactive listen block skipped", exc_info=True)
+                continue
+
             if need_idle:
                 chunk = self._render_idle_block(runner)
                 with self._lock:
@@ -653,6 +757,65 @@ class AvatarForcingWorker:
 
             self._wake.wait(timeout=0.5)
             self._wake.clear()
+
+    def _render_reactive_listen_block(
+        self,
+        runner: VideoBlockRunner,
+        user_pcm16: np.ndarray,
+        user_frame_rgb: np.ndarray | None = None,
+    ) -> MediaChunk | None:
+        t0 = time.perf_counter()
+        wa_avatar, self._silence_phase = runner.silence_slice(self._silence_phase, BLOCK_FRAMES)
+        user_wa = runner.encode_audio_16k(user_pcm16)
+        if user_wa.shape[1] < BLOCK_FRAMES:
+            tail, _ = runner.silence_slice(0, BLOCK_FRAMES - user_wa.shape[1])
+            import torch
+
+            user_wa = torch.cat([user_wa, tail], dim=1)
+        user_wa = user_wa[:, :BLOCK_FRAMES, :]
+        user_motion = None
+        if user_frame_rgb is not None and hasattr(runner, "encode_user_frame_motion"):
+            try:
+                user_motion = runner.encode_user_frame_motion(
+                    user_frame_rgb, repeat_frames=BLOCK_FRAMES
+                )
+            except Exception:
+                user_motion = None
+        try:
+            rgb_u8, st = runner.step_block(
+                wa_avatar,
+                user_wa_10=user_wa,
+                user_motion_10=user_motion,
+                reactive=True,
+                block_idx=self._block_idx,
+            )
+        except TypeError:
+            # Backward compatibility with mock test runners that lack reactive kwargs.
+            rgb_u8, st = runner.step_block(wa_avatar, block_idx=self._block_idx)
+        self._block_idx += 1
+        elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+        with self._lock:
+            self._reactive_blocks += 1
+            self._last_reactive_ms = elapsed_ms
+            self._last_reactive_at = time.monotonic()
+        self.last_stats = {
+            "total_s": getattr(st, "total_s", None),
+            "fps": getattr(st, "fps", None),
+            "decode_s": getattr(st, "decode_s", None),
+            "flow_s": getattr(st, "flow_s", None),
+            "reactive": True,
+        }
+        frames = [rgb_u8[i].tobytes() for i in range(BLOCK_FRAMES)]
+        silence44 = b"\x00" * BLOCK_PCM44_BYTES
+        return MediaChunk(
+            sal1=pack_sal1(frames, silence44, speech=False),
+            speech=False,
+            lip_sync=True,
+            backend="rocm",
+            amd_verified=False,
+            note="reactive:listen",
+            n_frames=BLOCK_FRAMES,
+        )
 
     def _process_speech(
         self, runner: VideoBlockRunner, item_gen: int, pcm44: bytes, pcm16: np.ndarray

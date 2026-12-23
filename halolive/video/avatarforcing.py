@@ -223,6 +223,7 @@ class AvatarForcingRunner:
         device: str = "cuda:0",
         nfe: int = 10,
         a_cfg_scale: float = 2.0,
+        u_cfg_scale: float = 1.5,
         sharpen: float = 0.0,
         closure_boost: float = 0.65,
         audio_shift_frames: int = 0,
@@ -241,6 +242,7 @@ class AvatarForcingRunner:
         self.device = device
         self.nfe = int(nfe)
         self.a_cfg_scale = float(a_cfg_scale)
+        self.u_cfg_scale = max(0.0, float(u_cfg_scale))
         self.sharpen = max(0.0, float(sharpen))
         self.closure_boost = max(0.0, min(1.0, float(closure_boost)))
         self.audio_shift_frames = int(audio_shift_frames)
@@ -379,6 +381,8 @@ class AvatarForcingRunner:
         self._prev_tail: Any = None
         self._pos: int = 0
         self._last_wa_tail: Any = None
+        self._last_user_wa_tail: Any = None
+        self._last_user_motion_tail: Any = None
 
         # Precompute 5 s of pink-noise silence features for idle frames.
         self.silence_feats = self._precompute_silence_feats(seconds=5)
@@ -468,6 +472,60 @@ class AvatarForcingRunner:
             rem -= take
         return torch.cat(out, dim=1), cur
 
+    def encode_user_frame_motion(
+        self, frame_rgb: np.ndarray, *, repeat_frames: int = DEFAULT_BLOCK_FRAMES
+    ) -> Any:
+        """Encode a single RGB24 user camera frame into ``[1, repeat_frames, dim_w]`` motion latents."""
+        import torch
+
+        rgb = _center_crop_resize_rgb(np.asarray(frame_rgb, dtype=np.uint8), size=DEFAULT_IMAGE_SIZE)
+        arr = (rgb.astype(np.float32) / 255.0 - 0.5) / 0.5
+        t = torch.from_numpy(arr).permute(2, 0, 1).unsqueeze(0).contiguous().to(
+            device=self.device, dtype=torch.float32
+        )
+        with torch.inference_mode():
+            m_lambda = self.model.motion_autoencoder.enc.enc_motion(t)
+            m_dir = self.model.motion_autoencoder.dec.direction(m_lambda.float())
+        m_dir = m_dir.float().reshape(1, 1, -1)
+        if repeat_frames > 1:
+            m_dir = m_dir.expand(1, int(repeat_frames), -1).contiguous()
+        return m_dir
+
+    def _prepare_reactive_cfg_condition(
+        self,
+        wa: Any,
+        wa_user: Any,
+        motion_user: Any,
+        wr: Any,
+        *,
+        seq_len: int,
+        context_len: int = 2,
+    ) -> tuple[Any, Any, Any]:
+        """2-branch CFG [uncond(nulls), cond(avatar_pink, user_wa, user_motion)] keeping batch=2 speed."""
+        import torch
+
+        B = int(wa.shape[0])
+        null_wa = torch.zeros_like(wa)
+        null_user_wa = torch.zeros_like(wa_user)
+        null_user_motion = torch.zeros_like(motion_user)
+
+        wa_cat = torch.cat([null_wa, wa], dim=0)
+        wa_user_cat = torch.cat([null_user_wa, wa_user], dim=0)
+        motion_user_cat = torch.cat([null_user_motion, motion_user], dim=0)
+        wr_cat = torch.cat([wr, wr], dim=0)
+
+        precomputed_c = self.model.flow_transformer.compute_condition(
+            wa=wa_cat, wa_user=wa_user_cat, motion_user=motion_user_cat, train=False
+        )
+        precomputed_wr = self.model.flow_transformer.compute_wr_embedded(
+            wr=wr_cat, seq_len=seq_len + context_len, train=False
+        )
+        timestep_list = [t.item() for t in self.denoising_step_list]
+        precomputed_adaLN = self.model.flow_transformer.precompute_timestep_adaLN(
+            timestep_list=timestep_list, batch_size=2 * B
+        )
+        return precomputed_c, precomputed_wr, precomputed_adaLN
+
     def _run_denoise_steps(
         self,
         x_t: Any,
@@ -477,10 +535,12 @@ class AvatarForcingRunner:
         precomputed_adaLN: Any,
         start_pos: int,
         use_kv_cache: bool,
+        cfg_scale: float | None = None,
     ):
         import torch
 
         B = 1
+        eff_cfg = self.a_cfg_scale if cfg_scale is None else float(cfg_scale)
         ctx = (
             torch.autocast(device_type="cuda", dtype=self.flow_autocast_dtype)
             if self.flow_autocast_dtype is not None
@@ -499,7 +559,7 @@ class AvatarForcingRunner:
                     start_pos=start_pos,
                     context_len=2 if use_kv_cache else 0,
                     use_kv_cache=use_kv_cache,
-                    a_cfg_scale=self.a_cfg_scale,
+                    a_cfg_scale=eff_cfg,
                     u_cfg_scale=0.0,
                 )
         return x_t
@@ -564,6 +624,8 @@ class AvatarForcingRunner:
             )
             self._prev_tail = x_t[:, -2:, :]
             self._last_wa_tail = avatar_wa_50[:, -2:, :]
+            self._last_user_wa_tail = None
+            self._last_user_motion_tail = None
             self._pos = seq0
 
             if not decode:
@@ -598,10 +660,18 @@ class AvatarForcingRunner:
         self,
         avatar_wa_10: Any,
         *,
+        user_wa_10: Any | None = None,
+        user_motion_10: Any | None = None,
+        reactive: bool = False,
         block_idx: int = 0,
         sync_timing: bool = False,
     ) -> tuple[np.ndarray, BlockStats]:
-        """Generate one 10-frame (400 ms) RGB24 block ``[10, 512, 512, 3]``."""
+        """Generate one 10-frame (400 ms) RGB24 block ``[10, 512, 512, 3]``.
+
+        When ``reactive=True`` and ``user_wa_10`` (and optional ``user_motion_10``) are
+        provided, runs AvatarForcing's native reactive listener conditioning using a
+        batch=2 CFG pass (0 GB extra VRAM, same speed as speech rendering).
+        """
         import torch
 
         if self._prev_tail is None:
@@ -619,10 +689,33 @@ class AvatarForcingRunner:
 
         assert self._last_wa_tail is not None
         wa_12 = torch.cat([self._last_wa_tail, avatar_wa_10], dim=1)
-        null_wa = torch.zeros_like(wa_12)
-        null_motion = torch.zeros(
-            (1, self.block_frames + 2, self.dim_w), device=self.device, dtype=torch.float32
-        )
+        use_reactive = bool(reactive and (user_wa_10 is not None or user_motion_10 is not None))
+        if use_reactive:
+            if user_wa_10 is not None:
+                u_wa_tail = (
+                    self._last_user_wa_tail
+                    if self._last_user_wa_tail is not None
+                    else torch.zeros_like(user_wa_10[:, :2, :])
+                )
+                user_wa_12 = torch.cat([u_wa_tail, user_wa_10], dim=1)
+            else:
+                user_wa_12 = torch.zeros_like(wa_12)
+            if user_motion_10 is not None:
+                u_mot_tail = (
+                    self._last_user_motion_tail
+                    if self._last_user_motion_tail is not None
+                    else torch.zeros_like(user_motion_10[:, :2, :])
+                )
+                user_motion_12 = torch.cat([u_mot_tail, user_motion_10], dim=1)
+            else:
+                user_motion_12 = torch.zeros(
+                    (1, self.block_frames + 2, self.dim_w), device=self.device, dtype=torch.float32
+                )
+        else:
+            null_wa = torch.zeros_like(wa_12)
+            null_motion = torch.zeros(
+                (1, self.block_frames + 2, self.dim_w), device=self.device, dtype=torch.float32
+            )
 
         if sync_timing:
             torch.cuda.synchronize(self.device)
@@ -637,17 +730,36 @@ class AvatarForcingRunner:
                 generator=self._rng,
             )
             x_t = torch.cat([self._prev_tail, noise], dim=1)
-            pc_c, pc_wr, pc_adaLN = self.model.prepare_cfg_condition(
-                wa_12, null_wa, null_motion, self._r_s, seq_len=self.block_frames, context_len=2
-            )
-            x_t = self._run_denoise_steps(
-                x_t,
-                precomputed_c=pc_c,
-                precomputed_wr=pc_wr,
-                precomputed_adaLN=pc_adaLN,
-                start_pos=start_pos,
-                use_kv_cache=True,
-            )
+            if use_reactive:
+                pc_c, pc_wr, pc_adaLN = self._prepare_reactive_cfg_condition(
+                    wa_12,
+                    user_wa_12,
+                    user_motion_12,
+                    self._r_s,
+                    seq_len=self.block_frames,
+                    context_len=2,
+                )
+                x_t = self._run_denoise_steps(
+                    x_t,
+                    precomputed_c=pc_c,
+                    precomputed_wr=pc_wr,
+                    precomputed_adaLN=pc_adaLN,
+                    start_pos=start_pos,
+                    use_kv_cache=True,
+                    cfg_scale=self.u_cfg_scale,
+                )
+            else:
+                pc_c, pc_wr, pc_adaLN = self.model.prepare_cfg_condition(
+                    wa_12, null_wa, null_motion, self._r_s, seq_len=self.block_frames, context_len=2
+                )
+                x_t = self._run_denoise_steps(
+                    x_t,
+                    precomputed_c=pc_c,
+                    precomputed_wr=pc_wr,
+                    precomputed_adaLN=pc_adaLN,
+                    start_pos=start_pos,
+                    use_kv_cache=True,
+                )
             if sync_timing:
                 torch.cuda.synchronize(self.device)
             t1 = time.perf_counter()
@@ -677,6 +789,12 @@ class AvatarForcingRunner:
 
         self._prev_tail = x_t[:, -2:, :]
         self._last_wa_tail = wa_12[:, -2:, :]
+        if use_reactive:
+            self._last_user_wa_tail = user_wa_12[:, -2:, :] if user_wa_10 is not None else None
+            self._last_user_motion_tail = user_motion_12[:, -2:, :] if user_motion_10 is not None else None
+        else:
+            self._last_user_wa_tail = None
+            self._last_user_motion_tail = None
         self._pos += self.block_frames
 
         flow_s = t1 - t0

@@ -222,6 +222,12 @@ def _install_cascade_hooks(
         "hold_task": None,
         "pending_cam": False,
         "stt_task": None,
+        "listen_buf": bytearray(),
+        "last_listen_post_at": 0.0,
+        "last_listen_cam_at": 0.0,
+        "last_presence_cam_at": 0.0,
+        "last_tool_cue_at": 0.0,
+        "pending_prosody_hint": "",
     }
     merger = IncompleteTurnMerger()
     lat = latency_box if latency_box is not None else {}
@@ -297,6 +303,30 @@ def _install_cascade_hooks(
                             )
                 except Exception:
                     pass
+            # Inject v0.4 presence, prosody, and hangout directives (0% GPU overhead)
+            try:
+                from halolive.mind.capabilities import load_capabilities
+                from halolive.s2s.duplex_router import active_brain_mode, duplex_status, hangout_system_hint
+                from halolive.video.presence_tracker import get_presence_tracker
+
+                pres_cfg = load_capabilities().get("presence") or {}
+                extra_hints: list[str] = []
+                if pres_cfg.get("visual_presence", True):
+                    p_ctx = get_presence_tracker().prompt_context()
+                    if p_ctx:
+                        extra_hints.append(p_ctx)
+                if pres_cfg.get("prosody_affect", True):
+                    p_hint = str(state.pop("pending_prosody_hint", "") or "").strip()
+                    if p_hint:
+                        extra_hints.append(p_hint)
+                eff_mode = duplex_status().get("effective_mode") or active_brain_mode()
+                if eff_mode == "hangout":
+                    extra_hints.append(hangout_system_hint())
+                if extra_hints:
+                    system_hint = ("\n".join(extra_hints) + "\n" + system_hint).strip()
+            except Exception:
+                pass
+            tool_cue_sent = False
             async for ev in orig_stream(
                 user_text,
                 system_hint=system_hint,
@@ -305,6 +335,32 @@ def _install_cascade_hooks(
                 cancel_event=cancel_event,
                 **extra,
             ):
+                # Pillar 3: 0 ms tool-wait visual micro-cue so Amanda reacts visibly while tools run.
+                if (
+                    not tool_cue_sent
+                    and isinstance(ev, dict)
+                    and str(ev.get("type") or "") in ("tool_call", "tool_start", "tool.start")
+                ):
+                    now_m = time.monotonic()
+                    if (now_m - float(state.get("last_tool_cue_at") or 0.0)) >= 4.0 and not _is_echo_guarded():
+                        tool_cue_sent = True
+                        state["last_tool_cue_at"] = now_m
+
+                        async def _fire_think_cue() -> None:
+                            try:
+                                http = await bridge_obj._session()
+                                async with http.post(
+                                    f"{bridge_obj.engine_url}/v1/live/direct",
+                                    json={"mood": "thoughtful"},
+                                    timeout=aiohttp.ClientTimeout(total=1.5),
+                                ):
+                                    pass
+                            except Exception:
+                                pass
+
+                        import aiohttp
+
+                        asyncio.create_task(_fire_think_cue())
                 yield ev
 
         adapter._halolive_vision_wrapped = True
@@ -355,32 +411,104 @@ def _install_cascade_hooks(
 
         async def _stt_and_merge(audio_wav: bytes, attach_camera: bool) -> None:
             import aiohttp
+            from halolive.engine.prosody import (
+                analyze_user_prosody,
+                format_prosody_hint,
+                get_backchannel_controller,
+                record_last_prosody,
+            )
+            from halolive.mind.capabilities import load_capabilities
+            from halolive.mind.wake_word import get_wake_gate
+            from halolive.s2s.duplex_router import active_brain_mode, omni_endpoint_url, try_omni_audio_turn
+            from halolive.turn_detector import get_smart_turn_detector
+            from halolive.vad import is_backchannel_utterance
 
             _cancel_hold()
-            try:
-                http = await bridge_obj._session()
-                async with http.post(
-                    f"{bridge_obj.engine_url}/v1/audio/transcriptions",
-                    data=audio_wav,
-                    headers={"Content-Type": "audio/wav"},
-                    timeout=aiohttp.ClientTimeout(total=15.0),
-                ) as r:
-                    if r.status != 200:
-                        orig_launch_turn(audio_wav=audio_wav, attach_camera=attach_camera)
-                        return
-                    stt = await r.json()
-            except Exception:
+            caps = load_capabilities()
+            pres_cfg = caps.get("presence") or {}
+
+            # Pillar 7: Optional direct Omni audio-to-audio turn when brain_mode=="omni" and endpoint set.
+            if active_brain_mode() == "omni" and omni_endpoint_url():
+                omni_res = await asyncio.to_thread(try_omni_audio_turn, audio_wav)
+                if omni_res is not None:
+                    try:
+                        http = await bridge_obj._session()
+                        if omni_res.get("pcm_b64"):
+                            async with http.post(
+                                f"{bridge_obj.engine_url}/v1/live/play_pcm",
+                                json={
+                                    "pcm_b64": omni_res["pcm_b64"],
+                                    "sample_rate": int(omni_res.get("sample_rate") or 24000),
+                                    "format": "s16le",
+                                },
+                                timeout=aiohttp.ClientTimeout(total=10.0),
+                            ):
+                                pass
+                            print(
+                                f"[halolive-call] omni_audio_turn ms={omni_res.get('latency_ms')} text={str(omni_res.get('text') or '')[:60]!r}",
+                                flush=True,
+                            )
+                            return
+                        if omni_res.get("text"):
+                            async with http.post(
+                                f"{bridge_obj.engine_url}/v1/live/speak",
+                                json={"text": omni_res["text"], "mood": "warm"},
+                                timeout=aiohttp.ClientTimeout(total=15.0),
+                            ):
+                                pass
+                            return
+                    except Exception:
+                        pass
+
+            # Run STT + Pillar 2 Smart Turn v3.2 (CPU ONNX) + Pillar 5 CPU Prosody in parallel (0 ms added!).
+            async def _do_stt() -> dict[str, Any] | None:
+                try:
+                    http = await bridge_obj._session()
+                    async with http.post(
+                        f"{bridge_obj.engine_url}/v1/audio/transcriptions",
+                        data=audio_wav,
+                        headers={"Content-Type": "audio/wav"},
+                        timeout=aiohttp.ClientTimeout(total=15.0),
+                    ) as r:
+                        if r.status != 200:
+                            return None
+                        return await r.json()
+                except Exception:
+                    return None
+
+            async def _do_smart_turn() -> dict[str, Any] | None:
+                if not pres_cfg.get("smart_turn", True):
+                    return None
+                det = get_smart_turn_detector()
+                if not det.available:
+                    return None
+                try:
+                    return await asyncio.to_thread(det.predict, audio_wav)
+                except Exception:
+                    return None
+
+            async def _do_prosody() -> dict[str, Any] | None:
+                if not pres_cfg.get("prosody_affect", True):
+                    return None
+                try:
+                    return await asyncio.to_thread(analyze_user_prosody, audio_wav)
+                except Exception:
+                    return None
+
+            stt, st_res, pros_res = await asyncio.gather(_do_stt(), _do_smart_turn(), _do_prosody())
+            if stt is None:
                 orig_launch_turn(audio_wav=audio_wav, attach_camera=attach_camera)
                 return
+
+            if pros_res is not None:
+                record_last_prosody(pros_res)
+                state["pending_prosody_hint"] = format_prosody_hint(pros_res)
 
             user_text = str(stt.get("text") or "").strip()
             if not user_text:
                 return
-            from halolive.mind.capabilities import load_capabilities
-            from halolive.mind.wake_word import get_wake_gate
-            from halolive.vad import is_backchannel_utterance
 
-            nar_cfg = (load_capabilities().get("narration") or {})
+            nar_cfg = (caps.get("narration") or {})
             if nar_cfg.get("backchannel_pass") and _is_echo_guarded() and is_backchannel_utterance(user_text):
                 print(f"[halolive-call] backchannel_ignored text={user_text!r}", flush=True)
                 return
@@ -389,12 +517,46 @@ def _install_cascade_hooks(
                 print(f"[halolive-call] wake_gate state={wake_res.get('state')} text={user_text!r}", flush=True)
                 return
             user_text = str(wake_res.get("text") or user_text).strip()
+
+            # Pillar 2: Combine Smart Turn v3.2 neural endpointing with regex fallback.
             action, merged = merger.accept_transcript(user_text)
+            st_incomplete = bool(st_res and st_res.get("available") and not st_res.get("complete"))
+            if st_res and st_res.get("available"):
+                print(
+                    f"[halolive-call] smart_turn complete={st_res.get('complete')} prob={st_res.get('probability')} ms={st_res.get('latency_ms')}",
+                    flush=True,
+                )
+            if action == "commit" and st_incomplete and merger.hold_ms > 0 and not merger.has_held and merged:
+                merger.pending_text = merged
+                merger.has_held = True
+                action = "hold"
+                merged = None
+
             if action == "hold":
                 state["pending_cam"] = bool(state.get("pending_cam") or attach_camera)
+                # Pillar 5: Active non-interrupting avatar listening nod on long incomplete pauses.
+                if pres_cfg.get("active_backchannel", True):
+                    dur_s = float((pros_res or {}).get("dur_s") or 0.0)
+                    cue = get_backchannel_controller().maybe_trigger_on_incomplete_pause(utterance_dur_s=dur_s)
+                    if cue:
+
+                        async def _fire_nod(gesture_name: str = cue) -> None:
+                            try:
+                                http = await bridge_obj._session()
+                                async with http.post(
+                                    f"{bridge_obj.engine_url}/v1/live/direct",
+                                    json={"gesture": gesture_name},
+                                    timeout=aiohttp.ClientTimeout(total=1.5),
+                                ):
+                                    pass
+                            except Exception:
+                                pass
+
+                        asyncio.create_task(_fire_nod())
+
                 hold_s = merger.hold_ms / 1000.0
                 print(
-                    f"[halolive-call] incomplete_hold ms={merger.hold_ms} text={user_text!r}",
+                    f"[halolive-call] incomplete_hold ms={merger.hold_ms} smart_turn={st_incomplete} text={user_text!r}",
                     flush=True,
                 )
 
@@ -406,6 +568,7 @@ def _install_cascade_hooks(
                     flushed = merger.flush_timeout()
                     cam_flag = bool(state.pop("pending_cam", False))
                     if flushed:
+                        get_backchannel_controller().on_turn_committed()
                         print(f"[halolive-call] incomplete_timeout_commit text={flushed!r}", flush=True)
                         orig_launch_turn(text=flushed, attach_camera=cam_flag)
 
@@ -413,6 +576,7 @@ def _install_cascade_hooks(
                 return
 
             if action == "commit" and merged:
+                get_backchannel_controller().on_turn_committed()
                 cam_flag = bool(attach_camera or state.pop("pending_cam", False))
                 orig_launch_turn(text=merged, attach_camera=cam_flag)
 
@@ -433,10 +597,107 @@ def _install_cascade_hooks(
         bridge_obj._launch_turn = _merging_launch_turn
 
     async def _guarded_ingest(pcm_bytes: bytes) -> None:
+        guarded = _is_echo_guarded()
         vad = getattr(bridge_obj, "vad", None)
         if vad is not None and hasattr(vad, "set_speaking"):
-            vad.set_speaking(_is_echo_guarded())
+            vad.set_speaking(guarded)
+            # Dynamic hangover tightening when Smart Turn or Hangout mode is active.
+            try:
+                from halolive.mind.capabilities import load_capabilities
+                from halolive.turn_detector import get_smart_turn_detector
+
+                pres_cfg = load_capabilities().get("presence") or {}
+                want_ms = 320 if (
+                    pres_cfg.get("brain_mode") in ("hangout", "omni")
+                    or (pres_cfg.get("smart_turn", True) and get_smart_turn_detector().available)
+                ) else int(os.environ.get("HALOLIVE_VAD_HANGOVER_MS", "550"))
+                if hasattr(vad, "frame_ms") and vad.hangover_ms != want_ms:
+                    vad.hangover_ms = want_ms
+                    vad.hangover_frames = max(1, round(want_ms / vad.frame_ms))
+            except Exception:
+                pass
         await orig_ingest(pcm_bytes)
+
+        # Pillar 1 & 4: Stream live 400 ms user mic (+ periodic fresh webcam frame) into reactive listening & presence tracker.
+        now_m = time.monotonic()
+        if not guarded and pcm_bytes:
+            buf: bytearray = state["listen_buf"]
+            buf.extend(pcm_bytes)
+            if len(buf) >= 12800:  # 400 ms @ 16 kHz s16le
+                chunk_pcm = bytes(buf[-12800:])
+                buf.clear()
+                rms = float(getattr(vad, "last_rms", 0.0) or 0.0)
+                if rms >= 180.0 and (now_m - float(state.get("last_listen_post_at") or 0.0)) >= 0.36:
+                    state["last_listen_post_at"] = now_m
+                    try:
+                        from halolive.mind.capabilities import load_capabilities
+
+                        pres_cfg = load_capabilities().get("presence") or {}
+                        if pres_cfg.get("reactive_listening", True) and hasattr(bridge_obj, "_session"):
+                            cam_b64: str | None = None
+                            if (now_m - float(state.get("last_listen_cam_at") or 0.0)) >= 1.2:
+                                raw_cam = str(getattr(bridge_obj, "_latest_cam_b64", "") or "")
+                                cam_at = float(getattr(bridge_obj, "_latest_cam_at", 0.0) or 0.0)
+                                if raw_cam and (time.time() - cam_at) <= 6.0:
+                                    cam_b64 = raw_cam
+                                    state["last_listen_cam_at"] = now_m
+
+                            async def _post_listen(raw_pcm: bytes = chunk_pcm, fb64: str | None = cam_b64) -> None:
+                                import aiohttp
+                                import base64
+
+                                try:
+                                    http = await bridge_obj._session()
+                                    if fb64:
+                                        payload = {
+                                            "pcm16_b64": base64.b64encode(raw_pcm).decode("ascii"),
+                                            "frame_b64": fb64,
+                                        }
+                                        async with http.post(
+                                            f"{bridge_obj.engine_url}/v1/live/listen_feed",
+                                            json=payload,
+                                            timeout=aiohttp.ClientTimeout(total=1.2),
+                                        ):
+                                            pass
+                                    else:
+                                        async with http.post(
+                                            f"{bridge_obj.engine_url}/v1/live/listen_feed",
+                                            data=raw_pcm,
+                                            headers={"Content-Type": "application/octet-stream"},
+                                            timeout=aiohttp.ClientTimeout(total=1.2),
+                                        ):
+                                            pass
+                                except Exception:
+                                    pass
+
+                            asyncio.create_task(_post_listen())
+                    except Exception:
+                        pass
+        elif guarded:
+            state["listen_buf"].clear()
+
+        # Pillar 4: Periodic <=1 Hz CPU presence tracking on fresh webcam frame (0% GPU).
+        if (now_m - float(state.get("last_presence_cam_at") or 0.0)) >= 1.0:
+            raw_cam = str(getattr(bridge_obj, "_latest_cam_b64", "") or "")
+            cam_at = float(getattr(bridge_obj, "_latest_cam_at", 0.0) or 0.0)
+            if raw_cam and (time.time() - cam_at) <= 5.0:
+                state["last_presence_cam_at"] = now_m
+                try:
+                    from halolive.mind.capabilities import load_capabilities
+                    from halolive.video.presence_tracker import get_presence_tracker
+
+                    pres_cfg = load_capabilities().get("presence") or {}
+                    if pres_cfg.get("visual_presence", True):
+                        asyncio.create_task(
+                            asyncio.to_thread(
+                                get_presence_tracker().observe_frame,
+                                raw_cam,
+                                frame_b64=raw_cam,
+                                allow_npu_glance=bool(pres_cfg.get("ambient_npu_glance", True)),
+                            )
+                        )
+                except Exception:
+                    pass
 
     async def _logged_barge_in(*, reason: str = "user_interrupt") -> None:
         _cancel_hold()
@@ -462,6 +723,12 @@ def _install_cascade_hooks(
         out_payload = payload
         if ev_type == "user.speech_start":
             _cancel_hold()
+            try:
+                from halolive.engine.prosody import get_backchannel_controller
+
+                get_backchannel_controller().on_speech_start()
+            except Exception:
+                pass
             rms = float(getattr(vad, "last_rms", 0.0) or 0.0)
             prob = float(getattr(vad, "last_prob", 0.0) or 0.0)
             guarded = bool(getattr(vad, "_speaking", False))
@@ -1028,7 +1295,9 @@ def _install_strixlive_branding(app: Any, sparklive_root: Path, *, engine_url: s
             or request.path.startswith("/v1/personal/")
             or request.path.startswith("/v1/connectors")
             or request.path.startswith("/v1/npu/")
-            or request.path in ("/v1/live/voice_ref", "/v1/images/generations")
+            or request.path.startswith("/v1/presence/")
+            or request.path.startswith("/v1/video/")
+            or request.path in ("/v1/live/voice_ref", "/v1/live/listen_feed", "/v1/images/generations")
         ):
             import aiohttp
 

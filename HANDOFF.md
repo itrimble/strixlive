@@ -1,7 +1,7 @@
 # StrixLive Engineering Handoff & Resume Guide
 
 **Repo:** `itrimble/strixlive` (`github.com/itrimble/strixlive` · live site `https://strixlive.remnantsecurity.com/` · local workspace `/Volumes/nas/projects/halolive-0.2`)  
-**Last Updated:** 2026-12-22  
+**Last Updated:** 2026-12-23  
 **Target Hardware:** Bosgame M5 Strix Halo (`strix1` · AMD Ryzen AI Max+ 395 · Radeon 8060S `gfx1151` · 128 GB unified memory · ROCm 10.2.0 / PyTorch `2.15.0+rocm10.2.0`)
 
 Use this document to resume work cleanly in **any** coding harness (Claude Code, Codex, OpenCode, Cursor, Antigravity CLI, etc.) without losing architectural decisions, machine layout, test gates, or verified benchmarks.
@@ -29,6 +29,15 @@ Use this document to resume work cleanly in **any** coding harness (Claude Code,
 ---
 
 ## 3. Current Architecture & What Is Built
+
+### StrixLive v0.4 Realtime Presence & Duplex Stack (`strix1`, 7/7 Verified)
+- **Pillar 1 — Native Reactive Listening (`halolive/video/avatarforcing.py`, `avatarforcing_worker.py`, `/v1/live/listen_feed`):** 2-branch CFG (`[uncond, cond(pink, user_wa, user_motion)]`, `HALOLIVE_AF_U_CFG=1.5`) keeps batch=2 speed & `0 GB` extra VRAM, measured at **`64.61 FPS`** (`154.8 ms`/block, `61.6 FPS` end-to-end with user camera motion).
+- **Pillar 2 — Pipecat Smart Turn v3.2 CPU ONNX (`halolive/turn_detector.py`, `weights/smart-turn-v3/smart-turn-v3.2-cpu.onnx`):** Pure-NumPy Whisper 80-mel extractor (`0.0000` MAE vs HuggingFace `WhisperFeatureExtractor`), runs concurrently with STT in **`19.17 ms` median CPU** (`0%` GPU), `0.9901` complete mean prob vs `0.0199`/`0.0206` mid-sentence cuts.
+- **Pillar 3 — Chatterbox Turbo Token-Chunk Streaming (`halolive/engine/chatterbox_voice.py`, `tts.py`, `backends.py`):** Streams 16-token chunk 0 + 28-token subsequent chunks through 2-step S3Gen with 14 ms cosine crossfade + instant mid-stream barge-in, slashing live Amanda TTFA from **`3,176.6 ms`** → **`389.6 ms` median (`294.9 ms` warm, `8.15×` faster, `0.518 RTF`)** + 0 ms tool-wait visual micro-cues.
+- **Pillar 4 — CPU Visual Presence & NPU Ambient Glance (`halolive/video/presence_tracker.py`, `weights/mediapipe/face_landmarker.task`):** 3.6 MB MediaPipe `FaceLandmarker` (`11.83 ms` median CPU, `0%` iGPU) extracts 478 landmarks, 52 ARKit blendshapes, 3D yaw/pitch gaze, and nod/shake gestures while triggering async `qwen3.5:2b` NPU scene glances on arrival/change.
+- **Pillar 5 — CPU Prosody + Active Backchanneling + Studio Audio Polish (`halolive/engine/prosody.py`, `tts.py`):** **`2.43 ms` CPU** vocal affect cueing into 35B, silent listening nods during long incomplete pauses, and soft-knee RMS loudness leveling + `-54 dBFS` room-tone floor.
+- **Pillar 6 — Client WebGL CAS Sharpening & Living Studio Backdrop (`halolive/ui/modules/08_visual_enhance.js`, `studio_overlay.css`):** Browser-side FidelityFX-style 5-tap CAS shader + warm studio grade + time-of-day backdrop (`0%` server GPU, `third_party/sparklive/` untouched).
+- **Pillar 7 — Hangout / Omni Full-Duplex Router & 3DGS Bridge (`halolive/s2s/duplex_router.py`, `halolive/video/gs3d_bridge.py`, `/v1/presence/status`, `/v1/video/backends`):** Live `cascade | hangout | omni` switching in Settings + `VideoBlockRunner` external 3DGS bridge.
 
 ### Core Live Pipeline & 3-Chip NPU Sidecar (`strix1`)
 - **3-Chip XDNA2 NPU Sidecar & Live Telemetry (`halolive/engine/npu_sidecar.py`, `bin/run-npu-sidecar.sh`):** FastFlowLM (`flm serve qwen3.5:2b -a whisper-v3:turbo --pmode performance --port 13307`, **`1.32 s`** boot) runs async episodic memory summaries, proactive briefings, optional vision, and 0%-iGPU standby Whisper fallback. Default policy is **Hybrid** (`vision_offload: "off"`, `memory_summaries: true`, `proactive_briefings: true`, `stt_mode: "auto"`). Live call/latency counters (`npu_telemetry()`) and sysfs `gpu_busy_pct` surface via `/v1/npu/status`, `/health`, and the **Engine → Stack** drawer. `strixlive.service` runs under `systemd --user`; `flm serve` requires `LimitMEMLOCK=infinity`, so install `/etc/systemd/system/strixlive-npu.service` as a system unit (see `docs/STRIX_HALO_SETUP.md` §4B) because unprivileged `systemd --user` inherits an 8 MB hard memlock cap.
@@ -106,7 +115,7 @@ rsync -az --exclude '__pycache__' --exclude '*.pyc' --exclude '._*' --exclude 'a
   /Volumes/nas/projects/halolive-0.2/HANDOFF.md \
   strix1:~/halolive-0.2/
 
-# 2. Run full test suite on strix1 (latest: 177 passed, 0 failed, rc=0)
+# 2. Run full test suite on strix1 (latest: 190 passed, 0 failed, rc=0)
 ssh strix1 'cd ~/halolive-0.2 && .venv/bin/pytest -q'
 
 # 3. Restart StrixLive cleanly on strix1 (leaves halogen-18102 & flm serve untouched)

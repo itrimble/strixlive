@@ -235,6 +235,46 @@ class EngineHandler(BaseHTTPRequestHandler):
                     },
                 )
                 return
+            if path == "/v1/presence/status":
+                from halolive.engine.chatterbox_voice import chatterbox_stream_stats
+                from halolive.engine.prosody import get_backchannel_controller, last_prosody_status
+                from halolive.engine.tts import tts_health_info
+                from halolive.mind.capabilities import load_capabilities
+                from halolive.s2s.duplex_router import duplex_status
+                from halolive.turn_detector import smart_turn_status
+                from halolive.video.presence_tracker import get_presence_tracker
+
+                af_worker = getattr(self.backend, "_af_worker", None)
+                reactive = (
+                    af_worker.reactive_stats()
+                    if af_worker is not None and hasattr(af_worker, "reactive_stats")
+                    else {"enabled": False, "blocks": 0, "last_ms": None, "queued": 0}
+                )
+                self._json(
+                    200,
+                    {
+                        "ok": True,
+                        "policy": load_capabilities().get("presence") or {},
+                        "reactive_listening": reactive,
+                        "smart_turn": smart_turn_status(),
+                        "tts_streaming": {
+                            **chatterbox_stream_stats(),
+                            "tts": tts_health_info(),
+                        },
+                        "visual_presence": get_presence_tracker().status(),
+                        "prosody": last_prosody_status(),
+                        "backchannel": get_backchannel_controller().status(),
+                        "duplex": duplex_status(),
+                        "amd_verified": False,
+                    },
+                )
+                return
+            if path == "/v1/video/backends":
+                from halolive.video.gs3d_bridge import video_backends_catalog
+
+                active_vb = str(getattr(self.backend, "_video_backend", "none") or "none")
+                self._json(200, video_backends_catalog(active_backend=active_vb))
+                return
             if path == "/v1/motion/v2/status":
                 qs = parse_qs(urlparse(self.path).query)
                 ent = str((qs.get("entity") or [""])[0] or getattr(self.backend, "_entity", active_entity()))
@@ -491,6 +531,47 @@ class EngineHandler(BaseHTTPRequestHandler):
             if path == "/v1/live/barge_in":
                 self._json(200, self.backend.barge_in())
                 return
+            if path == "/v1/live/listen_feed":
+                if hasattr(self.backend, "push_user_listen_audio"):
+                    ctype = str(self.headers.get("Content-Type") or "").lower()
+                    if "json" in ctype:
+                        body = _json_body(raw)
+                        pcm_b64 = str(body.get("pcm16_b64") or "").strip()
+                        frame_b64 = str(body.get("frame_b64") or "").strip() or None
+                        pcm_raw = base64.b64decode(pcm_b64) if pcm_b64 else b""
+                        res = self.backend.push_user_listen_audio(pcm_raw, frame_b64=frame_b64)
+                    else:
+                        res = self.backend.push_user_listen_audio(raw)
+                    self._json(200, res)
+                else:
+                    self._json(200, {"ok": False, "queued": False, "amd_verified": False})
+                return
+            if path == "/v1/presence/frame":
+                from halolive.mind.capabilities import load_capabilities
+                from halolive.video.presence_tracker import get_presence_tracker
+
+                pres = load_capabilities().get("presence") or {}
+                if not pres.get("visual_presence", True):
+                    self._json(200, {"ok": True, "skipped": "disabled", "amd_verified": False})
+                    return
+                ctype = str(self.headers.get("Content-Type") or "").lower()
+                if "json" in ctype:
+                    body = _json_body(raw)
+                    frame_b64 = str(body.get("frame_b64") or body.get("image_b64") or "").strip()
+                    res = get_presence_tracker().observe_frame(
+                        frame_b64,
+                        frame_b64=frame_b64,
+                        allow_npu_glance=bool(pres.get("ambient_npu_glance", True)),
+                    )
+                else:
+                    b64 = base64.b64encode(raw).decode("ascii") if raw else ""
+                    res = get_presence_tracker().observe_frame(
+                        raw,
+                        frame_b64=b64,
+                        allow_npu_glance=bool(pres.get("ambient_npu_glance", True)),
+                    )
+                self._json(200, {**res, "amd_verified": False})
+                return
             if path == "/v1/audio/transcriptions":
                 qs = parse_qs(urlparse(self.path).query)
                 req_backend = str((qs.get("backend") or [""])[0]).strip() or None
@@ -626,6 +707,10 @@ class EngineHandler(BaseHTTPRequestHandler):
 
                 body = _json_body(raw)
                 update_capabilities(body)
+                if isinstance(body.get("presence"), dict) and "reactive_listening" in body["presence"]:
+                    af_worker = getattr(self.backend, "_af_worker", None)
+                    if af_worker is not None and hasattr(af_worker, "set_reactive_listening"):
+                        af_worker.set_reactive_listening(bool(body["presence"]["reactive_listening"]))
                 if body.get("reload_mcp") or "mcp_policies" in body or "search_providers" in body or "permissions" in body:
                     mgr = get_mcp_manager()
                     if body.get("reload_sync"):

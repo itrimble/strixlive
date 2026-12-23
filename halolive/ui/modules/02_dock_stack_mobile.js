@@ -38,6 +38,7 @@
           ["Ears", s.ears],
           ["Mind", s.mind],
           ["NPU", s.npu],
+          ["Presence", s.presence],
           ["Memory", s.memory],
           ["Motion", s.motion],
           ["Portrait Gen", s.portrait_gen],

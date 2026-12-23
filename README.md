@@ -265,22 +265,35 @@ StrixLive splits one 128 GB AMD Strix Halo workstation across **Radeon 8060S iGP
   </tr>
 </table>
 
+### StrixLive v0.4 — 7-Pillar Realtime Presence & Duplex Stack (Dec 23, 2026)
+
+StrixLive v0.4 adds seven zero-contention realtime presence upgrades measured directly on `strix1` ([full benchmark report](docs/benchmarks/2026-12-23-v04-presence-benchmarks.md)):
+
+1. **AvatarForcing Native Reactive Listening (`halolive/video/avatarforcing.py`):** Drives live nods, smiles, and listener attention from incoming user audio (`user_wa`) + optional camera motion (`user_motion`) via 2-branch CFG (`0 GB` extra VRAM) at **`64.61 FPS`** (`154.8 ms` / 10f block, `61.6 FPS` end-to-end).
+2. **Pipecat Smart Turn v3.2 CPU ONNX (`halolive/turn_detector.py`):** ~8 MB INT8 ONNX model (`smart-turn-v3.2-cpu.onnx`) running in **`19.17 ms` median** on 4 Zen 5 CPU threads (`0%` GPU, concurrent with STT = `0 ms` added latency; `0.9901` complete mean prob vs `0.0199`/`0.0206` mid-sentence cuts).
+3. **True Token-Chunk Streaming Voice Cloning (`halolive/engine/chatterbox_voice.py`):** Streams `Chatterbox Turbo` T3 tokens directly into 2-step S3Gen chunks with 14 ms cosine crossfade + instant mid-stream barge-in, cutting live Amanda TTFA from **`3,176.6 ms`** down to **`389.6 ms` median (`294.9 ms` warm) — `8.15× faster`** (`7.475 s` audio across `8` chunks at `0.518 RTF`), plus 0 ms tool-wait visual micro-cues.
+4. **Continuous CPU Visual Presence + Event-Driven XDNA2 NPU Glances (`halolive/video/presence_tracker.py`):** `MediaPipe FaceLandmarker` (3.6 MB XNNPACK CPU, **`11.83 ms` median**, `0%` iGPU) tracks 478 landmarks, 3D head pose yaw/pitch, ARKit smile blendshapes (`0.534`), and nod/shake gestures while triggering async `qwen3.5:2b` NPU ambient scene glances only on arrival or scene change.
+5. **CPU Acoustic Prosody + Active Backchanneling + Studio Audio Polish (`halolive/engine/prosody.py`, `tts.py`):** **`2.43 ms` median CPU** vocal energy/pitch/cadence analyzer feeds tone hints (`excited`/`laughing`/`quiet`/`rushed`) into 35B, triggers non-interrupting listening nods on long incomplete pauses, and levels speech with soft-knee RMS normalization + `-54 dBFS` room-tone continuity.
+6. **Client-Side WebGL CAS Sharpening & Living Studio Backdrop (`halolive/ui/modules/08_visual_enhance.js`):** Browser-side 5-tap Contrast-Adaptive Sharpening shader + warm studio grade + time-of-day ambient lighting (`0%` server GPU, leaving `third_party/sparklive/` untouched).
+7. **Optional Hangout / Omni Full-Duplex Mode + 3DGS Bridge (`halolive/s2s/duplex_router.py`, `halolive/video/gs3d_bridge.py`):** Live `Cascade (81 tools) ↔ Hangout (low-latency banter) ↔ Omni S2S` brain switcher in Settings plus a pluggable `VideoBlockRunner` bridge (`/v1/video/backends`) for external 3DGS talking-head renderers.
+
 ### Measured Benchmarks on `strix1` &amp; `strix2`
 
 All figures below were measured directly on **Bosgame M5 (`strix1` / `strix2`)** running `halogen-qwen4-35b-a3b` + `StrixLive` (`HALOLIVE_AF_NFE=8`, `bf16` flow default; `amd_verified: false`):
 
 | Subsystem | Model / Path | Measured Performance | Unified Memory Footprint |
 |---|---|---|---|
-| **Face Engine** | `AvatarForcing` (**`NFE=8, bf16`** default, `cfg=3.5`, `sharpen=0.12`, `closure_boost=0.65`) | **`61.01 FPS`** (**`163.9 ms`** / 10f chunk) · `NFE=12 fp32`: `49.16 FPS` · `MuseTalk v1.5 bs=8`: `31.17 FPS` | **`2.128 GB`** peak alloc (vs `3.256 GB` MuseTalk `bs=8`) |
+| **Face Engine** | `AvatarForcing` (**`NFE=8, bf16`** default + Reactive Listening) | **`61.01 FPS`** speech · **`64.61 FPS`** reactive listen (`user_wa`+`user_motion`, `0 GB` extra) · `MuseTalk bs=8`: `31.17 FPS` | **`2.128 GB`** peak alloc (vs `3.256 GB` MuseTalk `bs=8`) |
 | **Voice TTS (Default)** | `Kokoro-82M` (`0.9.4`, blended voice) + `speech_norm.py` | **`92.2–161.3 ms`** (`0.032× RTF`) · **`0.13 ms`** A7–A18 norm | **24 / 24 (100%)** Parakeet roundtrips |
-| **Voice TTS (Cloning)** | `Chatterbox Turbo 350M` / `Qwen3-TTS-12Hz-0.6B-Base` | Chatterbox **`2,062 ms` (`0.561× RTF`)** · Qwen3-0.6B ICL **`4,338 ms` (`0.936×`, `-14.4%` w/ `HIPBLASLT=0`)** | Subprocess isolates `ROCBLAS_USE_HIPBLASLT=0` |
-| **Ears (ASR + VAD)** | `Parakeet-TDT-0.6B-v3` + `Silero ONNX` | **`78.9–162.9 ms`** ASR · **`2.9 ms`** live barge-in stop (`0.055 ms/frame` VAD) | Inside engine proc |
+| **Voice TTS (Cloning)** | `Chatterbox Turbo 350M` (**Streaming**) / `Qwen3-TTS-12Hz-0.6B-Base` | Chatterbox stream **`389.6 ms` TTFA (`294.9 ms` warm, `8.15×` faster, `0.518 RTF`)** · Qwen3-0.6B ICL **`4,338 ms` (`-14.4%` w/ `HIPBLASLT=0`)** | Soft-knee RMS leveling + room tone |
+| **Ears (ASR + Turn + Prosody)** | `Parakeet-TDT-0.6B-v3` + `Silero ONNX` + `Smart Turn v3.2` + `Prosody` | **`78.9–162.9 ms`** ASR · **`19.17 ms`** Smart Turn CPU · **`2.43 ms`** prosody CPU · **`2.9 ms`** barge-in | `0%` GPU for Smart Turn &amp; prosody |
+| **Visual Presence &amp; Gaze** | `MediaPipe FaceLandmarker` (CPU XNNPACK) + NPU `qwen3.5:2b` glance | **`11.83 ms` median CPU** (`478` landmarks, 52 ARKit blendshapes, 3D yaw/pitch) + event-triggered NPU glance | `3.6 MB` CPU · `0%` iGPU |
 | **Local LLM &amp; 81 Tools** | `halogen-qwen4-35b-a3b` + `halolive/mind/tools/` + 21 Connectors | **`102–136 tok/s`** · **`12 / 14` CUA** · **49 built-in + 32 MCP tools** (4 servers) | `24.8 GiB` (separate container) |
 | **Projects Search** | SQLite FTS5 (`5,453` docs, `325` repos) | **`0.4–5.0 ms`** (vs. `8,528 ms` SMB tree walk) | `85 MB` disk cache |
 | **Memory Embeddings** | `EmbeddingGemma-2` (CPU `bfloat16`, `768d`) + `SQLite FTS5` | **`30.5–35.2 ms`** encode · **`87.0 ms`** warm recall (**`5.7×–31.3×`** vs NPU) | CPU RAM only |
 | **XDNA2 NPU Sidecar (Hybrid)** | `FastFlowLM` (`qwen3.5:2b` + `whisper-v3:turbo`, default `vision_offload: "off"`) | **`1.32 s`** boot · **`9.1 ms`** 35B TTFT · **`61.6 FPS`** (45s soak) · **`60.3 FPS`** / **`0`** errs / **`+3.74%`** RSS (180s endurance) | `3.8–5.3 GB` RSS · **`0.0–0.7%`** `>=95%` GPU |
 | **Transition Continuity** | DIS Optical Flow (`inset_joins`, `inset_entry_join`, `flow_bridge`) | **`131 ms`** median CPU join · **`0`** &gt;20 px jumps offline | Inside engine proc · RoPE reanchor |
-| **Test Suite** | `pytest` unit, contract, tool, A/V, memory, motion &amp; NPU audits (`strix1`) | **`177 / 177` passing** (`0` failures, `0` skipped, `rc=0`) | CI / local verification |
+| **Test Suite** | `pytest` unit, contract, tool, A/V, memory, motion, NPU &amp; v0.4 presence audits (`strix1`) | **`190 / 190` passing** (`0` failures, `0` skipped, `rc=0`) | CI / local verification |
 | **Motion Forge v2 &amp; Portrait Gen** | `LivePortrait` (`ROCm fp16`) + `ZImagePipeline` subprocess | **`12.3–22.5 s`** offline clip · **`74.3 s`** portrait (`768×768`) | Isolated venvs · **`0 GB` VRAM** kept |
 | **USB Camera &amp; A/V Lab** | Logitech C922 `/dev/video0` MJPEG + 17 V4L2 controls | **`20.3 fps`** live stream (`3.5%` gateway CPU) | Zero-copy passthrough |
 | **Idle Chip Draw** | `HSA_ENABLE_INTERRUPT=1` + 0%-GPU idle cache | **`21 W`** whole-chip (`49–53°C` GPU edge, **`85.1 GiB` free**) | `31.3 GiB` total / `116.4 GiB` |

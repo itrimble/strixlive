@@ -644,6 +644,7 @@ class RocmBackend:
 
         nfe = int(os.environ.get("HALOLIVE_AF_NFE", "8"))
         a_cfg_scale = float(os.environ.get("HALOLIVE_AF_A_CFG", "3.5"))
+        u_cfg_scale = float(os.environ.get("HALOLIVE_AF_U_CFG", "1.5"))
         sharpen = float(os.environ.get("HALOLIVE_AF_SHARPEN", "0.12"))
         closure_boost = float(os.environ.get("HALOLIVE_AF_CLOSURE_BOOST", "0.65"))
         audio_shift_frames = int(os.environ.get("HALOLIVE_AF_AUDIO_SHIFT", "0"))
@@ -664,6 +665,7 @@ class RocmBackend:
             runner = AvatarForcingRunner(
                 nfe=nfe,
                 a_cfg_scale=a_cfg_scale,
+                u_cfg_scale=u_cfg_scale,
                 sharpen=sharpen,
                 closure_boost=closure_boost,
                 audio_shift_frames=audio_shift_frames,
@@ -699,6 +701,39 @@ class RocmBackend:
         worker.wait_ready()
         self._loaded["avatarforcing"] = True
         return worker
+
+    def push_user_listen_audio(
+        self, pcm16_bytes: bytes, *, frame_b64: str | None = None
+    ) -> dict[str, Any]:
+        """Feed live 16 kHz s16le user mic audio (+ optional JPEG frame) into AvatarForcing reactive listening."""
+        if self._video_backend != "avatarforcing" or self._af_worker is None:
+            return {"ok": False, "queued": False, "reason": "avatarforcing_not_active"}
+        if not pcm16_bytes or len(pcm16_bytes) < 3200:
+            return {"ok": False, "queued": False, "reason": "audio_too_short"}
+        import base64
+        import numpy as np
+
+        arr = np.frombuffer(pcm16_bytes[: len(pcm16_bytes) - (len(pcm16_bytes) % 2)], dtype="<i2").astype(
+            np.float32
+        ) / 32768.0
+        rgb_frame: np.ndarray | None = None
+        if frame_b64:
+            try:
+                raw_img = base64.b64decode(frame_b64.split(",", 1)[-1])
+                import cv2
+
+                buf = np.frombuffer(raw_img, dtype=np.uint8)
+                bgr = cv2.imdecode(buf, cv2.IMREAD_COLOR)
+                if bgr is not None:
+                    rgb_frame = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+            except Exception:
+                rgb_frame = None
+        queued = self._af_worker.push_user_listen_audio(arr, user_frame_rgb=rgb_frame)
+        return {
+            "ok": True,
+            "queued": bool(queued),
+            "reactive": self._af_worker.reactive_stats(),
+        }
 
     def _ensure_fh_worker(self) -> Any:
         if self._fh_worker is not None:
@@ -855,19 +890,25 @@ class RocmBackend:
         from halolive.mind.capabilities import load_capabilities
         from halolive.mind.embeddings import get_embedder
         from halolive.mind.tools import tools_stack_summary
+        from halolive.s2s.duplex_router import active_brain_mode
+        from halolive.turn_detector import smart_turn_status
         from halolive.video.liveportrait_forge import liveportrait_available
 
+        caps_all = load_capabilities()
         npu_st = npu_status()
-        npu_cfg = load_capabilities().get("npu") or {}
+        npu_cfg = caps_all.get("npu") or {}
+        pres_cfg = caps_all.get("presence") or {}
+        st_info = smart_turn_status()
         stt_mode = os.environ.get("HALOLIVE_STT_BACKEND", "").strip().lower()
         if not stt_mode:
             stt_mode = str(npu_cfg.get("stt_mode") or "auto").strip().lower() if npu_cfg.get("enabled", True) else "parakeet"
+        st_tag = " + Smart Turn v3" if (pres_cfg.get("smart_turn", True) and st_info.get("available")) else ""
         if stt_mode == "npu" and npu_st.get("has_asr"):
-            ears_label = "Whisper-V3-Turbo (XDNA2 NPU · 0% iGPU) + Silero VAD"
+            ears_label = f"Whisper-V3-Turbo (XDNA2 NPU · 0% iGPU) + Silero VAD{st_tag}"
         elif npu_st.get("has_asr") and stt_mode == "auto":
-            ears_label = "Parakeet-TDT-0.6B-v3 (ROCm) + Whisper-V3-Turbo (NPU fallback)"
+            ears_label = f"Parakeet-TDT-0.6B-v3 (ROCm) + NPU fallback{st_tag}"
         else:
-            ears_label = "Parakeet-TDT-0.6B-v3 + Silero VAD"
+            ears_label = f"Parakeet-TDT-0.6B-v3 + Silero VAD{st_tag}"
 
         lp_ready = liveportrait_available()
         emb_st = get_embedder().status()
@@ -890,13 +931,26 @@ class RocmBackend:
         from halolive.video.portrait_gen import default_image_gen_dir, portrait_gen_available
 
         image_gen_ready = portrait_gen_available()
+        pres_bits: list[str] = []
+        if pres_cfg.get("reactive_listening", True) and self._video_backend == "avatarforcing":
+            pres_bits.append("Reactive Listen")
+        if pres_cfg.get("streaming_tts", True) and t_backend == "chatterbox":
+            pres_bits.append("Stream TTS")
+        if pres_cfg.get("visual_presence", True):
+            pres_bits.append("CPU Gaze/Affect")
+        if pres_cfg.get("prosody_affect", True):
+            pres_bits.append("Prosody")
+        b_mode = active_brain_mode()
+        if b_mode != "cascade":
+            pres_bits.append(f"Mode:{b_mode}")
         stack_info = {
             "host": f"{hostname} (Ryzen AI Max+ 395 · gfx1151)" if hip else f"{hostname} (cpu)",
             "face": face_label,
-            "voice": voice_label,
+            "voice": voice_label + (" · streaming" if (t_backend == "chatterbox" and pres_cfg.get("streaming_tts", True)) else ""),
             "ears": ears_label,
-            "mind": mind_label,
+            "mind": mind_label + (f" · {b_mode}" if b_mode != "cascade" else ""),
             "npu": npu_stack_label(),
+            "presence": " · ".join(pres_bits) if pres_bits else "Standard",
             "memory": mem_label,
             "motion": motion_label,
             "camera": "Browser WebRTC",
@@ -998,6 +1052,7 @@ class RocmBackend:
                     "enabled": self._video_backend == "avatarforcing",
                     "spec": AVATARFORCING_SPEC,
                     "last_stats": self._af_worker.last_stats if self._af_worker is not None else None,
+                    "reactive_listen": self._af_worker.reactive_stats() if self._af_worker is not None else None,
                     "amd_verified": False,
                 },
                 "fish": {
@@ -1041,7 +1096,9 @@ class RocmBackend:
             clean_for_tts,
             extract_gesture_cue,
             split_streaming_clauses,
+            streaming_tts_enabled,
             synthesize_pcm as tts_synthesize_pcm,
+            synthesize_pcm_stream as tts_synthesize_pcm_stream,
             tts_health_info,
         )
 
@@ -1081,16 +1138,72 @@ class RocmBackend:
 
         worker = self._active_video_worker()
         if worker is not None:
+            use_stream = streaming_tts_enabled(tts_name)
             first_max = max(24, int(os.environ.get("HALOLIVE_TTS_FIRST_CLAUSE_CHARS", "55")))
             clauses = (
-                split_streaming_clauses(cleaned, first_max_chars=first_max)
-                if tts_name != "kokoro" and os.environ.get("HALOLIVE_TTS_CLAUSE_SPLIT", "1").strip() != "0"
-                else [cleaned]
+                [cleaned]
+                if use_stream
+                else (
+                    split_streaming_clauses(cleaned, first_max_chars=first_max)
+                    if tts_name != "kokoro" and os.environ.get("HALOLIVE_TTS_CLAUSE_SPLIT", "1").strip() != "0"
+                    else [cleaned]
+                )
             )
-            with worker.prioritize_tts():
-                pcm44, pcm16 = tts_synthesize_pcm(clauses[0], mood=mood, backend=tts_name)
-            total_frames = worker.enqueue_speech(pcm44, pcm16) if pcm44 else 0
-            if len(clauses) > 1:
+            streamed_chunks = 0
+            if use_stream:
+                import queue as _queue
+
+                first_q: _queue.Queue[tuple[str, Any]] = _queue.Queue(maxsize=1)
+
+                def _should_stop() -> bool:
+                    with self._lock:
+                        return self._speak_gen != speak_gen
+
+                def _bg_stream() -> None:
+                    sent_first = False
+                    try:
+                        with worker.prioritize_tts():
+                            for idx, (c44, c16) in enumerate(
+                                tts_synthesize_pcm_stream(
+                                    cleaned,
+                                    mood=mood,
+                                    backend=tts_name,
+                                    should_stop=_should_stop,
+                                )
+                            ):
+                                if _should_stop():
+                                    break
+                                if idx == 0:
+                                    sent_first = True
+                                    first_q.put(("chunk", (c44, c16)))
+                                else:
+                                    if c44:
+                                        worker.enqueue_speech(c44, c16)
+                        if not sent_first:
+                            first_q.put(("empty", None))
+                    except Exception as exc:
+                        if not sent_first:
+                            first_q.put(("error", exc))
+
+                threading.Thread(target=_bg_stream, daemon=True, name="halolive-tts-stream").start()
+                kind, payload = first_q.get(timeout=45.0)
+                if kind == "error":
+                    # Graceful fallback to non-streaming synthesis if streaming fails.
+                    use_stream = False
+                    with worker.prioritize_tts():
+                        pcm44, pcm16 = tts_synthesize_pcm(clauses[0], mood=mood, backend=tts_name)
+                    total_frames = worker.enqueue_speech(pcm44, pcm16) if pcm44 else 0
+                elif kind == "chunk" and payload is not None:
+                    c44, c16 = payload
+                    total_frames = worker.enqueue_speech(c44, c16) if c44 else 0
+                    streamed_chunks = 1
+                else:
+                    total_frames = 0
+            else:
+                with worker.prioritize_tts():
+                    pcm44, pcm16 = tts_synthesize_pcm(clauses[0], mood=mood, backend=tts_name)
+                total_frames = worker.enqueue_speech(pcm44, pcm16) if pcm44 else 0
+            if not use_stream and len(clauses) > 1:
                 tail_clauses = list(clauses[1:])
 
                 def _bg_tail() -> None:
@@ -1115,7 +1228,9 @@ class RocmBackend:
             if tts_name == "kokoro":
                 self._loaded["kokoro"] = True
             info = tts_health_info()
-            if total_frames > 0:
+            if use_stream and len(caption_text) > 0:
+                duration_ms = max(800, int((len(caption_text) / 14.5) * 1000))
+            elif total_frames > 0:
                 base_ms = (total_frames / FPS) * 1000.0
                 if len(clauses) > 1 and len(clauses[0]) > 0:
                     duration_ms = round(base_ms * (len(cleaned) / max(1, len(clauses[0]))))
@@ -1132,6 +1247,8 @@ class RocmBackend:
                 "queued": True,
                 "frames": total_frames,
                 "clauses": len(clauses),
+                "streaming": bool(use_stream),
+                "streamed_chunks": streamed_chunks,
                 "mood": mood,
                 "chars": len(cleaned),
                 "spoken_text": caption_text,

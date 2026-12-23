@@ -676,5 +676,5 @@ def test_tailscale_https_helper_and_mic_fallback(monkeypatch) -> None:
 
     mod_dir = Path(__file__).resolve().parent.parent / "halolive" / "ui" / "modules"
     mods = sorted(p.name for p in mod_dir.glob("*.js"))
-    assert len(mods) == 7 and mods[0].startswith("01_") and mods[-1].startswith("07_")
+    assert len(mods) == 8 and mods[0].startswith("01_") and mods[-1].startswith("08_")
     assert gateway_launcher._PIP_ENHANCE_JS.startswith("<script>\n(() => {")

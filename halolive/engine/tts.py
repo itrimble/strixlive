@@ -346,6 +346,74 @@ def clean_for_tts(text: str, backend: str | None = None) -> str:
     return cleaned
 
 
+def polish_speech_audio(
+    wav: np.ndarray,
+    *,
+    sample_rate: int = 24000,
+    target_rms_db: float = -20.0,
+    peak_limit_db: float = -1.0,
+    add_room_tone: bool = True,
+    room_tone_db: float = -54.0,
+) -> np.ndarray:
+    """Gentle loudness leveling + subtle room-tone continuity for natural studio presence.
+
+    Levels active speech RMS toward ``target_rms_db`` (clamped to +-6 dB gain so
+    whispers/soft lines stay gentle), applies soft-knee peak limiting at
+    ``peak_limit_db``, and adds an imperceptible 1/f room-tone floor so pauses
+    between clauses never sound vacuum-gated.
+    """
+    mono = np.asarray(wav, dtype=np.float32).reshape(-1)
+    if mono.size == 0:
+        return mono
+    mono = np.nan_to_num(mono, nan=0.0, posinf=1.0, neginf=-1.0)
+    # Active-sample RMS ignores digital silence so quiet gaps don't over-boost gain.
+    active = mono[np.abs(mono) > 0.008]
+    if active.size >= max(160, int(0.02 * sample_rate)):
+        rms = float(np.sqrt(np.mean(active * active) + 1e-12))
+        target_rms = 10.0 ** (target_rms_db / 20.0)
+        gain = target_rms / max(rms, 1e-6)
+        gain = max(0.5, min(2.0, gain))  # +-6 dB cap
+        mono = mono * gain
+    peak_limit = 10.0 ** (peak_limit_db / 20.0)
+    peak = float(np.max(np.abs(mono)))
+    if peak > peak_limit:
+        # Soft-knee tanh limiting above 0.75 * peak_limit preserves transient warmth.
+        knee = peak_limit * 0.75
+        excess = np.maximum(0.0, np.abs(mono) - knee)
+        headroom = max(1e-4, peak_limit - knee)
+        shaped = knee + headroom * np.tanh(excess / headroom)
+        mono = np.sign(mono) * np.where(np.abs(mono) > knee, shaped, np.abs(mono))
+    if add_room_tone and mono.size >= 64:
+        rng = np.random.default_rng(int(mono.size) & 0xFFFF)
+        white = rng.standard_normal(mono.size).astype(np.float32)
+        # Lightweight 1-pole low-pass approximates pink room tone in <0.1 ms.
+        tone = np.empty_like(white)
+        acc = 0.0
+        for i in range(0, min(white.size, 256)):
+            acc = 0.92 * acc + 0.08 * float(white[i])
+            tone[i] = acc
+        if white.size > 256:
+            # Vectorized short-block smoothing for the rest
+            k = np.array([0.1, 0.2, 0.4, 0.2, 0.1], dtype=np.float32)
+            tone[256:] = np.convolve(white[256:], k, mode="same")
+        t_rms = float(np.sqrt(np.mean(tone * tone) + 1e-12))
+        target_floor = 10.0 ** (room_tone_db / 20.0)
+        mono = mono + tone * (target_floor / max(t_rms, 1e-9))
+    return np.clip(mono, -1.0, 1.0).astype(np.float32, copy=False)
+
+
+def _audio_polish_enabled() -> bool:
+    if os.environ.get("HALOLIVE_AUDIO_POLISH", "1").strip() == "0":
+        return False
+    try:
+        from halolive.mind.capabilities import load_capabilities
+
+        pres = load_capabilities().get("presence") or {}
+        return bool(pres.get("audio_polish", True))
+    except Exception:
+        return True
+
+
 def resample_24k_to_44k_16k(wav_24k: np.ndarray) -> tuple[bytes, np.ndarray]:
     """Convert 24 kHz mono float32 waveform to (44.1 kHz s16le bytes, 16 kHz float32 array)."""
     from scipy.signal import resample_poly
@@ -354,6 +422,8 @@ def resample_24k_to_44k_16k(wav_24k: np.ndarray) -> tuple[bytes, np.ndarray]:
     if mono.size == 0:
         return b"", np.zeros(0, dtype=np.float32)
     mono = np.nan_to_num(mono, nan=0.0, posinf=1.0, neginf=-1.0)
+    if _audio_polish_enabled():
+        mono = polish_speech_audio(mono, sample_rate=24000)
     mono = np.clip(mono, -1.0, 1.0)
 
     pcm_44k = resample_poly(mono, 147, 80).astype(np.float32, copy=False)
@@ -484,6 +554,69 @@ def synthesize_pcm(
     return pcm44, pcm16
 
 
+def streaming_tts_enabled(backend: str | None = None) -> bool:
+    """Return True when true token-chunk streaming TTS is active for the selected backend."""
+    if os.environ.get("HALOLIVE_TTS_STREAMING", "1").strip() == "0":
+        return False
+    resolved = active_tts_backend(backend)
+    if resolved != "chatterbox":
+        return False
+    try:
+        from halolive.mind.capabilities import load_capabilities
+
+        pres = load_capabilities().get("presence") or {}
+        return bool(pres.get("streaming_tts", True))
+    except Exception:
+        return True
+
+
+def synthesize_pcm_stream(
+    text: str,
+    *,
+    mood: str = "warm",
+    backend: str | None = None,
+    should_stop: Any = None,
+):
+    """Yield ``(pcm44_bytes, pcm16_f32)`` chunks incrementally when supported, else single chunk."""
+    resolved = active_tts_backend(backend)
+    segments = split_pause_segments(text)
+    t0 = time.perf_counter()
+    first_chunk_ms: float | None = None
+    total_bytes = 0
+
+    if resolved == "chatterbox" and streaming_tts_enabled("chatterbox") and len(segments) == 1 and segments[0][1] == 0.0:
+        from halolive.engine.chatterbox_voice import synthesize_pcm_stream as cb_stream
+
+        cleaned = clean_for_tts(segments[0][0], backend="chatterbox")
+        if not cleaned:
+            return
+        for pcm44, pcm16 in cb_stream(cleaned, mood=mood, should_stop=should_stop):
+            if should_stop is not None and should_stop():
+                break
+            if pcm44:
+                if first_chunk_ms is None:
+                    first_chunk_ms = (time.perf_counter() - t0) * 1000.0
+                total_bytes += len(pcm44)
+                yield pcm44, pcm16
+        dt_ms = (time.perf_counter() - t0) * 1000.0
+        audio_s = (total_bytes / 2.0) / 44100.0 if total_bytes else 0.0
+        rtf = (dt_ms / 1000.0) / max(audio_s, 1e-6) if audio_s > 0.0 else None
+        with _STATS_LOCK:
+            _LAST_STATS["backend"] = resolved
+            _LAST_STATS["last_tts_ms"] = round(first_chunk_ms if first_chunk_ms is not None else dt_ms, 1)
+            _LAST_STATS["last_tts_total_ms"] = round(dt_ms, 1)
+            _LAST_STATS["last_audio_s"] = round(audio_s, 3)
+            _LAST_STATS["last_rtf"] = round(rtf, 3) if rtf is not None else None
+            _LAST_STATS["streaming"] = True
+        return
+
+    pcm44, pcm16 = synthesize_pcm(text, mood=mood, backend=resolved)
+    with _STATS_LOCK:
+        _LAST_STATS["streaming"] = False
+    if pcm44:
+        yield pcm44, pcm16
+
+
 def warmup_tts() -> dict[str, Any]:
     resolved = active_tts_backend()
     synthesize_pcm("Hello.", mood="warm", backend=resolved)
@@ -523,6 +656,8 @@ def tts_health_info() -> dict[str, Any]:
         "kokoro_speed": kokoro_speed,
         "license": lic,
         "last_tts_ms": stats.get("last_tts_ms"),
+        "last_tts_total_ms": stats.get("last_tts_total_ms"),
         "last_audio_s": stats.get("last_audio_s"),
         "last_rtf": stats.get("last_rtf"),
+        "streaming": bool(stats.get("streaming", False)),
     }

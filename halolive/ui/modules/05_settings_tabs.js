@@ -164,6 +164,46 @@
         </div>`;
       }
 
+      if (filterMatch("presence reactive listening smart turn streaming tts gaze affect prosody backchannel webgl backdrop hangout omni duplex v0.4")) {
+        const pres = caps.presence || {};
+        const bMode = String(pres.brain_mode || "cascade");
+        const pRows = [
+          ["reactive_listening", "Reactive Listening (AvatarForcing)", "Drive live nods, smiles, and listener attention from your voice & webcam (0 GB extra VRAM)"],
+          ["smart_turn", "Smart Turn v3.2 Endpointing", "8 MB CPU ONNX semantic+prosodic turn detection replaces fixed silence timeouts"],
+          ["streaming_tts", "Streaming Voice Cloning TTS", "Incremental Chatterbox Turbo token-chunk streaming cuts first-audio wait dramatically"],
+          ["visual_presence", "CPU Visual Presence & Gaze", "Low-Hz CPU face, gaze, smile, and nod/shake awareness (0% GPU)"],
+          ["ambient_npu_glance", "Ambient NPU Scene Glance", "Event-triggered XDNA2 NPU qwen3.5:2b glance on arrival or scene changes (0% iGPU)"],
+          ["prosody_affect", "Voice Prosody & Affect Cues", "Detect excited, quiet, laughing, or rushed tone on CPU to guide natural responses"],
+          ["active_backchannel", "Active Listening Nods", "Trigger subtle non-interrupting nods when you pause mid-thought during long turns"],
+          ["audio_polish", "Studio Audio Leveling", "Soft-knee RMS loudness normalization and subtle room-tone floor continuity"],
+          ["webgl_enhance", "Client WebGL CAS Sharpening", "Browser-side contrast-adaptive sharpening + warm studio grade (0% server GPU)"],
+          ["ambient_backdrop", "Living Studio Backdrop", "Time-of-day ambient lighting behind the avatar portrait"],
+        ];
+        bodyHtml += `<div class="strix-acc-list" style="margin-top:14px;">
+          <div class="strix-acc-row">
+            <div>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <strong>Realtime Presence &amp; Duplex (v0.4)</strong>
+                <span class="strix-pill ok">7 Pillars Active</span>
+              </div>
+              <small>Conversational brain mode and realtime presence pipeline controls</small>
+            </div>
+            <select class="strix-acc-sel" data-pres-sel="brain_mode">
+              <option value="cascade" ${bMode === "cascade" ? "selected" : ""}>Cascade: 35B + 81 Tools (Default)</option>
+              <option value="hangout" ${bMode === "hangout" ? "selected" : ""}>Hangout: Low-Latency Banter</option>
+              <option value="omni" ${bMode === "omni" ? "selected" : ""}>Omni / Full-Duplex S2S Bridge</option>
+            </select>
+          </div>
+          ${pRows.map(([k, title, desc]) => {
+            const on = pres[k] !== false;
+            return `<div class="strix-acc-row">
+              <div><strong>${escHtml(title)}</strong><small>${escHtml(desc)}</small></div>
+              <button type="button" class="strix-pill ${on ? "ok" : "off"}" data-pres-bool="${k}">${on ? "Enabled" : "Off"}</button>
+            </div>`;
+          }).join("")}
+        </div>`;
+      }
+
       const bashMode = String(perms.bash_access || "ask");
       if (filterMatch("full bash access shell terminal command advanced warning")) {
         const bashBadgeCls = bashMode === "full" ? "danger" : (bashMode === "off" ? "off" : "warn");
@@ -536,6 +576,24 @@
       sel.addEventListener("change", () => {
         const k = sel.dataset.npuSel;
         postCaps({ npu: { [k]: sel.value } });
+      });
+    });
+    main.querySelectorAll("[data-pres-bool]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const k = btn.dataset.presBool;
+        const curPres = caps.presence || {};
+        const curVal = curPres[k] !== undefined ? Boolean(curPres[k]) : true;
+        const nextVal = !curVal;
+        postCaps({ presence: { [k]: nextVal } });
+        window.dispatchEvent(new CustomEvent("strix:presence-updated", { detail: { ...curPres, [k]: nextVal } }));
+      });
+    });
+    main.querySelectorAll("[data-pres-sel]").forEach((sel) => {
+      sel.addEventListener("change", () => {
+        const k = sel.dataset.presSel;
+        const curPres = caps.presence || {};
+        postCaps({ presence: { [k]: sel.value } });
+        window.dispatchEvent(new CustomEvent("strix:presence-updated", { detail: { ...curPres, [k]: sel.value } }));
       });
     });
     const npuRefBtn = document.getElementById("strixNpuRefreshBtn");
