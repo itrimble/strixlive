@@ -9,6 +9,16 @@ function wire(client) {
   let capTick = null;
   let anchorWaitTimer = null;
 
+  function setPresenceState(nextState) {
+    const clean = String(nextState || "idle");
+    if (document.body.dataset.strixState === clean) return;
+    document.body.dataset.strixState = clean;
+    try {
+      window.dispatchEvent(new CustomEvent("strix:state", { detail: { state: clean } }));
+    } catch {}
+  }
+  setPresenceState("idle");
+
   function clearCapSchedule() {
     if (capTick) { clearInterval(capTick); capTick = null; }
     if (anchorWaitTimer) { clearTimeout(anchorWaitTimer); anchorWaitTimer = null; }
@@ -73,6 +83,11 @@ function wire(client) {
     const wasSpeaking = speakingNow;
     speakingNow = t.state === "speaking";
     document.body.classList.toggle("speaking", speakingNow);
+    if (speakingNow) {
+      setPresenceState("speaking");
+    } else if (wasSpeaking && document.body.dataset.strixState === "speaking") {
+      setPresenceState("idle");
+    }
     if (speakingNow && !wasSpeaking && !activeSeg && capQueue.length) {
       beginActiveSegment();
     } else if (!speakingNow && wasSpeaking && !activeSeg && !capQueue.length && lastSpokenText) {
@@ -82,15 +97,16 @@ function wire(client) {
   });
   client.addEventListener("state", (e) => {
     const st = e.detail?.state;
-    if (st === "failed" || st === "disconnected") { resetCaptions(); setLive("bad", "Connection lost"); }
+    if (st === "failed" || st === "disconnected") { resetCaptions(); setPresenceState("idle"); setLive("bad", "Connection lost"); }
   });
   client.addEventListener("event", (e) => {
     const ev = e.detail || {};
-    if (ev.type === "user.speech_start") { resetCaptions(); setCaption("…", { you: true }); }
-    else if (ev.type === "user.transcript" && ev.text) { resetCaptions(); setCaption(ev.text, { you: true }); }
-    else if (ev.type === "assistant.barge_in") { resetCaptions({ hide: true }); }
+    if (ev.type === "user.speech_start") { resetCaptions(); setPresenceState("listening"); setCaption("…", { you: true }); }
+    else if (ev.type === "user.transcript" && ev.text) { resetCaptions(); setPresenceState("thinking"); setCaption(ev.text, { you: true }); }
+    else if (ev.type === "assistant.barge_in") { resetCaptions({ hide: true }); setPresenceState("listening"); }
     else if (ev.type === "assistant.speak_segment") {
       if (ev.index === 0) resetCaptions();
+      setPresenceState("speaking");
       sawSpeakSegment = true;
       const clean = spoken(ev.spoken_text || ev.text || "");
       if (clean) {
@@ -104,12 +120,14 @@ function wire(client) {
     else if (ev.type === "assistant.text_delta" && ev.text) {
       saidDelta += ev.text;
       if (!sawSpeakSegment && !capQueue.length && !activeSeg) {
+        setPresenceState("thinking");
         const clean = spoken(saidDelta);
         if (clean) setCaption(clean);
       }
     }
     else if (ev.type === "assistant.turn_end") {
       turnEnded = true;
+      if (!speakingNow && !activeSeg && !capQueue.length) setPresenceState("idle");
       if (!sawSpeakSegment && ev.text) {
         setCaption(spoken(ev.text), { fade: 5000 });
         saidDelta = "";

@@ -168,7 +168,15 @@ Captured locally against an isolated synthetic demo workspace (`strix1` · `gfx1
       <br>
       <sub>Subject decks, quizzes, git diffs, and error breakdowns displayed on stage while narrated aloud cleanly.</sub>
     </td>
-    <td width="50%" align="center" valign="top"></td>
+    <td width="50%" align="center" valign="top">
+      <a href="docs/assets/ui/ui-presence-settings.png">
+        <img src="docs/assets/ui/ui-presence-settings.png" alt="StrixLive v0.4 Realtime Presence and Duplex Settings tab with 4-card live telemetry, 294 ms streaming voice, WebGL CAS slider, and Hangout mode" width="100%">
+      </a>
+      <br>
+      <strong>Realtime Presence &amp; Duplex Control Center (v0.4)</strong>
+      <br>
+      <sub>Live 4-card telemetry (<code>294 ms</code> streaming voice, Reactive Listen, Smart Turn v3.2, MediaPipe gaze), WebGL CAS sharpness slider, living studio lighting, and one-click <code>Cascade / Hangout</code> mode switching.</sub>
+    </td>
   </tr>
 </table>
 

@@ -73,6 +73,34 @@
   const stageCloseEl = document.getElementById("strixStageClose");
   if (stageCloseEl) stageCloseEl.addEventListener("click", () => { stageCard.hidden = true; });
 
+  // Polished keyboard ergonomics: Esc closes Settings/Stage, M toggles mic, Shift+Space triggers barge-in.
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      if (accModal && !accModal.hidden) {
+        stopAvTestStreams();
+        accModal.hidden = true;
+        e.preventDefault();
+        return;
+      }
+      if (stageCard && !stageCard.hidden) {
+        stageCard.hidden = true;
+        e.preventDefault();
+        return;
+      }
+    }
+    const tag = String(e.target && e.target.tagName || "").toUpperCase();
+    const editing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || Boolean(e.target && e.target.isContentEditable);
+    if (editing || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (document.body.dataset.scene !== "call") return;
+    if ((e.key === "m" || e.key === "M") && accModal && accModal.hidden) {
+      const micBtn = document.getElementById("bMic");
+      if (micBtn) { micBtn.click(); e.preventDefault(); }
+    } else if (e.code === "Space" && e.shiftKey && accModal && accModal.hidden) {
+      e.preventDefault();
+      fetch("/v1/live/barge_in", { method: "POST" }).catch(() => {});
+    }
+  });
+
   async function pollApprovals() {
     if (document.hidden) return;
     try {

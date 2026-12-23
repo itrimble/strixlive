@@ -11,6 +11,7 @@
     const keys = caps.keys || {};
     const titles = {
       permissions: "Permissions",
+      presence: "Realtime Presence & Duplex (v0.4)",
       av: "Audio & Video Test",
       connectors: "Connectors",
       folders: "Shared Folders & Project RAG",
@@ -20,6 +21,7 @@
     };
 
     const subs = {
+      presence: "Tune reactive listening, Smart Turn v3.2, streaming voice cloning, gaze awareness, WebGL CAS & Hangout mode",
       folders: "Index approved local folders into private SQLite FTS5 project search (read-only)",
       tutor: "Generate structured lessons, speaker notes, and interactive quizzes on any topic",
       agents: "Launch Claude Code or Codex tasks inside isolated git worktrees",
@@ -37,6 +39,31 @@
           <button type="button" class="strix-btn-dark" id="strixMcpReloadBtn">Reload MCP</button>
           <button type="button" class="strix-btn-dark" id="strixConnRefresh">Refresh</button>
           <button type="button" class="strix-btn-white" id="strixConnAddBtn">Add</button>
+        </div>
+        <button type="button" class="strix-acc-close" id="strixAccCloseBtn">&times;</button>
+      </div>`;
+    } else if (curAccTab === "presence") {
+      if (!presStatusCache) {
+        presStatusCache = await fetch("/v1/presence/status").then((r) => (r.ok ? r.json() : null)).catch(() => null);
+      }
+      const pres = caps.presence || {};
+      const activeCount = [
+        pres.reactive_listening !== false,
+        pres.smart_turn !== false,
+        pres.streaming_tts !== false,
+        pres.visual_presence !== false,
+        pres.prosody_affect !== false,
+        pres.webgl_enhance !== false,
+        true,
+      ].filter(Boolean).length;
+      bodyHtml += `<div class="strix-acc-top strix-acc-top-conn">
+        <div class="strix-acc-title-wrap">
+          <h2>Realtime Presence &amp; Duplex (v0.4)</h2>
+          <p class="strix-acc-sub">${escHtml(subs.presence)}</p>
+        </div>
+        <div class="strix-conn-actions">
+          <span class="strix-pill ok">${activeCount} / 7 Pillars</span>
+          <button type="button" class="strix-btn-dark" id="strixPresRefreshBtn">Refresh</button>
         </div>
         <button type="button" class="strix-acc-close" id="strixAccCloseBtn">&times;</button>
       </div>`;
@@ -164,46 +191,6 @@
         </div>`;
       }
 
-      if (filterMatch("presence reactive listening smart turn streaming tts gaze affect prosody backchannel webgl backdrop hangout omni duplex v0.4")) {
-        const pres = caps.presence || {};
-        const bMode = String(pres.brain_mode || "cascade");
-        const pRows = [
-          ["reactive_listening", "Reactive Listening (AvatarForcing)", "Drive live nods, smiles, and listener attention from your voice & webcam (0 GB extra VRAM)"],
-          ["smart_turn", "Smart Turn v3.2 Endpointing", "8 MB CPU ONNX semantic+prosodic turn detection replaces fixed silence timeouts"],
-          ["streaming_tts", "Streaming Voice Cloning TTS", "Incremental Chatterbox Turbo token-chunk streaming cuts first-audio wait dramatically"],
-          ["visual_presence", "CPU Visual Presence & Gaze", "Low-Hz CPU face, gaze, smile, and nod/shake awareness (0% GPU)"],
-          ["ambient_npu_glance", "Ambient NPU Scene Glance", "Event-triggered XDNA2 NPU qwen3.5:2b glance on arrival or scene changes (0% iGPU)"],
-          ["prosody_affect", "Voice Prosody & Affect Cues", "Detect excited, quiet, laughing, or rushed tone on CPU to guide natural responses"],
-          ["active_backchannel", "Active Listening Nods", "Trigger subtle non-interrupting nods when you pause mid-thought during long turns"],
-          ["audio_polish", "Studio Audio Leveling", "Soft-knee RMS loudness normalization and subtle room-tone floor continuity"],
-          ["webgl_enhance", "Client WebGL CAS Sharpening", "Browser-side contrast-adaptive sharpening + warm studio grade (0% server GPU)"],
-          ["ambient_backdrop", "Living Studio Backdrop", "Time-of-day ambient lighting behind the avatar portrait"],
-        ];
-        bodyHtml += `<div class="strix-acc-list" style="margin-top:14px;">
-          <div class="strix-acc-row">
-            <div>
-              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                <strong>Realtime Presence &amp; Duplex (v0.4)</strong>
-                <span class="strix-pill ok">7 Pillars Active</span>
-              </div>
-              <small>Conversational brain mode and realtime presence pipeline controls</small>
-            </div>
-            <select class="strix-acc-sel" data-pres-sel="brain_mode">
-              <option value="cascade" ${bMode === "cascade" ? "selected" : ""}>Cascade: 35B + 81 Tools (Default)</option>
-              <option value="hangout" ${bMode === "hangout" ? "selected" : ""}>Hangout: Low-Latency Banter</option>
-              <option value="omni" ${bMode === "omni" ? "selected" : ""}>Omni / Full-Duplex S2S Bridge</option>
-            </select>
-          </div>
-          ${pRows.map(([k, title, desc]) => {
-            const on = pres[k] !== false;
-            return `<div class="strix-acc-row">
-              <div><strong>${escHtml(title)}</strong><small>${escHtml(desc)}</small></div>
-              <button type="button" class="strix-pill ${on ? "ok" : "off"}" data-pres-bool="${k}">${on ? "Enabled" : "Off"}</button>
-            </div>`;
-          }).join("")}
-        </div>`;
-      }
-
       const bashMode = String(perms.bash_access || "ask");
       if (filterMatch("full bash access shell terminal command advanced warning")) {
         const bashBadgeCls = bashMode === "full" ? "danger" : (bashMode === "off" ? "off" : "warn");
@@ -235,6 +222,106 @@
         }
         bodyHtml += `</div>`;
       }
+    } else if (curAccTab === "presence") {
+      const pres = caps.presence || {};
+      const ps = presStatusCache || {};
+      const rl = ps.reactive_listening || {};
+      const st = ps.smart_turn || {};
+      const ts = (ps.tts_streaming && ps.tts_streaming.tts) || {};
+      const vp = ps.visual_presence || {};
+      const bMode = String(pres.brain_mode || "cascade");
+      const sharpPct = Math.round((pres.webgl_sharpness != null ? Number(pres.webgl_sharpness) : 0.34) * 100);
+      const bdTheme = String(pres.backdrop_theme || "auto");
+
+      const rlVal = rl.last_ms ? `${Math.round(10000 / Math.max(1, rl.last_ms))} FPS` : (rl.enabled ? "Armed" : "Off");
+      const rlSub = rl.blocks ? `${rl.blocks} blocks · ${rl.last_ms} ms` : "AvatarForcing 2-branch CFG";
+      const stVal = st.last_ms ? `${st.last_ms} ms` : (st.available ? "Ready" : "Fallback");
+      const stSub = st.calls ? `${st.complete || 0} done · ${st.incomplete || 0} hold` : "8 MB INT8 CPU ONNX · 0% GPU";
+      const tsVal = ts.last_tts_ms ? `${Math.round(ts.last_tts_ms)} ms` : (ts.streaming ? "Streaming" : "Ready");
+      const tsSub = ts.last_rtf ? `${ts.backend || "tts"} · ${ts.last_rtf}× RTF` : `${ts.backend || "chatterbox"} token-chunk`;
+      const vpVal = vp.user_present ? (vp.looking_at_avatar ? "Looking" : "Present") : (vp.landmarker_available ? "Standby" : "Off");
+      const vpSub = vp.last_frame_ms
+        ? `${vp.last_frame_ms} ms CPU · smile ${Math.round((vp.smile_score || 0) * 100)}%`
+        : "MediaPipe 478-pt CPU · 0% GPU";
+
+      bodyHtml += `<div class="strix-pres-grid">
+        <div class="strix-pres-card"><span class="strix-pres-k">Reactive Listen</span><strong class="strix-pres-v">${escHtml(rlVal)}</strong><small>${escHtml(rlSub)}</small></div>
+        <div class="strix-pres-card"><span class="strix-pres-k">Smart Turn v3.2</span><strong class="strix-pres-v">${escHtml(stVal)}</strong><small>${escHtml(stSub)}</small></div>
+        <div class="strix-pres-card"><span class="strix-pres-k">Streaming Voice</span><strong class="strix-pres-v">${escHtml(tsVal)}</strong><small>${escHtml(tsSub)}</small></div>
+        <div class="strix-pres-card"><span class="strix-pres-k">Visual Presence</span><strong class="strix-pres-v">${escHtml(vpVal)}</strong><small>${escHtml(vpSub)}</small></div>
+      </div>`;
+
+      if (vp.ambient_scene_note) {
+        bodyHtml += `<div class="strix-pres-npu-note">
+          <span class="strix-pill ready">XDNA2 NPU Glance</span>
+          <span>${escHtml(vp.ambient_scene_note)}</span>
+        </div>`;
+      }
+
+      const convRows = [
+        ["reactive_listening", "Reactive Listening (AvatarForcing)", "Drive live nods, smiles, and listener attention from your voice & camera (0 GB extra VRAM)"],
+        ["smart_turn", "Smart Turn v3.2 Endpointing", "8 MB CPU ONNX semantic+prosodic turn detection replaces fixed silence timeouts"],
+        ["streaming_tts", "Streaming Voice Cloning TTS", "Incremental Chatterbox Turbo token-chunk streaming cuts first-audio wait ~8×"],
+        ["prosody_affect", "Voice Prosody & Affect Cues", "Detect excited, quiet, laughing, or rushed tone on CPU to guide natural responses"],
+        ["active_backchannel", "Active Listening Nods", "Trigger subtle non-interrupting nods when you pause mid-thought during long turns"],
+        ["audio_polish", "Studio Audio Leveling", "Soft-knee RMS loudness normalization and subtle -54 dBFS room-tone continuity"],
+      ];
+      const visRows = [
+        ["webgl_enhance", "Client WebGL CAS Sharpening", "Browser-side 5-tap contrast-adaptive sharpening + warm studio grade (0% server GPU)"],
+        ["ambient_backdrop", "Living Studio Backdrop", "Atmospheric ambient backlighting behind the avatar portrait"],
+        ["visual_presence", "CPU Visual Presence & Gaze", "MediaPipe 478-landmark gaze, smile, and nod/shake awareness (0% GPU)"],
+        ["ambient_npu_glance", "Ambient NPU Scene Glance", "Event-triggered XDNA2 NPU qwen3.5:2b glance on arrival or scene changes (0% iGPU)"],
+      ];
+
+      bodyHtml += `<div class="strix-acc-sec" style="padding-left:2px;">Conversation &amp; Voice</div>
+      <div class="strix-acc-list">
+        <div class="strix-acc-row">
+          <div><strong>Conversational Brain Mode</strong><small>Switch live between 81-tool Assistant mode, rapid Hangout banter, or full-duplex Omni</small></div>
+          <select class="strix-acc-sel" data-pres-sel="brain_mode">
+            <option value="cascade" ${bMode === "cascade" ? "selected" : ""}>Cascade: 35B + 81 Tools (Default)</option>
+            <option value="hangout" ${bMode === "hangout" ? "selected" : ""}>Hangout: Low-Latency Banter</option>
+            <option value="omni" ${bMode === "omni" ? "selected" : ""}>Omni / Full-Duplex S2S Bridge</option>
+          </select>
+        </div>
+        ${convRows.filter(([, t, d]) => filterMatch(t + " " + d)).map(([k, title, desc]) => {
+          const on = pres[k] !== false;
+          return `<div class="strix-acc-row">
+            <div><strong>${escHtml(title)}</strong><small>${escHtml(desc)}</small></div>
+            <button type="button" class="strix-pill ${on ? "ok" : "off"}" data-pres-bool="${k}">${on ? "Enabled" : "Off"}</button>
+          </div>`;
+        }).join("")}
+      </div>
+      <div class="strix-acc-sec" style="padding-left:2px;">Visuals &amp; Camera Awareness</div>
+      <div class="strix-acc-list">
+        <div class="strix-acc-row">
+          <div style="flex:1;min-width:0;">
+            <div style="display:flex;align-items:center;gap:8px;">
+              <strong>WebGL CAS Sharpness</strong>
+              <span class="strix-mem-badge" id="strixSharpVal">${sharpPct}%</span>
+            </div>
+            <small>Dial client-side contrast-adaptive crispness live without adding server GPU load</small>
+          </div>
+          <input type="range" id="strixSharpSlider" class="strix-range" min="0" max="65" step="1" value="${sharpPct}" aria-label="WebGL CAS Sharpness">
+        </div>
+        <div class="strix-acc-row">
+          <div><strong>Studio Backdrop Lighting</strong><small>Track local time of day automatically or lock a studio lighting mood</small></div>
+          <select class="strix-acc-sel" data-pres-sel="backdrop_theme">
+            <option value="auto" ${bdTheme === "auto" ? "selected" : ""}>Auto (Time of Day)</option>
+            <option value="morning" ${bdTheme === "morning" ? "selected" : ""}>Morning Daylight</option>
+            <option value="afternoon" ${bdTheme === "afternoon" ? "selected" : ""}>Afternoon Studio</option>
+            <option value="evening" ${bdTheme === "evening" ? "selected" : ""}>Evening Amber Lamp</option>
+            <option value="night" ${bdTheme === "night" ? "selected" : ""}>Midnight Indigo</option>
+            <option value="obsidian" ${bdTheme === "obsidian" ? "selected" : ""}>Pure Obsidian</option>
+          </select>
+        </div>
+        ${visRows.filter(([, t, d]) => filterMatch(t + " " + d)).map(([k, title, desc]) => {
+          const on = pres[k] !== false;
+          return `<div class="strix-acc-row">
+            <div><strong>${escHtml(title)}</strong><small>${escHtml(desc)}</small></div>
+            <button type="button" class="strix-pill ${on ? "ok" : "off"}" data-pres-bool="${k}">${on ? "Enabled" : "Off"}</button>
+          </div>`;
+        }).join("")}
+      </div>`;
     } else if (curAccTab === "connectors") {
       if (!connCache) {
         connCache = await fetch("/v1/connectors").then((r) => (r.ok ? r.json() : null)).catch(() => null);
@@ -596,6 +683,31 @@
         window.dispatchEvent(new CustomEvent("strix:presence-updated", { detail: { ...curPres, [k]: sel.value } }));
       });
     });
+    const presRefBtn = main.querySelector("#strixPresRefreshBtn");
+    if (presRefBtn) {
+      presRefBtn.addEventListener("click", () => {
+        presStatusCache = null;
+        renderAccessModal();
+      });
+    }
+    const sharpSlider = main.querySelector("#strixSharpSlider");
+    const sharpValEl = main.querySelector("#strixSharpVal");
+    if (sharpSlider) {
+      sharpSlider.addEventListener("input", () => {
+        const pct = Math.max(0, Math.min(65, Number(sharpSlider.value) || 0));
+        if (sharpValEl) sharpValEl.textContent = `${pct}%`;
+        const val = Math.round(pct) / 100;
+        const curPres = caps.presence || {};
+        window.dispatchEvent(new CustomEvent("strix:presence-updated", { detail: { ...curPres, webgl_sharpness: val } }));
+      });
+      sharpSlider.addEventListener("change", () => {
+        const pct = Math.max(0, Math.min(65, Number(sharpSlider.value) || 0));
+        const val = Math.round(pct) / 100;
+        const curPres = caps.presence || {};
+        postCaps({ presence: { webgl_sharpness: val } });
+        window.dispatchEvent(new CustomEvent("strix:presence-updated", { detail: { ...curPres, webgl_sharpness: val } }));
+      });
+    }
     const npuRefBtn = document.getElementById("strixNpuRefreshBtn");
     if (npuRefBtn) {
       npuRefBtn.addEventListener("click", async () => {

@@ -43,7 +43,7 @@
 #strixTelemetryPill .dot { width: 6px; height: 6px; border-radius: 50%; background: #34d399; flex: none; }
 .strix-dock-items {
   display: inline-flex; align-items: center; gap: 4px; overflow: hidden;
-  max-width: 280px; opacity: 1; transition: max-width .2s ease, opacity .18s ease;
+  max-width: 380px; opacity: 1; transition: max-width .2s ease, opacity .18s ease;
 }
 #strixTopDock.collapsed .strix-dock-items {
   max-width: 0; opacity: 0; pointer-events: none; gap: 0;
@@ -681,12 +681,18 @@ html, body { height: 100dvh; overscroll-behavior: none; -webkit-tap-highlight-co
   #panel { max-height: 76dvh; }
 }
 #strixHttpsBanner {
-  position: fixed; top: max(10px, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%);
-  z-index: 95; display: flex; align-items: center; gap: 10px; max-width: calc(100vw - 24px);
+  position: fixed; bottom: max(16px, env(safe-area-inset-bottom)); left: 16px;
+  z-index: 42; display: flex; align-items: center; gap: 10px; max-width: min(460px, calc(100vw - 32px));
   padding: 7px 10px 7px 14px; border-radius: 999px;
-  background: rgba(15,23,42,.94); border: 1px solid rgba(56,189,248,.45);
-  box-shadow: 0 10px 28px rgba(0,0,0,.45); backdrop-filter: blur(12px);
-  color: #e2e8f0; font-size: 12.5px; font-weight: 500;
+  background: rgba(15,23,42,.88); border: 1px solid rgba(56,189,248,.38);
+  box-shadow: 0 10px 28px rgba(0,0,0,.45); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+  color: #e2e8f0; font-size: 12px; font-weight: 500;
+}
+@media (max-width: 780px) {
+  #strixHttpsBanner {
+    left: 50%; transform: translateX(-50%); bottom: calc(max(14px, env(safe-area-inset-bottom)) + 74px);
+    max-width: calc(100vw - 24px);
+  }
 }
 .strix-https-txt { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .strix-https-btn {
@@ -697,7 +703,75 @@ html, body { height: 100dvh; overscroll-behavior: none; -webkit-tap-highlight-co
   flex: none; border: 0; background: transparent; color: #94a3b8;
   font-size: 16px; line-height: 1; padding: 2px 4px; cursor: pointer;
 }
-/* Pillar 6: Client-side WebGL CAS canvas & living ambient studio backdrop */
+/* Pillar 6 & Flagship Visual Polish: WebGL CAS, Living Studio Backdrop, Cognitive State Ring & Presence Cards */
+#strixModePill {
+  height: 28px; padding: 0 10px; border-radius: 999px; border: 1px solid rgba(255,255,255,.12);
+  background: rgba(255,255,255,.07); color: #e2e8f0; font: 600 11.5px/1 system-ui,sans-serif;
+  cursor: pointer; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; flex: none;
+  transition: background .18s ease, border-color .18s ease, color .18s ease;
+}
+#strixModePill:hover { background: rgba(255,255,255,.15); color: #fff; }
+#strixModePill .mode-dot {
+  width: 6px; height: 6px; border-radius: 50%; background: #38bdf8;
+  box-shadow: 0 0 8px rgba(56,189,248,.65); flex: none;
+}
+#strixModePill.hangout {
+  background: rgba(245,158,11,.16); border-color: rgba(251,191,36,.42); color: #fde68a;
+}
+#strixModePill.hangout .mode-dot {
+  background: #fbbf24; box-shadow: 0 0 10px rgba(251,191,36,.75);
+}
+#strixModePill.omni {
+  background: rgba(168,85,247,.18); border-color: rgba(192,132,252,.45); color: #e9d5ff;
+}
+#strixModePill.omni .mode-dot {
+  background: #c084fc; box-shadow: 0 0 10px rgba(192,132,252,.75);
+}
+
+/* Minimal floating Cognitive State Chip (Listening / Thinking / Speaking) */
+#strixStateChip {
+  position: fixed; top: max(14px, env(safe-area-inset-top)); left: 50%;
+  transform: translate(-50%, -8px); z-index: 45; pointer-events: none;
+  display: inline-flex; align-items: center; gap: 7px; padding: 6px 13px;
+  border-radius: 999px; border: 1px solid rgba(255,255,255,.14);
+  background: rgba(12,16,28,.72); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
+  box-shadow: 0 10px 30px rgba(0,0,0,.38);
+  color: #f1f5f9; font: 600 12px/1 -apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif;
+  letter-spacing: .015em; opacity: 0; transition: opacity .22s ease, transform .22s ease, border-color .25s ease;
+}
+#strixStateChip.show { opacity: 1; transform: translate(-50%, 0); }
+#strixStateChip .strix-state-dot {
+  width: 7px; height: 7px; border-radius: 50%; background: #94a3b8; flex: none;
+}
+#strixStateChip[data-state="listening"] { border-color: rgba(56,189,248,.45); }
+#strixStateChip[data-state="listening"] .strix-state-dot {
+  background: #38bdf8; box-shadow: 0 0 10px #38bdf8;
+  animation: strixPulse 1.3s ease-in-out infinite;
+}
+#strixStateChip[data-state="thinking"] { border-color: rgba(167,139,250,.48); }
+#strixStateChip[data-state="thinking"] .strix-state-dot {
+  background: #a78bfa; box-shadow: 0 0 10px #a78bfa;
+  animation: strixPulse .8s ease-in-out infinite;
+}
+#strixStateChip[data-state="speaking"] { border-color: rgba(251,146,60,.45); }
+#strixStateChip[data-state="speaking"] .strix-state-dot {
+  background: #fb923c; box-shadow: 0 0 10px #fb923c;
+  animation: strixPulse 1.1s ease-in-out infinite;
+}
+@keyframes strixPulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.32); opacity: .6; }
+}
+
+/* Auto-fading Calm Call HUD on desktop (avatar stays the focal hero) */
+body[data-scene="call"] header,
+body[data-scene="call"] #strixTopDock {
+  transition: opacity .45s ease;
+}
+body.strix-hud-calm[data-scene="call"] header { opacity: .42; }
+body.strix-hud-calm[data-scene="call"] header:hover { opacity: 1; }
+
+/* WebGL CAS canvas */
 .strix-enhance-canvas {
   position: absolute; inset: 0; width: 100%; height: 100%;
   object-fit: cover; border-radius: inherit;
@@ -708,24 +782,72 @@ html, body { height: 100dvh; overscroll-behavior: none; -webkit-tap-highlight-co
 video#live.strix-webgl-fallback {
   filter: contrast(1.04) saturate(1.03);
 }
+
+/* Living Atmospheric Studio Backdrop & Cognitive State Ring around #figure */
 body.strix-ambient-backdrop #stage::before {
   content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 0;
   transition: background 1.2s ease, opacity 1.2s ease;
-  opacity: .82;
+  opacity: .88;
 }
 body.strix-ambient-backdrop[data-strix-tod="morning"] #stage::before {
-  background: radial-gradient(62% 58% at 50% 38%, rgba(186,230,253,.20), rgba(254,243,199,.10) 45%, rgba(15,23,42,.92) 100%);
+  background: radial-gradient(64% 58% at 50% 38%, rgba(186,230,253,.20), rgba(254,243,199,.10) 45%, rgba(11,17,30,.94) 100%);
 }
 body.strix-ambient-backdrop[data-strix-tod="afternoon"] #stage::before {
-  background: radial-gradient(62% 58% at 50% 38%, rgba(253,224,71,.14), rgba(56,189,248,.10) 48%, rgba(12,17,29,.93) 100%);
+  background: radial-gradient(64% 58% at 50% 38%, rgba(253,224,71,.13), rgba(56,189,248,.11) 48%, rgba(10,15,27,.95) 100%);
 }
 body.strix-ambient-backdrop[data-strix-tod="evening"] #stage::before {
-  background: radial-gradient(60% 56% at 50% 40%, rgba(251,146,60,.18), rgba(99,102,241,.12) 48%, rgba(10,12,22,.95) 100%);
+  background: radial-gradient(62% 56% at 50% 40%, rgba(251,146,60,.19), rgba(99,102,241,.13) 48%, rgba(9,11,20,.96) 100%);
 }
 body.strix-ambient-backdrop[data-strix-tod="night"] #stage::before {
-  background: radial-gradient(58% 54% at 50% 40%, rgba(56,189,248,.14), rgba(79,70,229,.12) 46%, rgba(6,9,18,.97) 100%);
+  background: radial-gradient(60% 54% at 50% 40%, rgba(56,189,248,.15), rgba(79,70,229,.13) 46%, rgba(6,8,16,.97) 100%);
+}
+body.strix-ambient-backdrop[data-strix-tod="obsidian"] #stage::before {
+  background: radial-gradient(56% 52% at 50% 42%, rgba(255,255,255,.04), rgba(5,7,12,.99) 78%);
 }
 body.strix-ambient-backdrop #figure {
   position: relative; z-index: 1;
-  box-shadow: 0 24px 80px rgba(0,0,0,.55), 0 0 64px rgba(148,163,184,.08);
+  border-radius: 22px; overflow: hidden;
+  box-shadow: 0 28px 90px rgba(0,0,0,.62), 0 0 0 1px rgba(255,255,255,.10), 0 0 72px rgba(148,163,184,.10);
+  transition: box-shadow .38s ease;
+}
+body[data-scene="call"][data-strix-state="listening"] #figure {
+  box-shadow: 0 28px 90px rgba(0,0,0,.62), 0 0 0 1.5px rgba(56,189,248,.58), 0 0 58px rgba(56,189,248,.22);
+}
+body[data-scene="call"][data-strix-state="thinking"] #figure {
+  box-shadow: 0 28px 90px rgba(0,0,0,.62), 0 0 0 1.5px rgba(167,139,250,.62), 0 0 64px rgba(139,92,246,.24);
+}
+body[data-scene="call"][data-strix-state="speaking"] #figure {
+  box-shadow: 0 28px 90px rgba(0,0,0,.62), 0 0 0 1.5px rgba(251,146,60,.52), 0 0 64px rgba(251,146,60,.20);
+}
+
+/* Editorial Lower-Third Caption Polish */
+#cap {
+  backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+  text-shadow: 0 1px 10px rgba(0,0,0,.55);
+}
+
+/* Presence Settings Tab Telemetry Cards & Sharpness Slider */
+.strix-pres-grid {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px;
+}
+.strix-pres-card {
+  padding: 13px 14px; border-radius: 12px;
+  background: linear-gradient(160deg, rgba(255,255,255,.055), rgba(255,255,255,.02));
+  border: 1px solid rgba(255,255,255,.09);
+  display: flex; flex-direction: column; gap: 4px; min-width: 0;
+}
+.strix-pres-k { font-size: 11px; font-weight: 600; color: #94a3b8; text-transform: uppercase; letter-spacing: .04em; }
+.strix-pres-v { font-size: 18px; font-weight: 700; color: #f8fafc; letter-spacing: -.02em; }
+.strix-pres-card small { font-size: 11.5px; color: #94a3b8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.strix-pres-npu-note {
+  display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-radius: 11px;
+  background: rgba(56,189,248,.08); border: 1px solid rgba(56,189,248,.22);
+  font-size: 12.5px; color: #e2e8f0; line-height: 1.45;
+}
+.strix-range {
+  width: 150px; accent-color: #38bdf8; cursor: pointer; flex: none;
+}
+@media (max-width: 780px) {
+  .strix-pres-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #strixStateChip { top: max(52px, calc(env(safe-area-inset-top) + 46px)); font-size: 11px; padding: 5px 11px; }
 }

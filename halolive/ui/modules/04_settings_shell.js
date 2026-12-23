@@ -5,6 +5,7 @@
   function navIconSvg(tab) {
     const icons = {
       permissions: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 1.5l5 2v4c0 3.2-2.1 5.6-5 6.8-2.9-1.2-5-3.6-5-6.8v-4l5-2z"/></svg>`,
+      presence: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="8" cy="8" r="2.2"/><path d="M4.6 4.6a4.8 4.8 0 0 0 0 6.8M11.4 4.6a4.8 4.8 0 0 1 0 6.8M2.5 2.8a7.4 7.4 0 0 0 0 10.4M13.5 2.8a7.4 7.4 0 0 1 0 10.4"/></svg>`,
       voice: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M8 2.2v11.6M4.5 5v6M11.5 4.2v7.6M1.8 7v2M14.2 6.5v3"/></svg>`,
       av: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><rect x="1.8" y="4" width="8.8" height="8" rx="1.6"/><path d="M10.6 6.7l3.6-2v6.6l-3.6-2V6.7z"/></svg>`,
       connectors: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4.5v-2M10 4.5v-2M4.5 4.5h7v2.8a3.5 3.5 0 0 1-7 0V4.5zM8 10.8V14"/></svg>`,
@@ -61,6 +62,7 @@
         <input class="strix-acc-search" id="strixAccSearch" placeholder="Search settings...">
         <div class="strix-acc-sec">App</div>
         <button class="strix-acc-nav on" data-acc-tab="permissions" title="Permissions">${navIconSvg("permissions")}<span>Permissions</span></button>
+        <button class="strix-acc-nav" data-acc-tab="presence" title="Realtime Presence & Duplex">${navIconSvg("presence")}<span>Presence</span></button>
         <button class="strix-acc-nav" data-acc-tab="av" title="Audio & Video">${navIconSvg("av")}<span>Audio &amp; Video</span></button>
         <button class="strix-acc-nav" data-acc-tab="voice" title="Voice & Narration">${navIconSvg("voice")}<span>Voice &amp; Narration</span></button>
         <div class="strix-acc-sec">Integrations</div>
@@ -112,6 +114,7 @@
   let capCache = null;
   let connCache = null;
   let npuCache = null;
+  let presStatusCache = null;
   let curConnCat = "all";
   let connFilter = "";
   let connTestOut = {};
@@ -190,6 +193,7 @@
     accModal.querySelectorAll("[data-acc-tab]").forEach((b) => b.classList.toggle("on", b.dataset.accTab === curAccTab));
     capCache = null;
     npuCache = null;
+    presStatusCache = null;
     accModal.hidden = false;
     renderAccessModal();
   }

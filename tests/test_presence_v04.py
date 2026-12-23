@@ -267,6 +267,11 @@ def test_pillar6_ui_visual_enhance_module_present() -> None:
     assert "strixEnhanceCanvas" in js
     assert "strix-ambient-backdrop" in js
     assert "strix:presence-updated" in js
+    assert "strixModePill" in js
+    assert "strixStateChip" in js
+    assert "strixSharpSlider" in js
+    assert 'data-acc-tab="presence"' in js
+    assert "pushBrowserPresenceFrame" in js
 
 
 # ---- Pillar 7: Hangout/Omni Duplex Router & 3DGS Bridge ----
@@ -326,10 +331,19 @@ def test_v04_presence_and_video_backend_http_endpoints(tmp_path: Path, monkeypat
         assert vb["ok"] is True
         assert len(vb["backends"]) >= 3
 
-        # Capabilities presence roundtrip
+        # Capabilities presence roundtrip (including sharpness & backdrop theme)
         req = urllib.request.Request(
             f"{base}/v1/capabilities",
-            data=json.dumps({"presence": {"brain_mode": "hangout", "webgl_enhance": False}}).encode("utf-8"),
+            data=json.dumps(
+                {
+                    "presence": {
+                        "brain_mode": "hangout",
+                        "webgl_enhance": False,
+                        "webgl_sharpness": 0.48,
+                        "backdrop_theme": "evening",
+                    }
+                }
+            ).encode("utf-8"),
             headers={"Content-Type": "application/json"},
             method="POST",
         )
@@ -337,6 +351,8 @@ def test_v04_presence_and_video_backend_http_endpoints(tmp_path: Path, monkeypat
             cap_res = json.loads(r.read().decode("utf-8"))
         assert cap_res["presence"]["brain_mode"] == "hangout"
         assert cap_res["presence"]["webgl_enhance"] is False
+        assert cap_res["presence"]["webgl_sharpness"] == pytest.approx(0.48)
+        assert cap_res["presence"]["backdrop_theme"] == "evening"
         assert load_capabilities()["presence"]["brain_mode"] == "hangout"
     finally:
         srv.shutdown()

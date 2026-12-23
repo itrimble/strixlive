@@ -600,6 +600,18 @@ class RocmBackend:
         set_active_persona_path(info.get("persona"))
         if self._af_worker is not None and info.get("portrait"):
             self._af_worker.reload_reference(str(info["portrait"]))
+        # Pre-warm newly selected entity's TTS backend in the background so Turn #1 hits ~300-390 ms TTFA.
+        if self._probe.get("cuda_is_available") and info.get("tts"):
+            def _bg_warm_tts() -> None:
+                try:
+                    from halolive.engine.tts import warmup_tts
+
+                    warmup_tts()
+                    self._loaded["tts"] = True
+                except Exception:
+                    pass
+
+            threading.Thread(target=_bg_warm_tts, daemon=True, name="halolive-tts-warm").start()
         return {
             "ok": True,
             "entity": self._entity,

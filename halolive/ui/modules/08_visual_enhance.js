@@ -1,10 +1,21 @@
 
-  /* ===== Pillar 6: Client-side WebGL CAS sharpening & living ambient studio backdrop ===== */
+  /* ===== Pillar 6 & Studio Visual Polish: WebGL CAS, Living Backdrop, State Chip, Calm HUD & Browser Presence ===== */
   (function initVisualEnhance() {
+    const SHARP_KEY = "strixlive.cas.sharpness.v1";
+    let savedSharp = 0.34;
+    try {
+      const rawS = localStorage.getItem(SHARP_KEY);
+      if (rawS !== null && !Number.isNaN(Number(rawS))) {
+        savedSharp = Math.max(0, Math.min(0.65, Number(rawS)));
+      }
+    } catch {}
+
     const state = {
       webglEnabled: true,
       backdropEnabled: true,
-      sharpness: 0.34,
+      backdropTheme: "auto",
+      visualPresence: true,
+      sharpness: savedSharp,
       canvas: null,
       gl: null,
       prog: null,
@@ -13,7 +24,10 @@
       uSharp: null,
       rafId: 0,
       rvfcId: 0,
-      lastVideo: null,
+      running: false,
+      camTimer: 0,
+      camCanvas: null,
+      camBusy: false,
     };
 
     const VS_SRC = `
@@ -33,10 +47,6 @@
       uniform float uSharp;
       varying vec2 vUv;
 
-      float luma(vec3 c) {
-        return dot(c, vec3(0.299, 0.587, 0.114));
-      }
-
       void main() {
         vec2 px = 1.0 / max(uTexSize, vec2(1.0));
         vec3 c = texture2D(uTex, vUv).rgb;
@@ -48,30 +58,39 @@
         vec3 mn = min(c, min(min(n, s), min(w, e)));
         vec3 mx = max(c, max(max(n, s), max(w, e)));
 
-        // Contrast-adaptive weight: sharpens clean edges (eyes/lips/hair), suppresses noise amplification.
         vec3 amp = clamp(min(mn, 1.0 - mx) / max(mx, vec3(0.001)), 0.0, 1.0);
         amp = sqrt(amp);
-        vec3 wt = -amp * mix(0.0, 0.22, clamp(uSharp, 0.0, 1.0));
+        vec3 wt = -amp * mix(0.0, 0.24, clamp(uSharp / 0.65, 0.0, 1.0));
         vec3 outCol = (c + (n + s + w + e) * wt) / max(vec3(0.001), 1.0 + 4.0 * wt);
 
-        // Subtle studio tone polish: gentle S-curve micro-contrast & natural skin warmth
+        // Subtle studio tone polish + ultra-gentle peripheral depth vignette
         outCol = clamp(outCol, 0.0, 1.0);
         vec3 sCurve = outCol * outCol * (3.0 - 2.0 * outCol);
-        outCol = mix(outCol, sCurve, 0.06);
-        outCol = clamp(outCol * vec3(1.012, 1.004, 0.992), 0.0, 1.0);
+        outCol = mix(outCol, sCurve, 0.055);
+        outCol = clamp(outCol * vec3(1.01, 1.003, 0.994), 0.0, 1.0);
+        vec2 centered = vUv - vec2(0.5);
+        float vig = 1.0 - dot(centered, centered) * 0.14;
+        outCol *= clamp(vig, 0.88, 1.0);
         gl_FragColor = vec4(outCol, 1.0);
       }
     `;
 
     function applyBackdropMode() {
-      const hour = new Date().getHours();
-      let tod = "evening";
-      if (hour >= 6 && hour < 12) tod = "morning";
-      else if (hour >= 12 && hour < 17) tod = "afternoon";
-      else if (hour >= 17 && hour < 22) tod = "evening";
-      else tod = "night";
-      document.body.dataset.strixTod = tod;
-      document.body.classList.toggle("strix-ambient-backdrop", Boolean(state.backdropEnabled));
+      let tod = state.backdropTheme || "auto";
+      if (tod === "auto") {
+        const hour = new Date().getHours();
+        if (hour >= 6 && hour < 12) tod = "morning";
+        else if (hour >= 12 && hour < 17) tod = "afternoon";
+        else if (hour >= 17 && hour < 22) tod = "evening";
+        else tod = "night";
+      }
+      if (document.body.dataset.strixTod !== tod) {
+        document.body.dataset.strixTod = tod;
+      }
+      const wantBg = Boolean(state.backdropEnabled);
+      if (document.body.classList.contains("strix-ambient-backdrop") !== wantBg) {
+        document.body.classList.toggle("strix-ambient-backdrop", wantBg);
+      }
     }
 
     function ensureWebGL(figure) {
@@ -141,7 +160,9 @@
     function renderFrame(liveVideo) {
       const fig = document.getElementById("figure");
       if (!fig || !liveVideo) return;
+      const inCall = document.body.dataset.scene === "call";
       const liveVisible =
+        inCall &&
         state.webglEnabled &&
         liveVideo.readyState >= 2 &&
         liveVideo.videoWidth > 0 &&
@@ -182,7 +203,21 @@
       canvas.classList.add("on");
     }
 
+    function stopRenderLoop() {
+      state.running = false;
+      if (state.rafId) {
+        window.cancelAnimationFrame(state.rafId);
+        state.rafId = 0;
+      }
+      if (state.canvas) state.canvas.classList.remove("on");
+    }
+
     function scheduleTick() {
+      if (document.body.dataset.scene !== "call" || document.hidden) {
+        stopRenderLoop();
+        return;
+      }
+      state.running = true;
       const live = document.getElementById("live");
       if (live) renderFrame(live);
       if (live && typeof live.requestVideoFrameCallback === "function" && !live.paused && state.webglEnabled) {
@@ -194,10 +229,99 @@
       }
     }
 
+    function maybeStartLoop() {
+      if (document.body.dataset.scene === "call" && !document.hidden && !state.running) {
+        state.running = true;
+        window.requestAnimationFrame(scheduleTick);
+      } else if (document.body.dataset.scene !== "call") {
+        stopRenderLoop();
+      }
+    }
+
+    // Floating minimal Cognitive State Chip (Listening / Thinking / Speaking)
+    let stateChip = document.getElementById("strixStateChip");
+    if (!stateChip) {
+      stateChip = document.createElement("div");
+      stateChip.id = "strixStateChip";
+      stateChip.setAttribute("aria-live", "polite");
+      stateChip.innerHTML = `<i class="strix-state-dot"></i><span id="strixStateLabel"></span>`;
+      document.body.append(stateChip);
+    }
+    const stateLabelEl = document.getElementById("strixStateLabel");
+    function syncStateChip(rawState) {
+      const s = String(rawState || document.body.dataset.strixState || "idle");
+      const inCall = document.body.dataset.scene === "call";
+      if (!inCall || s === "idle") {
+        stateChip.classList.remove("show");
+        stateChip.dataset.state = "idle";
+        return;
+      }
+      const txt = s === "listening" ? "Listening" : (s === "thinking" ? "Thinking" : "Speaking");
+      if (stateLabelEl) stateLabelEl.textContent = txt;
+      stateChip.dataset.state = s;
+      stateChip.classList.add("show");
+    }
+    window.addEventListener("strix:state", (ev) => syncStateChip(ev && ev.detail && ev.detail.state));
+
+    // Auto-fading Calm HUD on desktop during live call (restores instantaneously on move/hover/touch)
+    let calmTimer = 0;
+    function wakeHud() {
+      if (document.body.classList.contains("strix-hud-calm")) {
+        document.body.classList.remove("strix-hud-calm");
+      }
+      if (calmTimer) clearTimeout(calmTimer);
+      const isTouch = typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
+      if (isTouch || document.body.dataset.scene !== "call") return;
+      calmTimer = window.setTimeout(() => {
+        const modal = document.getElementById("strixAccessModal");
+        const modalOpen = modal && !modal.hidden;
+        const drawerOpen = document.body.classList.contains("drawer");
+        if (document.body.dataset.scene === "call" && !modalOpen && !drawerOpen) {
+          document.body.classList.add("strix-hud-calm");
+        }
+      }, 5200);
+    }
+    ["mousemove", "mousedown", "keydown", "touchstart"].forEach((ev) => {
+      window.addEventListener(ev, wakeHud, { passive: true });
+    });
+
+    // Browser camera -> Pillar 4 Presence Tracker hook (lightweight ~0.55 Hz 240px JPEG, 0% GPU)
+    async function pushBrowserPresenceFrame() {
+      if (state.camBusy || !state.visualPresence || document.hidden || document.body.dataset.scene !== "call") return;
+      const vid = document.getElementById("selfCam");
+      if (!vid || !vid.srcObject || vid.readyState < 2 || !vid.videoWidth) return;
+      state.camBusy = true;
+      try {
+        if (!state.camCanvas) state.camCanvas = document.createElement("canvas");
+        const w = 240;
+        const h = Math.max(120, Math.round(vid.videoHeight * (w / vid.videoWidth)));
+        state.camCanvas.width = w;
+        state.camCanvas.height = h;
+        const ctx = state.camCanvas.getContext("2d");
+        if (!ctx) return;
+        ctx.drawImage(vid, 0, 0, w, h);
+        const b64 = state.camCanvas.toDataURL("image/jpeg", 0.62);
+        await fetch("/v1/presence/frame", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ frame_b64: b64 }),
+        }).catch(() => {});
+      } finally {
+        state.camBusy = false;
+      }
+    }
+    state.camTimer = window.setInterval(pushBrowserPresenceFrame, 1800);
+
     function applyPresenceConfig(pres) {
       if (!pres || typeof pres !== "object") return;
       if (pres.webgl_enhance !== undefined) state.webglEnabled = Boolean(pres.webgl_enhance);
       if (pres.ambient_backdrop !== undefined) state.backdropEnabled = Boolean(pres.ambient_backdrop);
+      if (pres.backdrop_theme !== undefined) state.backdropTheme = String(pres.backdrop_theme || "auto");
+      if (pres.visual_presence !== undefined) state.visualPresence = Boolean(pres.visual_presence);
+      if (pres.webgl_sharpness !== undefined && !Number.isNaN(Number(pres.webgl_sharpness))) {
+        state.sharpness = Math.max(0, Math.min(0.65, Number(pres.webgl_sharpness)));
+        try { localStorage.setItem(SHARP_KEY, String(state.sharpness)); } catch {}
+      }
       applyBackdropMode();
       const live = document.getElementById("live");
       if (live) renderFrame(live);
@@ -206,6 +330,16 @@
     window.addEventListener("strix:presence-updated", (ev) => {
       applyPresenceConfig(ev && ev.detail);
     });
+    document.addEventListener("visibilitychange", maybeStartLoop);
+    window.addEventListener("resize", () => {
+      const live = document.getElementById("live");
+      if (live) renderFrame(live);
+    });
+    new MutationObserver(() => {
+      maybeStartLoop();
+      syncStateChip();
+      wakeHud();
+    }).observe(document.body, { attributes: true, attributeFilter: ["data-scene"] });
 
     fetch("/v1/capabilities")
       .then((r) => (r.ok ? r.json() : null))
@@ -217,5 +351,5 @@
 
     applyBackdropMode();
     window.setInterval(applyBackdropMode, 5 * 60 * 1000);
-    window.requestAnimationFrame(scheduleTick);
+    maybeStartLoop();
   })();

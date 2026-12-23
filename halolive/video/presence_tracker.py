@@ -157,6 +157,9 @@ class VisualPresenceTracker:
         # 1) Primary: MediaPipe FaceLandmarker (478 landmarks + 52 blendshapes + 3D pose, 0% GPU)
         if self._landmarker_path.is_file():
             try:
+                os.environ.setdefault("GLOG_minloglevel", "2")
+                os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "2")
+                os.environ.setdefault("ABSL_MIN_LOG_LEVEL", "2")
                 import mediapipe as mp
                 from mediapipe.tasks import python as mp_py
                 from mediapipe.tasks.python import vision as mp_vis

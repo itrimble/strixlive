@@ -327,6 +327,13 @@
     const dockItems = document.createElement("div");
     dockItems.className = "strix-dock-items";
 
+    const modeBtn = document.createElement("button");
+    modeBtn.id = "strixModePill";
+    modeBtn.type = "button";
+    modeBtn.dataset.mode = "cascade";
+    modeBtn.innerHTML = `<i class="mode-dot"></i><span>Cascade</span>`;
+    modeBtn.title = "Quick-switch conversational mode: Cascade (81 tools) vs Hangout (low-latency banter)";
+
     const scrBtn = document.createElement("button");
     scrBtn.id = "strixScreenBtn";
     scrBtn.type = "button";
@@ -337,9 +344,39 @@
     accBtn.id = "strixAccessBtn";
     accBtn.type = "button";
     accBtn.innerHTML = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2.5 4h7M12.5 4h1M2.5 8h2M7.5 8h6M2.5 12h5M10.5 12h3"/><circle cx="11" cy="4" r="1.4"/><circle cx="6" cy="8" r="1.4"/><circle cx="9" cy="12" r="1.4"/></svg><span>Settings</span>`;
-    accBtn.title = "Settings — Permissions, Audio & Video, Connectors, Workspace";
+    accBtn.title = "Settings — Permissions, Presence, Audio & Video, Connectors, Workspace";
 
-    dockItems.append(scrBtn, accBtn);
+    dockItems.append(modeBtn, scrBtn, accBtn);
+
+    function syncModePill(mode) {
+      const m = String(mode || "cascade").toLowerCase();
+      modeBtn.dataset.mode = m;
+      const lbl = m === "hangout" ? "Hangout" : (m === "omni" ? "Omni" : "Cascade");
+      const sp = modeBtn.querySelector("span");
+      if (sp) sp.textContent = lbl;
+      modeBtn.classList.toggle("hangout", m === "hangout");
+      modeBtn.classList.toggle("omni", m === "omni");
+    }
+    fetch("/v1/capabilities")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => { if (d && d.presence && d.presence.brain_mode) syncModePill(d.presence.brain_mode); })
+      .catch(() => {});
+    window.addEventListener("strix:presence-updated", (ev) => {
+      if (ev && ev.detail && ev.detail.brain_mode) syncModePill(ev.detail.brain_mode);
+    });
+    modeBtn.addEventListener("click", async () => {
+      const cur = modeBtn.dataset.mode || "cascade";
+      const next = cur === "cascade" ? "hangout" : "cascade";
+      syncModePill(next);
+      try {
+        await fetch("/v1/capabilities", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ presence: { brain_mode: next } }),
+        });
+        window.dispatchEvent(new CustomEvent("strix:presence-updated", { detail: { brain_mode: next } }));
+      } catch {}
+    });
 
     const dockTog = document.createElement("button");
     dockTog.id = "strixDockToggle";

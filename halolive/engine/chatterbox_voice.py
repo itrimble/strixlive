@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import os
 import threading
 import time
@@ -142,7 +144,7 @@ def synthesize_pcm_stream(
     chunk_tokens: int | None = None,
     left_context_tokens: int = 6,
     lookahead_tokens: int = 2,
-    crossfade_ms: float = 14.0,
+    crossfade_ms: float = 18.0,
     max_gen_len: int = 1000,
     should_stop: Callable[[], bool] | None = None,
 ) -> Iterator[tuple[bytes, np.ndarray]]:
@@ -226,11 +228,12 @@ def synthesize_pcm_stream(
             return np.zeros(0, dtype=np.float32), prev_tail
 
         tok_t = torch.tensor(window, dtype=torch.long, device=device)
-        wav_t, _ = model.s3gen.inference(
-            speech_tokens=tok_t,
-            ref_dict=model.conds.gen,
-            n_cfm_timesteps=2,
-        )
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            wav_t, _ = model.s3gen.inference(
+                speech_tokens=tok_t,
+                ref_dict=model.conds.gen,
+                n_cfm_timesteps=2,
+            )
         wav = wav_t.squeeze(0).detach().float().cpu().numpy()
         if apply_wm and getattr(model, "watermarker", None) is not None:
             wav = np.asarray(model.watermarker.apply_watermark(wav, sample_rate=model.sr), dtype=np.float32)
@@ -272,6 +275,15 @@ def synthesize_pcm_stream(
     emitted_until = 0
     prev_tail: np.ndarray | None = None
     stopped_early = False
+    locked_gain: float | None = None
+
+    def _compute_utterance_gain(seg: np.ndarray) -> float:
+        active = seg[np.abs(seg) > 0.008]
+        if active.size < 480:
+            return 1.0
+        rms = float(np.sqrt(np.mean(active * active) + 1e-12))
+        target_rms = 10.0 ** (-20.0 / 20.0)
+        return max(0.5, min(2.0, target_rms / max(rms, 1e-6)))
 
     # Preallocated history buffer avoids O(N^2) torch.cat inside T3 decoding loop.
     hist_buf = torch.empty((1, max_gen_len + 2), dtype=torch.long, device=device)
@@ -347,7 +359,9 @@ def synthesize_pcm_stream(
                     )
                     emitted_until = emit_end
                     if seg.size > 0:
-                        pcm44, pcm16 = resample_24k_to_44k_16k(seg)
+                        if locked_gain is None:
+                            locked_gain = _compute_utterance_gain(seg)
+                        pcm44, pcm16 = resample_24k_to_44k_16k(seg, fixed_gain=locked_gain)
                         if pcm44:
                             if first_ttfa_ms is None:
                                 first_ttfa_ms = round((time.perf_counter() - t_start) * 1000.0, 1)
@@ -364,7 +378,9 @@ def synthesize_pcm_stream(
                     prev_tail=prev_tail,
                 )
                 if seg.size > 0:
-                    pcm44, pcm16 = resample_24k_to_44k_16k(seg)
+                    if locked_gain is None:
+                        locked_gain = _compute_utterance_gain(seg)
+                    pcm44, pcm16 = resample_24k_to_44k_16k(seg, fixed_gain=locked_gain)
                     if pcm44:
                         if first_ttfa_ms is None:
                             first_ttfa_ms = round((time.perf_counter() - t_start) * 1000.0, 1)

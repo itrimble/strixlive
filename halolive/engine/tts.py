@@ -354,26 +354,33 @@ def polish_speech_audio(
     peak_limit_db: float = -1.0,
     add_room_tone: bool = True,
     room_tone_db: float = -54.0,
+    fixed_gain: float | None = None,
 ) -> np.ndarray:
     """Gentle loudness leveling + subtle room-tone continuity for natural studio presence.
 
     Levels active speech RMS toward ``target_rms_db`` (clamped to +-6 dB gain so
     whispers/soft lines stay gentle), applies soft-knee peak limiting at
     ``peak_limit_db``, and adds an imperceptible 1/f room-tone floor so pauses
-    between clauses never sound vacuum-gated.
+    between clauses never sound vacuum-gated. When ``fixed_gain`` is provided
+    (for multi-chunk streaming), applies a uniform gain across chunks so seams
+    never experience a loudness step.
     """
     mono = np.asarray(wav, dtype=np.float32).reshape(-1)
     if mono.size == 0:
         return mono
     mono = np.nan_to_num(mono, nan=0.0, posinf=1.0, neginf=-1.0)
-    # Active-sample RMS ignores digital silence so quiet gaps don't over-boost gain.
-    active = mono[np.abs(mono) > 0.008]
-    if active.size >= max(160, int(0.02 * sample_rate)):
-        rms = float(np.sqrt(np.mean(active * active) + 1e-12))
-        target_rms = 10.0 ** (target_rms_db / 20.0)
-        gain = target_rms / max(rms, 1e-6)
-        gain = max(0.5, min(2.0, gain))  # +-6 dB cap
+    if fixed_gain is not None:
+        gain = max(0.5, min(2.0, float(fixed_gain)))
         mono = mono * gain
+    else:
+        # Active-sample RMS ignores digital silence so quiet gaps don't over-boost gain.
+        active = mono[np.abs(mono) > 0.008]
+        if active.size >= max(160, int(0.02 * sample_rate)):
+            rms = float(np.sqrt(np.mean(active * active) + 1e-12))
+            target_rms = 10.0 ** (target_rms_db / 20.0)
+            gain = target_rms / max(rms, 1e-6)
+            gain = max(0.5, min(2.0, gain))  # +-6 dB cap
+            mono = mono * gain
     peak_limit = 10.0 ** (peak_limit_db / 20.0)
     peak = float(np.max(np.abs(mono)))
     if peak > peak_limit:
@@ -414,7 +421,9 @@ def _audio_polish_enabled() -> bool:
         return True
 
 
-def resample_24k_to_44k_16k(wav_24k: np.ndarray) -> tuple[bytes, np.ndarray]:
+def resample_24k_to_44k_16k(
+    wav_24k: np.ndarray, *, fixed_gain: float | None = None
+) -> tuple[bytes, np.ndarray]:
     """Convert 24 kHz mono float32 waveform to (44.1 kHz s16le bytes, 16 kHz float32 array)."""
     from scipy.signal import resample_poly
 
@@ -423,7 +432,7 @@ def resample_24k_to_44k_16k(wav_24k: np.ndarray) -> tuple[bytes, np.ndarray]:
         return b"", np.zeros(0, dtype=np.float32)
     mono = np.nan_to_num(mono, nan=0.0, posinf=1.0, neginf=-1.0)
     if _audio_polish_enabled():
-        mono = polish_speech_audio(mono, sample_rate=24000)
+        mono = polish_speech_audio(mono, sample_rate=24000, fixed_gain=fixed_gain)
     mono = np.clip(mono, -1.0, 1.0)
 
     pcm_44k = resample_poly(mono, 147, 80).astype(np.float32, copy=False)
@@ -619,7 +628,14 @@ def synthesize_pcm_stream(
 
 def warmup_tts() -> dict[str, Any]:
     resolved = active_tts_backend()
-    synthesize_pcm("Hello.", mood="warm", backend=resolved)
+    if resolved == "chatterbox" and streaming_tts_enabled("chatterbox"):
+        # Pass 1 loads weights + compiles MIOpen kernels; pass 2 records true warm streaming TTFA.
+        for _chunk in synthesize_pcm_stream("Ready to talk whenever you are.", mood="warm", backend=resolved):
+            pass
+        for _chunk in synthesize_pcm_stream("Hello there, ready when you are.", mood="warm", backend=resolved):
+            pass
+    else:
+        synthesize_pcm("Hello.", mood="warm", backend=resolved)
     return tts_health_info()
 
 

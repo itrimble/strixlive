@@ -100,7 +100,9 @@ def _default_config() -> dict[str, Any]:
             "active_backchannel": True,
             "audio_polish": True,
             "webgl_enhance": True,
+            "webgl_sharpness": 0.34,
             "ambient_backdrop": True,
+            "backdrop_theme": "auto",
             "brain_mode": "cascade",
         },
         "project_progress": {},
@@ -235,6 +237,20 @@ def _merge_defaults(raw: Any) -> dict[str, Any]:
                 cfg["presence"][k] = bool(v)
             elif k == "brain_mode" and str(v).strip().lower() in ("cascade", "hangout", "omni"):
                 cfg["presence"]["brain_mode"] = str(v).strip().lower()
+            elif k == "webgl_sharpness":
+                try:
+                    cfg["presence"]["webgl_sharpness"] = round(max(0.0, min(0.65, float(v))), 2)
+                except (TypeError, ValueError):
+                    pass
+            elif k == "backdrop_theme" and str(v).strip().lower() in (
+                "auto",
+                "morning",
+                "afternoon",
+                "evening",
+                "night",
+                "obsidian",
+            ):
+                cfg["presence"]["backdrop_theme"] = str(v).strip().lower()
 
     if isinstance(raw.get("project_progress"), dict):
         prog: dict[str, dict[str, Any]] = {}
