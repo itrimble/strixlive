@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import atexit
 import io
+import logging
 import math
 import os
 import random
@@ -37,6 +38,8 @@ from halolive.engine.interface import (
     MediaChunk,
     pack_sal1,
 )
+
+log = logging.getLogger(__name__)
 
 MOODS = ("warm", "curious", "playful", "excited", "soft", "thoughtful")
 
@@ -1166,6 +1169,16 @@ class RocmBackend:
                 import queue as _queue
 
                 first_q: _queue.Queue[tuple[str, Any]] = _queue.Queue(maxsize=1)
+                # One continuous stream per reply where the worker supports it, so pieces are
+                # not individually padded with silence.
+                stream = worker.begin_speech_stream() if hasattr(worker, "begin_speech_stream") else None
+
+                def _enqueue_piece(c44: bytes, c16: Any) -> int:
+                    if not c44:
+                        return 0
+                    if stream is not None:
+                        return worker.enqueue_speech_stream(stream, c44, c16)
+                    return worker.enqueue_speech(c44, c16)
 
                 def _should_stop() -> bool:
                     with self._lock:
@@ -1185,17 +1198,20 @@ class RocmBackend:
                             ):
                                 if _should_stop():
                                     break
+                                n_frames = _enqueue_piece(c44, c16)
                                 if idx == 0:
                                     sent_first = True
-                                    first_q.put(("chunk", (c44, c16)))
-                                else:
-                                    if c44:
-                                        worker.enqueue_speech(c44, c16)
+                                    first_q.put(("chunk", n_frames))
                         if not sent_first:
                             first_q.put(("empty", None))
                     except Exception as exc:
                         if not sent_first:
                             first_q.put(("error", exc))
+                        else:
+                            log.warning("Streaming TTS stopped mid-reply", exc_info=True)
+                    finally:
+                        if stream is not None:
+                            worker.end_speech_stream(stream)
 
                 threading.Thread(target=_bg_stream, daemon=True, name="halolive-tts-stream").start()
                 kind, payload = first_q.get(timeout=45.0)
@@ -1206,8 +1222,7 @@ class RocmBackend:
                         pcm44, pcm16 = tts_synthesize_pcm(clauses[0], mood=mood, backend=tts_name)
                     total_frames = worker.enqueue_speech(pcm44, pcm16) if pcm44 else 0
                 elif kind == "chunk" and payload is not None:
-                    c44, c16 = payload
-                    total_frames = worker.enqueue_speech(c44, c16) if c44 else 0
+                    total_frames = int(payload)
                     streamed_chunks = 1
                 else:
                     total_frames = 0

@@ -40,6 +40,7 @@ _MOOD_SAMPLING: dict[str, tuple[float, float]] = {
 }
 
 _S3GEN_SIL = 4299
+_RAMP_CHUNK_TOKENS = 14
 _S3GEN_MAX_TOKEN = 6561
 _SAMPLES_PER_TOKEN_24K = 960  # 24000 Hz / 25 Hz speech tokens
 
@@ -95,6 +96,17 @@ def _load_model() -> Any:
                 f"Chatterbox Turbo reference audio not found: {ref_path}"
             )
         return model
+
+
+def chunk_token_target(chunks_emitted: int, *, first_n: int, next_n: int) -> int:
+    """Speech tokens to collect before emitting the next piece.
+
+    Pieces two and three stay small: only one 400 ms block is playing at that point, and a
+    full-size piece would not be ready before it runs out.
+    """
+    if chunks_emitted == 0:
+        return first_n
+    return min(next_n, _RAMP_CHUNK_TOKENS) if chunks_emitted <= 2 else next_n
 
 
 def _crossfade_join(prev_tail: np.ndarray | None, wav: np.ndarray, fade_samples: int) -> np.ndarray:
@@ -346,7 +358,7 @@ def synthesize_pcm_stream(
                 if tok_id < _S3GEN_MAX_TOKEN:
                     valid_tokens.append(tok_id)
 
-                target = first_n if chunks_emitted == 0 else next_n
+                target = chunk_token_target(chunks_emitted, first_n=first_n, next_n=next_n)
                 if (len(valid_tokens) - emitted_until) >= (target + lookahead_tokens):
                     emit_end = emitted_until + target
                     seg, prev_tail = _decode_window(

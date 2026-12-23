@@ -14,6 +14,7 @@ import threading
 import time
 from collections import deque
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 from typing import Any, Callable, Protocol
 
 import numpy as np
@@ -44,6 +45,16 @@ class VideoBlockRunner(Protocol):
     def step_block(
         self, avatar_wa_10: Any, *, block_idx: int = 0, sync_timing: bool = False
     ) -> tuple[np.ndarray, Any]: ...
+
+
+@dataclass(eq=False)
+class SpeechStream:
+    """One streamed reply; holds audio that does not yet fill a 400 ms block."""
+
+    generation: int
+    pcm44: bytes = b""
+    pcm16: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float32))
+    closed: bool = False
 
 
 class AvatarForcingWorker:
@@ -98,6 +109,7 @@ class AvatarForcingWorker:
         self._fetching_idle_clip: bool = False
         self._rendering_speech = False
         self._tts_active = 0
+        self._open_streams: list[SpeechStream] = []
         self._reactive_enabled = os.environ.get("HALOLIVE_AF_REACTIVE_LISTEN", "1").strip().lower() not in (
             "0",
             "false",
@@ -150,7 +162,19 @@ class AvatarForcingWorker:
         *,
         note: str = "AvatarForcing 25 fps lip-sync",
     ) -> int:
-        """Queue speech PCM for lip-synced rendering; returns total speech frames."""
+        """Queue one complete utterance for lip-synced rendering; returns total speech frames.
+
+        The tail is padded to a whole block, so pieces of a longer reply must go through
+        ``begin_speech_stream`` instead or each piece ends in audible silence.
+        """
+        pcm_44k, arr16 = self._pad_to_blocks(pcm_44k, pcm_16k)
+        with self._lock:
+            self._append_speech_locked(pcm_44k, arr16, note)
+        self._wake.set()
+        return len(pcm_44k) // BLOCK_PCM44_BYTES * BLOCK_FRAMES
+
+    @staticmethod
+    def _pad_to_blocks(pcm_44k: bytes, pcm_16k: np.ndarray) -> tuple[bytes, np.ndarray]:
         if len(pcm_44k) % 2 != 0:
             raise ValueError("pcm_44k byte length must be even")
         # Pad 44.1 kHz PCM to a whole number of 10-frame (400 ms) blocks so
@@ -159,6 +183,7 @@ class AvatarForcingWorker:
         if rem44:
             pcm_44k = pcm_44k + bytes(BLOCK_PCM44_BYTES - rem44)
         n_blocks = max(1, len(pcm_44k) // BLOCK_PCM44_BYTES)
+        pcm_44k = pcm_44k or bytes(BLOCK_PCM44_BYTES)
         need16 = n_blocks * BLOCK_PCM16_SAMPLES
         arr16 = np.asarray(pcm_16k, dtype=np.float32).reshape(-1)
         if arr16.size < need16:
@@ -168,20 +193,76 @@ class AvatarForcingWorker:
         else:
             arr16 = arr16[:need16]
 
+        return pcm_44k, arr16
+
+    def _append_speech_locked(self, pcm_44k: bytes, arr16: np.ndarray, note: str) -> None:
+        self._settle_chunk = None
+        self._motion_out.clear()
+        self._active_clip = None
+        self._speech_in.append((self._generation, pcm_44k, arr16))
+        if hasattr(self, "_listen_in"):
+            self._listen_in.clear()
+        if hasattr(self, "_listen_out"):
+            self._listen_out.clear()
+        self._last_note = note
+        self._cv.notify_all()
+
+    def begin_speech_stream(self) -> SpeechStream:
+        """Start one reply whose audio arrives in pieces; close it with ``end_speech_stream``."""
         with self._lock:
-            gen = self._generation
-            self._settle_chunk = None
-            self._motion_out.clear()
-            self._active_clip = None
-            self._speech_in.append((gen, pcm_44k, arr16))
-            if hasattr(self, "_listen_in"):
-                self._listen_in.clear()
-            if hasattr(self, "_listen_out"):
-                self._listen_out.clear()
-            self._last_note = note
-            self._cv.notify_all()
+            return SpeechStream(generation=self._generation)
+
+    def enqueue_speech_stream(
+        self,
+        stream: SpeechStream,
+        pcm_44k: bytes,
+        pcm_16k: np.ndarray,
+        *,
+        note: str = "AvatarForcing 25 fps lip-sync",
+    ) -> int:
+        """Queue the whole blocks available so far and carry the remainder into the next piece."""
+        if len(pcm_44k) % 2 != 0:
+            raise ValueError("pcm_44k byte length must be even")
+        with self._lock:
+            if stream.closed or stream.generation != self._generation:
+                return 0
+            stream.pcm44 += pcm_44k
+            stream.pcm16 = np.concatenate(
+                [stream.pcm16, np.asarray(pcm_16k, dtype=np.float32).reshape(-1)]
+            )
+            n_blocks = len(stream.pcm44) // BLOCK_PCM44_BYTES
+            if n_blocks == 0:
+                return 0
+            cut44 = n_blocks * BLOCK_PCM44_BYTES
+            cut16 = n_blocks * BLOCK_PCM16_SAMPLES
+            ready44, ready16 = self._pad_to_blocks(stream.pcm44[:cut44], stream.pcm16[:cut16])
+            stream.pcm44 = stream.pcm44[cut44:]
+            stream.pcm16 = stream.pcm16[cut16:]
+            if stream not in self._open_streams:
+                self._open_streams.append(stream)
+            self._append_speech_locked(ready44, ready16, note)
         self._wake.set()
         return n_blocks * BLOCK_FRAMES
+
+    def end_speech_stream(
+        self, stream: SpeechStream, *, note: str = "AvatarForcing 25 fps lip-sync"
+    ) -> int:
+        """Flush the remainder, padded once, and let the avatar settle back to idle."""
+        frames = 0
+        with self._lock:
+            started = stream in self._open_streams
+            if started:
+                self._open_streams.remove(stream)
+            live = not stream.closed and stream.generation == self._generation
+            stream.closed = True
+            # A started reply always gets a final block: it is what triggers the settle to idle.
+            if live and (stream.pcm44 or started):
+                tail44, tail16 = self._pad_to_blocks(stream.pcm44, stream.pcm16)
+                self._append_speech_locked(tail44, tail16, note)
+                frames = len(tail44) // BLOCK_PCM44_BYTES * BLOCK_FRAMES
+            self._cv.notify_all()
+        self._wake.set()
+        return frames
 
     def set_reactive_listening(self, enabled: bool) -> None:
         with self._lock:
@@ -544,6 +625,7 @@ class AvatarForcingWorker:
         with self._lock:
             self._generation += 1
             dropped = len(self._speech_in) + len(self._speech_out)
+            self._open_streams.clear()
             self._speech_in.clear()
             self._speech_out.clear()
             if hasattr(self, "_listen_in"):
@@ -583,7 +665,7 @@ class AvatarForcingWorker:
                     return chunk
                 # Wait briefly for pending speech rendering instead of stacking an
                 # idle chunk ahead of speech in the gateway playback queue.
-                if self._speech_in or self._rendering_speech:
+                if self._speech_in or self._rendering_speech or self._open_streams:
                     rem = wait_deadline - time.monotonic()
                     if rem > 0:
                         self._cv.wait(timeout=min(rem, 0.05))
@@ -896,6 +978,7 @@ class AvatarForcingWorker:
                         self._idle_mode == "loop"
                         and self._idle_loop_first_frame is not None
                         and not self._speech_in
+                        and not self._open_streams
                         and item_gen == self._generation
                     )
                     dst_frame = self._idle_loop_first_frame
@@ -925,7 +1008,11 @@ class AvatarForcingWorker:
                             if not self._speech_in and item_gen == self._generation:
                                 self._settle_chunk = settle
                 with self._lock:
-                    turn_done = not self._speech_in and item_gen == self._generation
+                    turn_done = (
+                        not self._speech_in
+                        and not self._open_streams
+                        and item_gen == self._generation
+                    )
                 if turn_done:
                     self._in_speech_utterance = False
                     if hasattr(runner, "maybe_reanchor_idle"):
