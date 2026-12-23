@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "date": "2026-12-23",
+  "project": "halolive-0.2",
+  "commit": "9db444c",
+  "slug": "halolive-02",
+  "post": "post.md",
+  "assets": [
+    "first-audio-runs.svg",
+    "smart-turn-six-clips.svg",
+    "speech-suite-before-after.svg",
+    "strixlive-presence-settings.png",
+    "strixlive-live-call-v04.png",
+    "strixlive-mobile-v04.png"
+  ],
+  "blog_check": "PASS",
+  "generated_at": "2026-12-23T19:55:22Z",
+  "backend": "claude"
+}

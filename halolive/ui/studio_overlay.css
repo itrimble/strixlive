@@ -783,46 +783,57 @@ video#live.strix-webgl-fallback {
   filter: contrast(1.04) saturate(1.03);
 }
 
-/* Living Atmospheric Studio Backdrop & Cognitive State Ring around #figure */
-body.strix-ambient-backdrop #stage::before {
+/* Living Atmospheric Studio Backdrop (full-viewport on body::before so zero transform clipping) */
+body.strix-ambient-backdrop::before {
   content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 0;
   transition: background 1.2s ease, opacity 1.2s ease;
-  opacity: .88;
+  opacity: .9;
 }
-body.strix-ambient-backdrop[data-strix-tod="morning"] #stage::before {
-  background: radial-gradient(64% 58% at 50% 38%, rgba(186,230,253,.20), rgba(254,243,199,.10) 45%, rgba(11,17,30,.94) 100%);
+body.strix-ambient-backdrop[data-strix-tod="morning"]::before {
+  background: radial-gradient(64% 58% at 50% 38%, rgba(186,230,253,.16), rgba(254,243,199,.08) 45%, transparent 82%);
 }
-body.strix-ambient-backdrop[data-strix-tod="afternoon"] #stage::before {
-  background: radial-gradient(64% 58% at 50% 38%, rgba(253,224,71,.13), rgba(56,189,248,.11) 48%, rgba(10,15,27,.95) 100%);
+body.strix-ambient-backdrop[data-strix-tod="afternoon"]::before {
+  background: radial-gradient(64% 58% at 50% 38%, rgba(253,224,71,.11), rgba(56,189,248,.09) 48%, transparent 82%);
 }
-body.strix-ambient-backdrop[data-strix-tod="evening"] #stage::before {
-  background: radial-gradient(62% 56% at 50% 40%, rgba(251,146,60,.19), rgba(99,102,241,.13) 48%, rgba(9,11,20,.96) 100%);
+body.strix-ambient-backdrop[data-strix-tod="evening"]::before {
+  background: radial-gradient(62% 56% at 50% 42%, rgba(251,146,60,.15), rgba(99,102,241,.11) 48%, transparent 82%);
 }
-body.strix-ambient-backdrop[data-strix-tod="night"] #stage::before {
-  background: radial-gradient(60% 54% at 50% 40%, rgba(56,189,248,.15), rgba(79,70,229,.13) 46%, rgba(6,8,16,.97) 100%);
+body.strix-ambient-backdrop[data-strix-tod="night"]::before {
+  background: radial-gradient(60% 54% at 50% 40%, rgba(56,189,248,.12), rgba(79,70,229,.11) 46%, transparent 82%);
 }
-body.strix-ambient-backdrop[data-strix-tod="obsidian"] #stage::before {
-  background: radial-gradient(56% 52% at 50% 42%, rgba(255,255,255,.04), rgba(5,7,12,.99) 78%);
+body.strix-ambient-backdrop[data-strix-tod="obsidian"]::before {
+  background: none; opacity: 0;
 }
-body.strix-ambient-backdrop #figure {
-  position: relative; z-index: 1;
-  border-radius: 22px; overflow: hidden;
-  box-shadow: 0 28px 90px rgba(0,0,0,.62), 0 0 0 1px rgba(255,255,255,.10), 0 0 72px rgba(148,163,184,.10);
-  transition: box-shadow .38s ease;
+
+/* Living Cognitive State Aura (tints SparkLive's organic .aura without touching #figure positioning) */
+body[data-scene="call"][data-strix-state="listening"] .aura .c {
+  background: radial-gradient(closest-side, rgba(56,189,248,.95), rgba(56,189,248,0));
 }
-body[data-scene="call"][data-strix-state="listening"] #figure {
-  box-shadow: 0 28px 90px rgba(0,0,0,.62), 0 0 0 1.5px rgba(56,189,248,.58), 0 0 58px rgba(56,189,248,.22);
+body[data-scene="call"][data-strix-state="listening"] .aura .v {
+  background: radial-gradient(closest-side, rgba(14,165,233,.72), rgba(14,165,233,0));
 }
-body[data-scene="call"][data-strix-state="thinking"] #figure {
-  box-shadow: 0 28px 90px rgba(0,0,0,.62), 0 0 0 1.5px rgba(167,139,250,.62), 0 0 64px rgba(139,92,246,.24);
+body[data-scene="call"][data-strix-state="thinking"] .aura .c {
+  background: radial-gradient(closest-side, rgba(167,139,250,.92), rgba(167,139,250,0));
 }
-body[data-scene="call"][data-strix-state="speaking"] #figure {
-  box-shadow: 0 28px 90px rgba(0,0,0,.62), 0 0 0 1.5px rgba(251,146,60,.52), 0 0 64px rgba(251,146,60,.20);
+body[data-scene="call"][data-strix-state="thinking"] .aura .v {
+  background: radial-gradient(closest-side, rgba(99,102,241,.92), rgba(99,102,241,0));
+}
+body[data-scene="call"][data-strix-state="speaking"] .aura .c {
+  background: radial-gradient(closest-side, rgba(251,146,60,.82), rgba(251,146,60,0));
+}
+body[data-scene="call"][data-strix-state="speaking"] .aura .v {
+  background: radial-gradient(closest-side, rgba(244,114,182,.68), rgba(244,114,182,0));
+}
+body[data-scene="call"][data-strix-state="listening"] .aura,
+body[data-scene="call"][data-strix-state="thinking"] .aura {
+  animation: breathe 1.8s ease-in-out infinite;
 }
 
 /* Editorial Lower-Third Caption Polish */
-#cap {
-  backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+#caption {
+  backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(255,255,255,.10);
+  box-shadow: 0 12px 34px rgba(0,0,0,.42);
   text-shadow: 0 1px 10px rgba(0,0,0,.55);
 }
 
