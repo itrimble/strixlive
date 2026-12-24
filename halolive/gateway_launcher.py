@@ -231,7 +231,7 @@ def _install_cascade_hooks(
         "pending_prosody_hint": "",
     }
     merger = IncompleteTurnMerger()
-    memory = TurnMemory(bridge_obj)
+    memory = TurnMemory(bridge_obj, audible=lambda: bool(getattr(hub, "_last_broadcast_was_speaking", False)))
     lat = latency_box if latency_box is not None else {}
 
     def _wrap_adapter_vision(adapter: Any) -> None:
