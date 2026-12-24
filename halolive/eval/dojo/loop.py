@@ -66,12 +66,14 @@ def plan(scenarios: Sequence[Scenario], avatars: tuple[str, str], *, seeds: Sequ
 
 
 def _avatar_history(turns_: list[Turn]) -> list[dict[str, str]]:
-    """What live keeps: an exchange cut off mid-generation is dropped, one cut off in playback is kept whole."""
+    """What live keeps: the sentences already sent when cut off mid-generation, the whole reply when cut in playback."""
     out: list[dict[str, str]] = []
     for i, t in enumerate(turns_):
-        if t.speaker != "avatar" or (t.interrupted and not (t.event or {}).get("late")):
+        if t.speaker != "avatar":
             continue
-        out += [{"role": "user", "content": turns_[i - 1].text}, {"role": "assistant", "content": t.text}]
+        early = t.interrupted and not (t.event or {}).get("late")
+        said = turns.sent_before(t.text, t.heard) if early else t.text
+        out += [{"role": "user", "content": turns_[i - 1].text}, {"role": "assistant", "content": said}]
     return out[-12:]
 
 

@@ -127,13 +127,23 @@ def test_base_prompt_is_the_one_the_live_launcher_sends():
 
 
 def test_interruption_matches_live_history_behaviour():
-    # Live drops an exchange cut off mid-generation, and keeps the full text when cut off during playback.
+    # Cut off mid-generation, live keeps the question and what was already sent. Cut off in playback, it keeps it all.
     say = "Wait, stop. What about dinner?"
     for late in (False, True):
         llm = FakeLLM(fn=_varied)
         conv = _run(llm, _scenario(events=({"turn": 1, "type": "interrupt", "after_words": 3, "say": say, "late": late},)))
         next_avatar = json.dumps(llm.calls[1]["messages"][1:])
-        assert say in next_avatar and (conv.turns[1].text in next_avatar) is late
+        assert say in next_avatar and conv.turns[0].text in next_avatar
+        assert conv.turns[1].heard in next_avatar and (late is False or conv.turns[1].text in next_avatar)
+
+
+def test_only_the_sentences_already_sent_are_kept():
+    from halolive.eval.dojo import turns
+
+    text = "It moves heat. It costs 3.5 cents. Then it rests."
+    assert turns.sent_before(text, "It moves") == "It moves heat."
+    assert turns.sent_before(text, "It moves heat.") == "It moves heat."
+    assert turns.sent_before(text, "It moves heat. It costs 3.5") == "It moves heat. It costs 3.5 cents."
 
 
 def test_interruption_cuts_what_the_user_heard():

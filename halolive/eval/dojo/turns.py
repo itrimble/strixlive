@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
 from halolive.vad import IncompleteTurnMerger, is_backchannel_utterance
@@ -24,6 +25,13 @@ class Heard:
 def interrupt(text: str, *, after_words: int) -> Cut:
     words = text.split()
     return Cut(" ".join(words[:after_words]), len(words) > after_words)
+
+
+def sent_before(text: str, heard: str) -> str:
+    """The whole sentences already sent to the voice engine when the person cut in: live keeps those."""
+    end = len(heard)
+    m = re.search(r"[.!?](?=\s|$)", text[max(0, end - 1):])
+    return text[: max(0, end - 1) + m.end()] if m else text
 
 
 def backchannel(say: str) -> Heard:

@@ -205,6 +205,7 @@ from halolive.gateway_vision import (
     should_attach_camera,
     should_attach_screen,
 )
+from halolive.turn_memory import TurnMemory
 
 
 def _install_cascade_hooks(
@@ -230,6 +231,7 @@ def _install_cascade_hooks(
         "pending_prosody_hint": "",
     }
     merger = IncompleteTurnMerger()
+    memory = TurnMemory(bridge_obj)
     lat = latency_box if latency_box is not None else {}
 
     def _wrap_adapter_vision(adapter: Any) -> None:
@@ -710,6 +712,7 @@ def _install_cascade_hooks(
             vad.set_speaking(False)
         tb0 = time.monotonic()
         print(f"[halolive-call] barge_in reason={reason} rms={rms:.0f} prob={prob:.2f}", flush=True)
+        memory.keep_unfinished()
         await orig_barge_in(reason=reason)
         lat["barge_in_ms"] = round((time.monotonic() - tb0) * 1000.0, 1)
         try:
@@ -718,6 +721,7 @@ def _install_cascade_hooks(
             pass
 
     async def _logged_broadcast(payload: dict[str, Any]) -> None:
+        memory.observe(payload)
         ev_type = payload.get("type")
         vad = getattr(bridge_obj, "vad", None)
         out_payload = payload
