@@ -363,6 +363,19 @@ def test_refuses_live_call_unknown_state_and_held_lock(tmp_path):
         pass
 
 
+def test_other_tests_never_wait_for_the_real_gpu():
+    # On a busy box at 94 C these tests used to hang until the GPU cooled.
+    naps = []
+    safety.wait_until_cool(sleep=naps.append)
+    assert naps == [] and safety.gpu_temp_c() == 40.0
+
+
+def test_live_prompt_reads_addresses_aloud():
+    # Say what to do: "without calling fetch_url" made avatars refuse, and offer addresses nobody asked for.
+    prompt = config.live_base_prompt()
+    assert "your whole reply is that address" in prompt and "Do not volunteer web addresses" in prompt
+
+
 def test_waits_for_the_gpu_to_cool_and_gives_up_if_it_does_not():
     temps, naps = iter([95.0, 88.0, 69.0]), []
     safety.wait_until_cool(lambda: next(temps), sleep=naps.append)

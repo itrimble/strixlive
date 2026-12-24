@@ -11,6 +11,14 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
+def _cool_gpu(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tests must not wait for the real GPU, which may be busy with someone else's job."""
+    from halolive.eval.dojo import safety
+
+    monkeypatch.setattr(safety, "gpu_temp_c", lambda: 40.0)
+
+
+@pytest.fixture(autouse=True)
 def _isolate_user_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("SPARKLIVE_ASSETS_DIR", str(tmp_path / "sparklive_assets"))
     monkeypatch.setenv("HALOLIVE_MEMORY_PATH", str(tmp_path / "memory.json"))
