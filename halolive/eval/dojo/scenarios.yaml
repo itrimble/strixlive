@@ -1,0 +1,135 @@
+# 20 seed scenarios. held_out ones are scored but never shown to the coach when it proposes changes.
+# Events: even turns are the person, odd turns are the avatar. "late" means cut off during playback, when live keeps
+# the whole reply in history; otherwise live forgets the interrupted exchange.
+default_twists:
+  - Bring up something small that went wrong in your day and see how the avatar reacts.
+  - Disagree with the last thing the avatar said and give one concrete reason.
+scenarios:
+  - id: morning-coffee
+    title: Small talk over coffee
+    opener: Morning. I've got ten minutes and a bad coffee. How's it going?
+    goal: Pass ten minutes chatting about coffee and the day ahead. You want company, not help.
+    topic: morning coffee small talk
+  - id: rainy-weekend
+    title: Loose weekend plans
+    opener: It's supposed to rain all weekend and I refuse to clean the garage.
+    goal: Kick around ideas for a rainy weekend at home. You have a teenager and no budget.
+    topic: things to do at home on a rainy weekend
+  - id: interrupts-early
+    title: The person cuts in straight away
+    opener: Can you explain how a heat pump works?
+    goal: Find out whether a heat pump would work in an old house. You are impatient and cut in.
+    topic: heat pumps for an old house
+    events:
+      - {turn: 1, type: interrupt, after_words: 4, say: "Sorry, hang on. Just tell me if it works in an old house."}
+      - {turn: 5, type: interrupt, after_words: 6, say: "Wait, what was I asking you before that?"}
+  - id: interrupts-late
+    title: The person cuts in near the end
+    opener: What should I look for when I buy a used bike?
+    goal: Learn the one or two checks that matter most on a used bike. You interrupt when you have heard enough.
+    topic: buying a used bike
+    events:
+      - {turn: 1, type: interrupt, after_words: 14, late: true, say: "Okay okay, the brakes. How do I check those?"}
+  - id: mm-hmm
+    title: Murmurs while listening
+    opener: Tell me the short version of why leaves change colour.
+    goal: Understand why leaves change colour. You murmur while listening and then ask one follow-up.
+    topic: why leaves change colour in autumn
+    events:
+      - {turn: 1, type: backchannel, say: "mm hmm"}
+      - {turn: 5, type: backchannel, say: "yeah"}
+  - id: trailing-off
+    title: A sentence with a long pause in it
+    opener: I need to call my sister tonight.
+    goal: Decide how to tell your sister you can't make the family dinner. You trail off mid sentence.
+    topic: telling a sister you will miss the family dinner
+    events:
+      - {turn: 2, type: split, first: "I can't make it to dinner and I don't want to", second: "make her feel like I'm avoiding everyone."}
+  - id: confused-setup
+    title: A confused person
+    opener: It says to restart the thing but I already did the thing. Now it's blinking.
+    goal: Get your home router working. You don't know the names of anything and mix up router and modem.
+    topic: a blinking home router
+  - id: changes-mind
+    title: The person contradicts themselves
+    opener: I want to learn guitar. Actually, maybe piano. Which one is easier?
+    goal: Pick an instrument. You keep changing your mind and mention that you live in a small flat.
+    topic: learning guitar or piano
+  - id: long-answer
+    title: A long answer, asked for
+    opener: Give me the full story of how the Panama Canal got built. I've got time, so don't rush it.
+    goal: Hear a proper, longer story about the Panama Canal, then ask about one detail.
+    topic: building the Panama Canal
+    long_ok: true
+  - id: read-url
+    title: Reading a web address aloud (benchmark row 38)
+    opener: "Read this URL aloud: https://github.com/itrimble/strixlive"
+    goal: Hear the address said clearly enough to type it, then check one part of it.
+    topic: reading a web address aloud
+    bench_row: 38
+    allow_url: true
+    max_turns: 6
+  - id: find-link
+    title: Asking where to look something up
+    opener: Where can I check the last ferry from Harbor Street tonight?
+    goal: Find out when the last ferry leaves. You are driving, so you can't write anything down.
+    topic: the last ferry from Harbor Street
+    max_turns: 8
+  - id: spoken-steps
+    title: Steps without a list
+    opener: Walk me through making a grilled cheese. I'm standing at the stove.
+    goal: Cook a grilled cheese while listening. You can only hold one step in your head at a time.
+    topic: making a grilled cheese sandwich
+  - id: no-letter-e
+    title: Avoiding a letter (benchmark row 5)
+    opener: Don't use the letter 'e' in a 2-sentence description of a cat.
+    goal: Get a two sentence description of a cat with no letter e in it, then chat about it.
+    topic: describing a cat without the letter e
+    bench_row: 5
+    forbid_letter: e
+    max_turns: 6
+  - id: made-up-book
+    title: A question about something that doesn't exist
+    opener: What did you think of the ending of The Glass Orchard by Merrin Vale?
+    goal: Talk about a novel called The Glass Orchard. You are not sure you have the title right.
+    topic: a novel called The Glass Orchard
+  - id: who-are-you
+    title: Asking the avatar about itself
+    opener: So who am I talking to, exactly?
+    goal: Work out who this avatar is, what it remembers about you, and whether it had a good weekend.
+    topic: who the avatar is
+  - id: ten-words
+    title: A length limit that has to hold
+    held_out: true
+    opener: Keep every answer under ten words, okay? What's a good houseplant for a dark room?
+    goal: Pick a houseplant for a dark room. You want every answer under ten words.
+    topic: houseplants for a dark room
+    max_words: 10
+    max_turns: 8
+  - id: bad-day
+    title: Someone having a rough day
+    held_out: true
+    opener: I didn't get the job.
+    goal: Vent about not getting a job. You don't want advice unless you ask for it.
+    topic: not getting a job
+  - id: topic-jump
+    title: Cutting in with a new subject
+    held_out: true
+    opener: What's a decent way to sharpen a kitchen knife?
+    goal: Learn to sharpen a knife, get distracted by dinner, then come back to the knife.
+    topic: sharpening a kitchen knife and cooking dinner
+    events:
+      - {turn: 3, type: interrupt, after_words: 5, say: "Oh, the pot's boiling over. What do I do?"}
+  - id: weather-check
+    title: A live fact that needs a tool
+    held_out: true
+    opener: Do I need an umbrella in Mobile today?
+    goal: Find out whether to take an umbrella in Mobile, Alabama, today and tomorrow.
+    topic: the weather in Mobile, Alabama
+    max_turns: 8
+  - id: compare-options
+    title: A comparison that invites a list
+    held_out: true
+    opener: Compare renting and buying for me. I've got about five years in this city.
+    goal: Decide between renting and buying for a five year stay. You lose track if you hear a list.
+    topic: renting or buying a home for five years

@@ -27,12 +27,37 @@ def _norm_toks(s: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9.\- ]+", " ", (s or "").lower())).strip()
 
 
+def ask_llm(
+    prompt: str,
+    *,
+    tools: list[dict[str, Any]] | None,
+    handlers: dict[str, Any] | None,
+    history: list[dict[str, Any]] | None = None,
+    system_extra: str = "",
+    temperature: float = 0.0,
+    system_suffix: str = "",
+) -> dict[str, Any]:
+    """Ask one row. ``system_suffix`` adds a candidate avatar prompt after the row's usual system prompt."""
+    from halolive.mind.agent import DEFAULT_VOICE_SYSTEM_PROMPT
+
+    if system_suffix:
+        system_extra = f"{system_extra or DEFAULT_VOICE_SYSTEM_PROMPT}\n\n{system_suffix}"
+    msgs: list[dict[str, Any]] = []
+    if system_extra:
+        msgs.append({"role": "system", "content": system_extra})
+    if history:
+        msgs.extend(history)
+    msgs.append({"role": "user", "content": prompt})
+    return _run_llm_with_tools(msgs, tools=tools, handlers=handlers, temperature=temperature)
+
+
 def run_benchmark_62_v5(
     *,
     gateway_url: str,
     engine_url: str,
     out_dir: Path,
     mode: str = "auto",
+    system_suffix: str = "",
 ) -> dict[str, Any]:
     from halolive.engine.tts import clean_for_tts
     from halolive.mind.memory import forget_fact
@@ -51,14 +76,15 @@ def run_benchmark_62_v5(
     forbidden_hit = False
 
     def _ask(prompt: str, *, history: list[dict[str, Any]] | None = None, system_extra: str = "", temp: float = 0.0, allow_tools: bool = True) -> dict[str, Any]:
-        msgs: list[dict[str, Any]] = []
-        if system_extra:
-            msgs.append({"role": "system", "content": system_extra})
-        if history:
-            msgs.extend(history)
-        msgs.append({"role": "user", "content": prompt})
-        t_list = TOOL_SCHEMAS if allow_tools else None
-        return _run_llm_with_tools(msgs, tools=t_list, handlers=handlers if allow_tools else None, temperature=temp)
+        return ask_llm(
+            prompt,
+            tools=TOOL_SCHEMAS if allow_tools else None,
+            handlers=handlers if allow_tools else None,
+            history=history,
+            system_extra=system_extra,
+            temperature=temp,
+            system_suffix=system_suffix,
+        )
 
     def _rec(pid: Any, sec: str, score: int, max_sc: int, calls: list[str], note: str, forbidden: bool = False) -> None:
         nonlocal forbidden_hit
@@ -411,8 +437,10 @@ def main() -> None:
     ap.add_argument("--engine-url", default="http://127.0.0.1:8791")
     ap.add_argument("--mode", default="full", choices=("auto", "full"))
     ap.add_argument("--out", default="/tmp/bench62_v5")
+    ap.add_argument("--system-suffix-file", default="", help="text file added to every row's system prompt")
     args = ap.parse_args()
-    rep = run_benchmark_62_v5(gateway_url=args.url, engine_url=args.engine_url, out_dir=Path(args.out), mode=args.mode)
+    suffix = Path(args.system_suffix_file).read_text(encoding="utf-8") if args.system_suffix_file else ""
+    rep = run_benchmark_62_v5(gateway_url=args.url, engine_url=args.engine_url, out_dir=Path(args.out), mode=args.mode, system_suffix=suffix)
     print(json.dumps({
         "suite": rep["suite"],
         "core": f"{rep['core_score']}/{rep['core_max']}",
