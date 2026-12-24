@@ -1,6 +1,6 @@
 # 20 seed scenarios. held_out ones are scored but never shown to the coach when it proposes changes.
 # Events: even turns are the person, odd turns are the avatar. "late" means cut off during playback, when live keeps
-# the whole reply in history; otherwise live forgets the interrupted exchange.
+# the whole reply in history; otherwise live keeps the question and the sentences already sent to the voice.
 default_twists:
   - Bring up something small that went wrong in your day and see how the avatar reacts.
   - Disagree with the last thing the avatar said and give one concrete reason.
