@@ -25,7 +25,12 @@ QUESTION = "How does a heat pump work?"
 class _Resp:
     status = 200
 
+    def __init__(self, slow=False):
+        self.slow = slow
+
     async def __aenter__(self):
+        if self.slow:
+            await asyncio.sleep(30)
         return self
 
     async def __aexit__(self, *exc):
@@ -45,9 +50,14 @@ class _Resp:
 
 class _Http:
     heard = ""
+    slow_voice = False  # the real engine answers only when the whole sentence has been turned into speech
+    sent: list[str] = []
 
-    def post(self, *a, **k):
-        return _Resp()
+    def post(self, url, *a, **k):
+        speak = str(url).endswith("/v1/live/speak")
+        if speak:
+            _Http.sent.append(k["json"]["text"])
+        return _Resp(slow=speak and _Http.slow_voice)
 
     get = post
 
@@ -75,7 +85,7 @@ class _Adapter:
         pass
 
 
-def _call(monkeypatch, scenario):
+def _call(monkeypatch, scenario, hub=None):
     async def go():
         monkeypatch.setattr(gateway_launcher, "_fetch_last_spoken_duration_ms", lambda *a: 0)
         bridge = VoiceCallBridge("http://127.0.0.1:1", initial_config={"kind": "echo"})
@@ -90,7 +100,7 @@ def _call(monkeypatch, scenario):
                 spoken.append(payload["text"])
 
         bridge._session, bridge.broadcast = session, broadcast
-        gateway_launcher._install_cascade_hooks(bridge, None)
+        gateway_launcher._install_cascade_hooks(bridge, hub)
 
         async def until(cond):
             for _ in range(200):
@@ -254,3 +264,19 @@ def test_first_question_after_an_avatar_switch_is_kept(monkeypatch):
         assert [m["content"] for m in c.bridge.history if m["role"] == "user"] == [QUESTION]
 
     _call(monkeypatch, run)
+
+
+@pytest.mark.parametrize("audible", [True, False])
+def test_a_sentence_cut_off_partway_is_kept_only_if_it_was_heard(monkeypatch, audible):
+    monkeypatch.setattr(_Http, "slow_voice", True)
+    monkeypatch.setattr(_Http, "sent", [])
+
+    async def run(c):
+        c.bridge._launch_turn(text=QUESTION)
+        await c.until(lambda: _Http.sent)
+        assert not c.spoken  # still being turned into speech, though the start may already be playing
+        await c.bridge.barge_in(reason="mic_barge_in")
+        kept = [(m["role"], m["content"]) for m in c.bridge.history]
+        assert kept == [("user", QUESTION)] + ([("assistant", FIRST.strip())] if audible else [])
+
+    _call(monkeypatch, run, hub=SimpleNamespace(_speech_prefilling=True, _last_broadcast_was_speaking=audible))
