@@ -371,11 +371,9 @@ def test_other_tests_never_wait_for_the_real_gpu():
 
 
 def test_live_prompt_reads_addresses_aloud():
-    # Without this rule the avatars tried to open the page (4 of 4 practice runs). The benchmark prompt already had it.
-    from halolive.mind.agent import DEFAULT_VOICE_SYSTEM_PROMPT
-
-    for prompt in (config.live_base_prompt(), DEFAULT_VOICE_SYSTEM_PROMPT):
-        assert "aloud" in prompt and "without calling fetch_url" in prompt
+    # Say what to do: "without calling fetch_url" made avatars refuse, and offer addresses nobody asked for.
+    prompt = config.live_base_prompt()
+    assert "your whole reply is that address" in prompt and "Do not volunteer web addresses" in prompt
 
 
 def test_waits_for_the_gpu_to_cool_and_gives_up_if_it_does_not():
