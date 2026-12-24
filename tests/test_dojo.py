@@ -370,6 +370,14 @@ def test_other_tests_never_wait_for_the_real_gpu():
     assert naps == [] and safety.gpu_temp_c() == 40.0
 
 
+def test_live_prompt_reads_addresses_aloud():
+    # Without this rule the avatars tried to open the page (4 of 4 practice runs). The benchmark prompt already had it.
+    from halolive.mind.agent import DEFAULT_VOICE_SYSTEM_PROMPT
+
+    for prompt in (config.live_base_prompt(), DEFAULT_VOICE_SYSTEM_PROMPT):
+        assert "aloud" in prompt and "without calling fetch_url" in prompt
+
+
 def test_waits_for_the_gpu_to_cool_and_gives_up_if_it_does_not():
     temps, naps = iter([95.0, 88.0, 69.0]), []
     safety.wait_until_cool(lambda: next(temps), sleep=naps.append)
