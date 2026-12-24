@@ -100,9 +100,10 @@ def gpu_temp_c() -> float | None:
     return max(temps, default=None)
 
 
-def wait_until_cool(read: Callable[[], float | None] = gpu_temp_c, *, limit_c: float = 70.0, tries: int = 60,
+def wait_until_cool(read: Callable[[], float | None] | None = None, *, limit_c: float = 70.0, tries: int = 60,
                     sleep: Callable[[float], None] = time.sleep) -> None:
     """Hold the next conversation until the GPU has cooled. Two at once without this reached 98 C."""
+    read = read or gpu_temp_c
     for _ in range(tries):
         temp = read()
         if temp is None or temp <= limit_c:
