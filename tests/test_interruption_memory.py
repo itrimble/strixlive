@@ -211,3 +211,46 @@ def test_history_stays_capped_and_starts_with_the_person():
     memory.keep_unfinished()
     assert len(bridge.history) <= MAX_MESSAGES and bridge.history[0]["role"] == "user"
     assert bridge.history[-1]["content"] == QUESTION
+
+
+@pytest.mark.parametrize("in_flight", [False, True])
+def test_clearing_from_the_call_page_forgets_the_unfinished_turn(monkeypatch, in_flight):
+    # The page clears over its own socket, without a barge-in, so an open turn must not be written back later.
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+    from bridge import call_session
+
+    async def run(c):
+        monkeypatch.setattr(call_session, "VoiceCallBridge", lambda *a, **k: c.bridge)
+        app = web.Application()
+        call_session.mount_bridge_routes(app, engine_url="http://127.0.0.1:1")
+        c.bot.hang = in_flight
+        c.bot.parts = [FIRST] if in_flight else []
+        turn = c.bridge._launch_turn(text=QUESTION)
+        await (c.until(lambda: c.spoken) if in_flight else turn)
+        async with TestClient(TestServer(app)) as client:
+            ws = await client.ws_connect("/ws/call")
+            await ws.send_json({"type": "bridge.clear_history"})
+            while (await ws.receive_json(timeout=3)).get("type") != "bridge.history_cleared":
+                pass
+            if in_flight:
+                await c.bridge.barge_in(reason="mic_barge_in")
+            await _finish(c, "Hello again.")
+            assert c.bot.seen[-1] == [{"role": "user", "content": "Hello again."}]
+            await ws.close()
+
+    _call(monkeypatch, run)
+
+
+def test_first_question_after_an_avatar_switch_is_kept(monkeypatch):
+    # Switching avatar clears the old conversation from inside the new turn. That turn is not part of the old one.
+    async def run(c):
+        c.bridge.history.append({"role": "user", "content": "Old avatar."})
+        c.bridge.minds = SimpleNamespace(get=lambda entity: None, keys_version=0)
+        c.bridge._mind_sig = ("someone-else", None, 0)
+        c.bridge._launch_turn(text=QUESTION)
+        await c.until(lambda: c.spoken)
+        await c.bridge.barge_in(reason="mic_barge_in")
+        assert [m["content"] for m in c.bridge.history if m["role"] == "user"] == [QUESTION]
+
+    _call(monkeypatch, run)

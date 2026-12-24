@@ -8,6 +8,7 @@ records what the person said plus whatever had already been sent to the voice en
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 MAX_MESSAGES = 24  # same cap as the bridge
@@ -18,6 +19,25 @@ class TurnMemory:
         self._bridge = bridge
         self._asked = ""
         self._spoken: list[str] = []
+        embodiment = getattr(bridge, "embodiment", None)
+        if embodiment is not None:
+            reset = embodiment.reset
+
+            def reset_and_forget() -> None:
+                reset()
+                self._history_cleared()
+
+            embodiment.reset = reset_and_forget  # the bridge calls this right after every history wipe
+
+    def _history_cleared(self) -> None:
+        """What was cleared must not be written back later."""
+        try:
+            task = asyncio.current_task()
+        except RuntimeError:
+            task = None
+        # An avatar switch wipes the old conversation from inside the new turn, which stays.
+        if task is None or task is not getattr(self._bridge, "_turn_task", None):
+            self._asked, self._spoken = "", []
 
     def observe(self, payload: dict[str, Any]) -> None:
         """Call first thing in the broadcast hook, before anything is awaited."""
